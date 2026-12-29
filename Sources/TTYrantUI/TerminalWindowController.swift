@@ -1232,6 +1232,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Tabs
 
+    /// Opens a tab that resumes a past session. It is saved with the session
+    /// from the start, as a restored one is.
+    func newTab(resuming session: ClaudeSession) {
+        let saved = SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session)
+        let pane = TerminalPane(
+            id: saved.id, directory: saved.directory, appearance: app?.appearance ?? Appearance(),
+            startupCommand: saved.resumeCommand, extraEnvironment: ["TTYRANT_PAST_SESSION": session.id])
+        panes[saved.id] = pane
+        wire(pane, saved.id)
+        resuming[saved.id] = saved
+        resumeDeadline = max(resumeDeadline, Date().addingTimeInterval(60))
+        jump { layout.insert(Tab(pane: saved.id)) }
+    }
+
     /// `startupCommand` is typed at the first prompt, and run unless `runs` is false.
     /// `extraEnvironment` is for its shell alone.
     func newTab(
@@ -1287,11 +1301,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// The window as it is now, to open the same way after a restart. Nil
     /// for a window with nothing in it.
-    /// The panes restored with a Claude session to resume, as they were saved.
+    /// The panes with a Claude session to resume, as they were saved. One
+    /// stays until a session is seen in its pane or the pane closes, however
+    /// long that takes: a session that did not come back is not forgotten.
     private var resuming: [PaneID: SavedState.Pane] = [:]
     /// The latest search that the find bar's button asked for.
     private var turnSearch: Task<Void, Never>?
-    private var resumeDeadline = Date.distantPast
+    var resumeDeadline = Date.distantPast
 
     /// `logging` is for the save at quit: the ones made while running would
     /// fill the log.
@@ -1318,14 +1334,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // before Claude is back must not lose it.
         let held = heldTickets[name]
         let ticket = held?.ticket ?? savedTicket(of: name)
-        // A pane just restored has not got its Claude back yet. Until
-        // it has, or has had the time to, it is saved as it was: a
-        // crash right after a launch must not lose the sessions.
+        // Until a restored pane has a Claude again, it is saved with the
+        // session it had: neither a crash right after a launch nor a resume
+        // that failed must lose it.
         let ticketSession = held?.session ?? ticket.flatMap { _ in app?.agents.roster[name]?.sessionID }
         if var was = resuming[id] {
-            if session == nil, Date() < resumeDeadline {
-                // But for its ticket, which the user may have closed since.
+            if !hasClaudeAgain(id, after: was) {
+                // But its ticket may have been closed since, and its shell
+                // used for something else in another folder.
                 (was.ticket, was.ticketSession) = (ticket, ticketSession)
+                if let folder = pane?.currentDirectory { was.shellMoved(to: folder) }
                 return was
             }
             resuming[id] = nil
@@ -1356,6 +1374,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return tabs.lazy.compactMap { tickets.ticket(on: self.viewer.page(over: $0), for: pane) }.first
     }
 
+    /// Lets go of what is kept of the panes that have a session again. Done as
+    /// the agents report, so that one that starts and soon ends counts too.
+    private func forgetResumed() {
+        for (id, was) in resuming where hasClaudeAgain(id, after: was) { resuming[id] = nil }
+    }
+
+    /// Whether a session is back in a pane, or another one is there. One that
+    /// runs in the background reports for its pane before it is attached
+    /// there, so it counts only while Claude is in front.
+    private func hasClaudeAgain(_ id: PaneID, after was: SavedState.Pane) -> Bool {
+        guard let pane = panes[id] as? TerminalPane, pane.hasForegroundJob,
+            let session = ShellIntegration.standard.claudeSession(inPane: id.rawValue.uuidString)
+        else { return false }
+        return session.id != was.claudeSession || pane.runsClaude
+    }
+
     /// A ticket that was open at the quit, until Claude is back in its pane.
     struct HeldTicket {
         var ticket: AgentTicket
@@ -1363,6 +1397,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         var session: String
         /// Until when Claude is waited for.
         var deadline: Date
+    }
+
+    /// What goes along with a tab to another window until its Claude is back.
+    struct Held {
+        var tickets: [String: HeldTicket] = [:]
+        var resuming: [PaneID: SavedState.Pane] = [:]
     }
 
     /// The tickets held since the launch, by pane. They are no pages yet.
@@ -1481,7 +1521,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let appearance = app?.appearance ?? Appearance()
         return TerminalPane(
             id: id, directory: was?.directory, appearance: appearance,
-            startupCommand: was?.kind == nil ? was?.resumeCommand : nil, replaying: transcript,
+            startupCommand: was?.kind == nil ? was?.resumeCommand : nil,
+            extraEnvironment: was?.resumeEnvironment ?? [:], replaying: transcript,
             history: transcript == nil && app?.historySetting.isOn == true ? app?.history.replay(id.rawValue.uuidString) : nil)
     }
 
@@ -2204,7 +2245,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The page open in it goes with it, and the tickets held for them.
     func detach(
         _ id: TabID
-    ) -> (tab: Tab, panes: [PaneID: any Pane], pages: [PanelPages.Place], held: [String: HeldTicket])? {
+    ) -> (tab: Tab, panes: [PaneID: any Pane], pages: [PanelPages.Place], held: Held)? {
         guard let tab = layout.remove(id) else { return nil }
         // A tab moved to another window leaves its broadcast bar behind.
         broadcasts[id] = nil
@@ -2224,8 +2265,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 subject: subject,
                 page: now.map { diffs.page(DiffPlace(root: $0.root, file: $0.file, staged: $0.staged), for: subject) } ?? page)
         }
-        var held: [String: HeldTicket] = [:]
-        for pane in tab.panes.map(\.rawValue.uuidString) { held[pane] = heldTickets.removeValue(forKey: pane) }
+        var held = Held()
+        for id in tab.panes {
+            held.tickets[id.rawValue.uuidString] = heldTickets.removeValue(forKey: id.rawValue.uuidString)
+            held.resuming[id] = resuming.removeValue(forKey: id)
+        }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
         if layout.allTabs.isEmpty {
             window?.close()
@@ -2236,7 +2280,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     func adopt(
-        _ tab: Tab, panes moved: [PaneID: any Pane], pages: [PanelPages.Place] = [], held: [String: HeldTicket] = [:],
+        _ tab: Tab, panes moved: [PaneID: any Pane], pages: [PanelPages.Place] = [], held: Held = Held(),
         at index: Int? = nil
     ) {
         for (id, pane) in moved {
@@ -2248,7 +2292,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if let diff = place.page?.id.base as? DiffPlace { place.page = diffs.page(diff, for: place.subject) }
             viewer.put(place)
         }
-        heldTickets.merge(held) { $1 }
+        heldTickets.merge(held.tickets) { $1 }
+        resuming.merge(held.resuming) { $1 }
         jump { layout.insert(tab, at: index) }
     }
 
@@ -2471,6 +2516,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         git.track(directory: directory)
         countWorktreePanes()
         putBackTickets()
+        forgetResumed()
         if let roster = app?.agents.roster { forgetPages(roster) }
         if isViewing != (viewer.shown != nil) { viewerChanged() }
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
@@ -2827,10 +2873,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// The sessions of panes just restored, whose Claude is not back yet,
-    /// each with its pane.
+    /// each with its pane. Not those that did not come back.
     var resumingSessions: [String: String] {
         var found: [String: String] = [:]
-        for (id, was) in resuming where panes[id] != nil {
+        for (id, was) in resuming {
+            guard let pane = panes[id] as? TerminalPane, Date() < resumeDeadline || pane.runsClaude else { continue }
             if let session = was.claudeSession { found[session.lowercased()] = id.rawValue.uuidString }
         }
         return found

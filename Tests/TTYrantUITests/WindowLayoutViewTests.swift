@@ -443,6 +443,80 @@ import TTYrantKit
         close(controller)
     }
 
+    /// The session was refused, or Claude is not there: the pane is a shell.
+    /// The test never waits, so nothing is typed before the shells are ended.
+    @Test func aSessionThatDoesNotComeBackIsNotForgotten() throws {
+        let id = "00000000-0000-4000-8000-0000000000aa"
+        let session = ClaudeSession(id: id, directory: "/tmp", transcript: "/made/up.jsonl")
+        let pane = SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session)
+        var layout = WindowLayout()
+        layout.insert(Tab(pane: pane.id))
+        let first = TerminalWindowController(app: app)
+        first.confirm = { _, _, _ in true }
+        #expect(first.restore(.init(frame: .init(x: 0, y: 0, width: 900, height: 600), layout: layout, panes: [pane])))
+        first.newTab(resuming: session)
+        #expect(first.resumingSessions.keys.contains(id))
+        first.resumeDeadline = .distantPast
+
+        #expect(first.snapshot(logging: false)?.panes.map(\.claudeSession) == [id, id])
+        // The shell is used for something else meanwhile, in another folder.
+        let shell = try #require(first.panes[pane.id] as? TerminalPane)
+        shell.terminalEngine(shell.engine, didChangeDirectory: "/usr")
+        var moved = pane
+        moved.shellMoved(to: "/usr")
+        #expect(moved.directory == "/usr")
+        #expect(first.snapshot(logging: false)?.panes.first == moved)
+        // No link leads to a pane that has only a shell.
+        #expect(first.resumingSessions.isEmpty)
+
+        // It goes with its tab to another window.
+        let second = TerminalWindowController(app: app)
+        let (tab, panes, pages, held) = try #require(first.detach(first.layout.allTabs[0].id))
+        second.adopt(tab, panes: panes, pages: pages, held: held)
+        #expect(second.snapshot(logging: false)?.panes.first == moved)
+        close(first, second)
+    }
+
+    /// Another pane can have the same session, and would not hear of it while
+    /// the file of the closed one is there.
+    @Test func aPaneThatClosesLeavesNoSessionFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tt-\(UUID().uuidString)")
+        let before = TerminalPane.integration
+        defer {
+            TerminalPane.integration = before
+            try? FileManager.default.removeItem(at: root)
+        }
+        TerminalPane.integration = ShellIntegration(root: root)
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        func files() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: sessions.path)) }
+
+        // One pane of a split, a tab, a workspace and the window.
+        let controller = makeWindow()
+        controller.split(.horizontal)
+        controller.newTab(directory: nil)
+        controller.newWorkspace(directory: nil)
+        controller.newWorkspace(directory: nil)
+        let panes = controller.layout.panes
+        #expect(panes.count == 5)
+        for id in panes {
+            try #"{"session_id":"s"}"#.write(
+                to: sessions.appendingPathComponent("\(id.rawValue.uuidString).json"), atomically: true, encoding: .utf8)
+        }
+        func left() throws -> Int {
+            #expect(try files() == Set(controller.layout.panes.map { "\($0.rawValue.uuidString).json" }))
+            return try files().count
+        }
+        controller.remove(panes[0])
+        #expect(try left() == 4)
+        controller.remove(panes[1], remember: true)
+        #expect(try left() == 3)
+        controller.closeWorkspace(controller.layout.workspaces[1].id)
+        #expect(try left() == 2)
+        close(controller)
+        #expect(try files().isEmpty)
+    }
+
     @Test func aSavedWindowComesBackWithItsLayoutAndDirectories() throws {
         var dock = try #require(TerminalWindowController.defaultDocks[.left])
         dock.length = 312

@@ -178,6 +178,12 @@ public struct ShellIntegration: Sendable {
         return (try? Data(contentsOf: file)).flatMap(ClaudeSession.init(hookPayload:))
     }
 
+    /// Drops the session file of a pane that closed. A session in the background
+    /// goes on, and another pane it is attached in can have it.
+    public func forgetClaudeSession(inPane paneID: String) {
+        try? FileManager.default.removeItem(at: sessionsDirectory.appendingPathComponent("\(paneID).json"))
+    }
+
     /// Drops every pane's session file: they name panes of an earlier run.
     public func forgetClaudeSessions() {
         try? FileManager.default.removeItem(at: sessionsDirectory)
@@ -231,6 +237,8 @@ public struct ShellIntegration: Sendable {
         // Left over when the app was started from a Claude session: the
         // stand-in would take every pane's claude for a nested one.
         environment["CLAUDECODE"] = nil
+        // The same, for one in the background.
+        environment["CLAUDE_JOB_DIR"] = nil
         guard isInstalled else { return environment }
 
         environment["TTYRANT_SHELL_DIR"] = root.path
@@ -334,6 +342,140 @@ public struct ShellIntegration: Sendable {
             exec "$real" "$@"
         fi
 
+        # Claude does not resume a session that runs in the background when it is
+        # given settings, as it is below, but `claude attach` opens it. So that one
+        # is looked up, right before it is opened, when the arguments end in
+        # `--resume <id>` and do not ask for something else than opening it.
+        # Claude before 2.1.169 does not list them with the id to attach to.
+        resumes_only() {
+            [ $# -ge 2 ] && [ -t 0 ] && [ -t 1 ] || return 1
+            while [ $# -gt 2 ]; do
+                case $1 in
+                    -- | -p | --print | --fork-session | --bg | --background | --desktop | --cloud) return 1 ;;
+                esac
+                shift
+            done
+            [ "$1" = --resume ] || [ "$1" = -r ] || return 1
+            case $2 in ????????-????-????-????-????????????) session=$2 ;; *) return 1 ;; esac
+        }
+
+        # An attached session does not run its SessionStart hook, as it goes on
+        # where it was. This runs ours in its place, so that the app knows which
+        # session the pane has.
+        report() {
+            said=$(printf '%s' "$running" | jq -c --arg event "$1" --arg transcript "$transcript" '
+                {hook_event_name: $event, session_id: .sessionId, cwd, job: .id}
+                + if $event == "SessionEnd" then {reason: "other"} else {source: "resume"} end
+                + if $transcript == "" then {} else {transcript_path: $transcript} end')
+            unset CLAUDE_JOB_DIR
+            printf '%s' "$said" | "$self_dir/ttyrant-session" "$2"
+            printf '%s' "$said" | "$self_dir/ttyrant-hook"
+        }
+
+        # The background session with this id, when it is among those listed. For
+        # a saved one also the session its job has now: the job keeps the start of
+        # its first id as its own, and a `/clear` there changes the session. Not for
+        # one found in a search, where the user picked that conversation.
+        background() {
+            printf '%s' "$sessions" | jq -c --arg id "$1" --arg saved "$saved" '
+                ($id | ascii_downcase) as $id | map(select(.kind == "background" and .id))
+                | first((.[] | select(.sessionId == $id)),
+                    (.[] | select($saved != "" and (.id | length) >= 8 and (.id as $job | $id | startswith($job)))))' 2>/dev/null
+        }
+
+        # Where Claude keeps the conversation with this id. Nothing when there is
+        # none: nothing was said yet, or it is gone. Two folders can have it, when a
+        # project was copied or moved. The one written last is where it went on.
+        transcript_of() {
+            newest=
+            for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl"; do
+                [ -f "$file" ] || continue
+                [ -n "$newest" ] && [ "$newest" -nt "$file" ] || newest=$file
+            done
+            printf '%s' "$newest"
+        }
+
+        # The session that a conversation went on in, when it was moved to the
+        # background and nothing was said in the old one since. The end of the
+        # file tells, and a long conversation takes long to read.
+        continued_in() {
+            tail -c 1000000 "$1" | jq -Rnr '
+                reduce (inputs | fromjson? | objects) as $line ("";
+                    if $line.type == "continued-in" then $line.continuedInSessionId // ""
+                    elif $line.type == "user" or $line.type == "assistant" then "" else . end)' 2>/dev/null
+        }
+
+        session=
+        if resumes_only "$@"; then
+            # The alarm ends a claude that does not answer.
+            sessions=$(/usr/bin/perl -e 'alarm 10; exec @ARGV' "$real" agents --json </dev/null 2>/dev/null)
+            looked=$?
+            saved=
+            [ "$session" != "$TTYRANT_SAVED_SESSION" ] || saved=$session
+            # Claude goes on working in the folder it is started in, and the pane's
+            # shell can have been in another one than the session.
+            [ -z "$saved" ] || [ -z "$TTYRANT_SAVED_DIRECTORY" ] || cd "$TTYRANT_SAVED_DIRECTORY" 2>/dev/null
+            past=
+            [ "$session" != "$TTYRANT_PAST_SESSION" ] || past=$session
+            running=$(background "$session")
+            transcript=$(transcript_of "$session")
+            # What the app knew of the pane, or found in a search, can be the session
+            # from before a move to the background. One that ended with nothing said since the move
+            # left no conversation, and the old one has it all.
+            before=
+            moves=0
+            while [ -n "$saved$past" ] && [ -z "$running" ] && [ -n "$transcript" ] && [ "$moves" -lt 50 ]; do
+                moves=$((moves + 1))
+                next=$(continued_in "$transcript")
+                case $next in ????????-????-????-????-????????????) ;; *) break ;; esac
+                running=$(background "$next")
+                transcript=$(transcript_of "$next")
+                if [ -z "$running$transcript" ] && [ "$looked" -lt 128 ]; then
+                    transcript=$(transcript_of "$session")
+                    break
+                fi
+                before=$session
+                session=$next
+            done
+            if [ -n "$running" ]; then
+                next=$(printf '%s' "$running" | jq -r .sessionId)
+                if [ "$next" != "$session" ]; then
+                    [ -z "$transcript" ] || before=$session
+                    session=$next
+                    transcript=$(transcript_of "$session")
+                fi
+                # One that ended since the look fails at once, and is resumed below.
+                # After a longer time it was open, and its end is the end.
+                began=$(date +%s)
+                { sleep 1; report SessionStart start; } </dev/null >/dev/null 2>&1 &
+                reporter=$!
+                "$real" attach "$(printf '%s' "$running" | jq -r .id)"
+                status=$?
+                kill "$reporter" 2>/dev/null
+                if [ "$status" -ne 1 ] || [ $(($(date +%s) - began)) -gt 2 ]; then
+                    report SessionEnd end >/dev/null 2>&1
+                    exit "$status"
+                fi
+                if [ -z "$transcript" ] && [ -n "$before" ]; then
+                    session=$before
+                    transcript=$(transcript_of "$session")
+                fi
+            fi
+            # Put the session in place of the one asked for. Nothing was said in a
+            # saved one without a conversation, so there is nothing to resume: a new
+            # one. Not when the look took too long, as it may be running in the
+            # background after all.
+            count=$#
+            for arg do
+                shift
+                [ "$count" -le 2 ] || set -- "$@" "$arg"
+                count=$((count - 1))
+            done
+            if [ -z "$saved" ] || [ -n "$transcript" ] || [ "$looked" -ge 128 ]; then
+                set -- "$@" --resume "$session"
+            fi
+        fi
+
         # Whether a version such as "2.1.334 (Claude Code)" is older than 2.1.335.
         # One that does not read as a version is taken for a new one.
         lacks_interrupt() {
@@ -354,6 +496,14 @@ public struct ShellIntegration: Sendable {
             ours=$self_dir/../claude-settings-without-interrupt.json
         fi
         [ -r "$ours" ] || exec "$real" "$@"
+
+        # A session moved to the background runs in a process that Claude had
+        # waiting, with the environment of the pane where the first one was moved.
+        # The settings go along, so they carry this pane's id for the hooks.
+        if [ -n "$TTYRANT_PANE_ID" ]; then
+            mine=$(jq -c --arg pane "$TTYRANT_PANE_ID" '.env.TTYRANT_PANE_ID = $pane' "$ours" 2>/dev/null)
+            [ -z "$mine" ] || ours=$mine
+        fi
 
         # A claude that prints its answer and exits would not exit while the hook
         # that waits for news is running. This tells that hook not to wait.
@@ -400,13 +550,12 @@ public struct ShellIntegration: Sendable {
         if length == 2 and all(.[]; type == "object") then merge(.[0]; .[1])
         else error("settings must be two objects") end'
 
-        # The value is JSON itself or the path of a file that holds it.
-        trimmed=${theirs#"${theirs%%[![:space:]]*}"}
-        if [ "${trimmed#\{}" != "$trimmed" ]; then
-            merged=$(printf '%s' "$theirs" | jq -c -s "$merge" "$ours" - 2>/dev/null) || merged=
-        else
-            merged=$(jq -c -s "$merge" "$ours" "$theirs" 2>/dev/null) || merged=
-        fi
+        # Either value is JSON itself or the path of a file that holds it.
+        contents() {
+            trimmed=${1#"${1%%[![:space:]]*}"}
+            if [ "${trimmed#\{}" != "$trimmed" ]; then printf '%s\n' "$1"; else cat "$1"; fi
+        }
+        merged=$({ contents "$ours" && contents "$theirs"; } 2>/dev/null | jq -c -s "$merge" 2>/dev/null) || merged=
 
         # No jq, or a value that did not parse: pass theirs alone and let Claude
         # say what is wrong with it.
@@ -414,6 +563,49 @@ public struct ShellIntegration: Sendable {
 
         exec "$real" --settings "$merged" "$@"
 
+        """#
+
+    /// Part of both hook scripts, which set `root`: which calls of a session in
+    /// the background are about the pane.
+    ///
+    /// Claude has several there with the settings, and so the id, of one pane:
+    /// the pane's own after a move, copies made with `/fork`, those started from
+    /// agent view, and an empty one that waits for the next. Only the first is
+    /// what the pane shows. Claude runs each as a job, which goes on under the
+    /// same name when a `/clear` or a restart changes the session.
+    private static let backgroundCheck = #"""
+        # Whether the call, its JSON in $said, is about the job that the pane is on,
+        # or that the pane's session is being moved to. Claude names the session it
+        # came from in the new job's state, and the new one in the old conversation.
+        # The end of the pane's own can find its file gone already.
+        is_of_pane() {
+            # The pane it was last attached in, which need not be the one that it
+            # was moved in and has the id of.
+            pane=
+            for file in "$root"/sessions/*.json; do
+                grep -qF "\"job\":\"$job\"" "$file" 2>/dev/null || continue
+                [ -n "$pane" ] && [ "$pane" -nt "$file" ] || pane=$file
+            done
+            if [ -n "$pane" ]; then
+                TTYRANT_PANE_ID=$(basename "$pane" .json)
+                return 0
+            fi
+            pane=$root/sessions/$TTYRANT_PANE_ID.json
+            held=$(jq -r '.session_id // ""' "$pane" 2>/dev/null)
+            case $(printf '%s' "$said" | jq -r '"\(.hook_event_name) \(.source)"') in
+                "SessionStart fork")
+                    [ -n "$held" ] || return 1
+                    [ "$(jq -r .movedFromSessionId "$CLAUDE_JOB_DIR/state.json" 2>/dev/null)" != "$held" ] || return 0
+                    tail -c 1000000 "$(jq -r .transcript_path "$pane")" 2>/dev/null |
+                        grep -F '"type":"continued-in"' | grep -qF "\"continuedInSessionId\":\"$job" && return 0
+                    ;;
+                "SessionEnd "*) [ -n "$held" ] || return 0 ;;
+            esac
+            return 1
+        }
+
+        # Set for the hooks of a session in the background.
+        job=${CLAUDE_JOB_DIR##*/}
         """#
 
     static let agentHookScript = #"""
@@ -431,21 +623,31 @@ public struct ShellIntegration: Sendable {
         # What the app answers wakes Claude, which is shown it: that takes exit
         # code 2 and the words on standard error. When the app hangs up, nothing.
 
+        \#(backgroundCheck)
+
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
-        socket=$(cd "$(dirname "$0")/.." && pwd -P)/agent.sock
+        root=$(cd "$(dirname "$0")/.." && pwd -P)
+        socket=$root/agent.sock
         [ -S "$socket" ] || exit 0
+        if [ -n "$job" ]; then
+            said=$(cat)
+            is_of_pane || exit 0
+            input() { printf '%s\n' "$said"; }
+        else
+            input() { cat; }
+        fi
         if [ "$1" = ask ]; then
-            { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null
+            { printf '%s\n' "$TTYRANT_PANE_ID"; input; } | /usr/bin/nc -U "$socket" 2>/dev/null
             exit 0
         fi
         if [ "$1" = news ]; then
             [ -z "$TTYRANT_HEADLESS" ] || exit 0
-            news=$({ printf '%s wait\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null)
+            news=$({ printf '%s wait\n' "$TTYRANT_PANE_ID"; input; } | /usr/bin/nc -U "$socket" 2>/dev/null)
             [ -n "$news" ] || exit 0
             printf '%s\n' "$news" >&2
             exit 2
         fi
-        { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
+        { printf '%s\n' "$TTYRANT_PANE_ID"; input; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
         exit 0
 
         """#
@@ -457,20 +659,30 @@ public struct ShellIntegration: Sendable {
         # running there, so TTYrant can resume it after a restart. It prints
         # nothing: what a SessionStart hook prints goes into Claude's context.
 
+        \#(backgroundCheck)
+
         # Its files are for the user alone.
         umask 077
         root=$(cd "$(dirname "$0")/.." && pwd -P)
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) hook $1 pane=${TTYRANT_PANE_ID:-none}" >>"$root/restore.log"
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
         dir=$root/sessions
-        file=$dir/$TTYRANT_PANE_ID.json
+        said=$(cat)
+        if [ -n "$job" ]; then
+            is_of_pane || exit 0
+            case $1 in
+                start) said=$(printf '%s' "$said" | jq -c --arg job "$job" '.job = $job') ;;
+                # Unless the user has stopped it, another start follows.
+                end) [ "$(printf '%s' "$said" | jq -r .reason)" = prompt_input_exit ] || exit 0 ;;
+            esac
+        fi
 
+        file=$dir/$TTYRANT_PANE_ID.json
         case $1 in
             start)
-                mkdir -p "$dir" && cat >"$file.$$" && mv -f "$file.$$" "$file"
+                mkdir -p "$dir" && printf '%s\n' "$said" >"$file.$$" && mv -f "$file.$$" "$file"
                 ;;
             end)
-                cat >/dev/null
                 rm -f "$file"
                 ;;
         esac

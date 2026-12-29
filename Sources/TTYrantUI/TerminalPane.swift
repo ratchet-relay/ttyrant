@@ -83,6 +83,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
 
     /// Told of each pane that closes. Set by the app.
     static var didClose: (PaneID) -> Void = { _ in }
+    /// Has the session files of the panes.
+    static var integration = ShellIntegration.standard
 
     /// Typed at the shell's first prompt, then forgotten.
     private var startupCommand: String?
@@ -333,6 +335,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         stopsReplay.withLock { $0 = true }
         onTerminate?()
         process?.terminate()
+        Self.integration.forgetClaudeSession(inPane: id.rawValue.uuidString)
         Self.didClose(id)
     }
 

@@ -164,8 +164,9 @@ import Testing
         // has the conversation.
         let saved = SavedState.Pane(id: PaneID(), directory: "/elsewhere", claudeSession: session)
         #expect(saved.directory == "/tmp/project")
-        // Nothing was said yet, so there is no conversation: a new Claude.
-        #expect(saved.resumeCommand == "claude")
+        // Also when nothing was said yet: it may run in the background, which
+        // the stand-in finds out.
+        #expect(saved.resumeCommand == "claude --resume \(id)")
         #expect(SavedState.Pane(id: PaneID(), directory: "/elsewhere").resumeCommand == nil)
         try "".write(toFile: transcript, atomically: true, encoding: .utf8)
         #expect(saved.resumeCommand == "claude --resume \(id)")
@@ -173,6 +174,165 @@ import Testing
 
         try run(end, pane: "pane-1", input: "{}")
         #expect(integration.claudeSession(inPane: "pane-1") == nil)
+    }
+
+    /// Runs a hook script as Claude does for a pane's session, or for the
+    /// session in the background whose state is in `job`.
+    private func hook(
+        _ script: String, _ argument: String, _ integration: ShellIntegration, input: String, job: URL? = nil
+    ) throws {
+        let process = Process()
+        process.executableURL = integration.shimDirectory.appendingPathComponent(script)
+        process.arguments = [argument]
+        process.environment = ["PATH": "/usr/bin:/bin", "TTYRANT_PANE_ID": "pane-1"]
+            .merging(job.map { ["CLAUDE_JOB_DIR": $0.path] } ?? [:]) { $1 }
+        let pipe = Pipe()
+        process.standardInput = pipe
+        try process.run()
+        pipe.fileHandleForWriting.write(Data(input.utf8))
+        try pipe.fileHandleForWriting.close()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
+    /// The folder of a job in the background, with Claude's state in it.
+    private func job(_ name: String, in scratch: URL, movedFrom: String? = nil) throws -> URL {
+        let folder = scratch.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(["movedFromSessionId": movedFrom]).write(to: folder.appendingPathComponent("state.json"))
+        return folder
+    }
+
+    /// Everything Claude runs in the background with a pane's settings reports
+    /// for that pane: the session that was moved, a copy, and an empty one that
+    /// waits. Only the one the pane shows may take it or give it up.
+    @Test(arguments: [true, false]) func aPaneFollowsItsSessionToTheBackgroundAndNoOther(isInState: Bool) throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let transcript = scratch.appendingPathComponent("first.jsonl")
+        try #"{"type":"user"}"#.write(to: transcript, atomically: true, encoding: .utf8)
+        func start(_ id: String, _ source: String, _ job: URL? = nil) throws {
+            let input = #"{"hook_event_name":"SessionStart","source":"\#(source)","session_id":"\#(id)","transcript_path":"\#(transcript.path)"}"#
+            try hook("ttyrant-session", "start", integration, input: input, job: job)
+        }
+        func end(_ id: String, _ reason: String, _ job: URL?) throws {
+            let input = #"{"hook_event_name":"SessionEnd","reason":"\#(reason)","session_id":"\#(id)"}"#
+            try hook("ttyrant-session", "end", integration, input: input, job: job)
+        }
+        var shown: String? { integration.claudeSession(inPane: "pane-1")?.id }
+        let waiting = try job("waiting", in: scratch), copy = try job("copy", in: scratch)
+        func others() throws {
+            try start("waiting", "startup", waiting)
+            try start("copy", "fork", copy)
+        }
+
+        // They do not take a pane without a session either.
+        try others()
+        #expect(shown == nil)
+        try start("first", "startup")
+        try others()
+        #expect(shown == "first")
+        if !isInState {
+            try (#"{"type":"user"}"# + "\n" + #"{"type":"continued-in","continuedInSessionId":"moved-and-more"}"#)
+                .write(to: transcript, atomically: true, encoding: .utf8)
+        }
+        let moved = try job("moved", in: scratch, movedFrom: isInState ? "first" : nil)
+        try start("moved-and-more", "fork", moved)
+        #expect(shown == "moved-and-more")
+        try others()
+        try end("copy", "prompt_input_exit", copy)
+        #expect(shown == "moved-and-more")
+
+        // A `/clear` in there, twice, and a restart by Claude.
+        for (id, ended, source) in [("second", "clear", "clear"), ("third", "clear", "clear"), ("third", "other", "resume")] {
+            try end(shown ?? "", ended, moved)
+            try others()
+            try start(id, source, moved)
+            #expect(shown == id)
+        }
+        // The user stopped it.
+        try end("third", "prompt_input_exit", moved)
+        #expect(shown == nil)
+        // A Claude started in the pane has it, whatever was there.
+        try start("later", "startup")
+        #expect(shown == "later")
+    }
+
+    @Test func theAppHearsOnlyOfTheSessionThatThePaneShows() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-jobs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        // The socket's path has to be short.
+        let short = FileManager.default.temporaryDirectory.appendingPathComponent("tt-\(UUID().uuidString.prefix(8))")
+        let app = ShellIntegration(root: short)
+        try app.install()
+        defer { try? FileManager.default.removeItem(at: short) }
+        let heard = Heard()
+        let listener = try AgentListener(path: app.agentSocket.path) { event, _ in heard.add(event.sessionID) }
+        defer { listener.stop() }
+        let moved = try job("moved", in: scratch, movedFrom: "first"), copy = try job("copy", in: scratch)
+        func input(_ id: String, _ event: String, _ source: String = "") -> String {
+            #"{"hook_event_name":"\#(event)","source":"\#(source)","session_id":"\#(id)"}"#
+        }
+        func say(_ id: String, _ event: String = "UserPromptSubmit", _ source: String = "", _ job: URL? = nil) throws {
+            try hook("ttyrant-hook", "", app, input: input(id, event, source), job: job)
+        }
+        try hook("ttyrant-session", "start", app, input: input("first", "SessionStart", "startup"))
+        try say("first")
+        try say("copy", "SessionStart", "fork", copy)
+        // This hook and the one that keeps the file run at once: either can be first.
+        try say("moved", "SessionStart", "fork", moved)
+        try hook("ttyrant-session", "start", app, input: input("moved", "SessionStart", "fork"), job: moved)
+        try say("copy", "UserPromptSubmit", "", copy)
+        try say("moved", "UserPromptSubmit", "", moved)
+        try say("cleared", "SessionStart", "clear", moved)
+        try say("cleared", "UserPromptSubmit", "", moved)
+        try hook("ttyrant-session", "end", app, input: #"{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#, job: moved)
+        try say("copy", "UserPromptSubmit", "", copy)
+        try say("cleared", "SessionEnd", "", moved)
+        let expected = ["first", "moved", "moved", "cleared", "cleared", "cleared"]
+        for _ in 0..<100 where heard.all.count < expected.count { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(heard.all == expected)
+    }
+
+    /// It was moved in one pane, or has the id of a wrong one from before the
+    /// stand-in gave it along, and is attached in another.
+    @Test func aSessionReportsForThePaneItIsAttachedIn() async throws {
+        let short = FileManager.default.temporaryDirectory.appendingPathComponent("tt-\(UUID().uuidString.prefix(8))")
+        let app = ShellIntegration(root: short)
+        try app.install()
+        defer { try? FileManager.default.removeItem(at: short) }
+        let heard = Heard()
+        let listener = try AgentListener(path: app.agentSocket.path) { event, _ in heard.add(event.paneID) }
+        defer { listener.stop() }
+        let moved = try job("moved", in: short)
+        try FileManager.default.createDirectory(at: app.sessionsDirectory, withIntermediateDirectories: true)
+        // Attached in one pane, closed since, and then in another.
+        for (pane, age) in [("pane-3", 60.0), ("pane-2", 0)] {
+            let file = app.sessionsDirectory.appendingPathComponent("\(pane).json")
+            try #"{"session_id":"s","job":"moved"}"#.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date() - age], ofItemAtPath: file.path)
+        }
+        try hook("ttyrant-session", "start", app, input: #"{"hook_event_name":"SessionStart","source":"startup","session_id":"own"}"#)
+        let clear = #"{"hook_event_name":"SessionStart","source":"clear","session_id":"cleared"}"#
+        try hook("ttyrant-hook", "", app, input: clear, job: moved)
+        try hook("ttyrant-session", "start", app, input: clear, job: moved)
+        for _ in 0..<100 where heard.all.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(heard.all == ["pane-2"])
+        #expect(app.claudeSession(inPane: "pane-2")?.id == "cleared")
+        #expect(app.claudeSession(inPane: "pane-1")?.id == "own")
+
+        // The pane it was attached in last closes, and the other still has it.
+        app.forgetClaudeSession(inPane: "pane-2")
+        try hook("ttyrant-session", "start", app, input: clear, job: moved)
+        #expect(app.claudeSession(inPane: "pane-2") == nil)
+        #expect(app.claudeSession(inPane: "pane-3")?.id == "cleared")
+    }
+
+    private final class Heard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sessions: [String?] = []
+        var all: [String?] { lock.withLock { sessions } }
+        func add(_ session: String?) { lock.withLock { sessions.append(session) } }
     }
 
     /// Panes were all terminals once and their saved form said nothing of
@@ -189,6 +349,24 @@ import Testing
         #expect(read.kind == "query")
         #expect(read.settings == ["driver": "postgres"])
         #expect(read == query)
+    }
+
+    /// Its session is kept apart from where the shell went, and a build that
+    /// does not know the one reads the other.
+    @Test func aPaneKeepsTheFolderOfItsShellAndThatOfItsSession() throws {
+        let session = ClaudeSession(id: Self.session, directory: "/project", transcript: nil)
+        var pane = SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session)
+        let before = pane
+        #expect(pane.resumeEnvironment == ["TTYRANT_SAVED_SESSION": Self.session])
+        pane.shellMoved(to: "/project")
+        #expect(pane == before)
+        for folder in ["/one", "/other"] { pane.shellMoved(to: folder) }
+        pane = try JSONDecoder().decode(SavedState.Pane.self, from: JSONEncoder().encode(pane))
+        #expect(pane.directory == "/other")
+        #expect(pane.claudeSession == Self.session)
+        #expect(pane.resumeEnvironment == ["TTYRANT_SAVED_SESSION": Self.session, "TTYRANT_SAVED_DIRECTORY": "/project"])
+        pane.shellMoved(to: "/project")
+        #expect(pane == before)
     }
 
     @Test func aSessionIdThatIsNotAUUIDIsNeverTyped() throws {
@@ -242,6 +420,232 @@ import Testing
             $0.replacingOccurrences(of: integration.claudeSettings.path, with: "@ours")
                 .replacingOccurrences(of: scratch.path, with: "@scratch")
         }
+    }
+
+    private static let session = "00000000-0000-4000-8000-0000000000aa"
+    private static let running = #"[{"kind":"interactive","sessionId":"\#(session)"},"#
+        + #"{"id":"0000beef","kind":"background","sessionId":"\#(session)","cwd":"/made/up"}]"#
+
+    /// Runs the stand-in in a terminal, in front of a fake `claude` that
+    /// answers `agents --json` with `agents`, a shell command. Returns what
+    /// else that `claude` was started with, without our settings, and the
+    /// session file of the pane as it was while an attached session ran.
+    private func opened(
+        _ arguments: [String], agents: String, attach: String = "exit 0", hasTranscript: Bool = true,
+        transcripts: [String: String] = [:], environment: [String: String] = [:]
+    ) throws -> (started: [String], session: ClaudeSession?, after: ClaudeSession?) {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let real = scratch.appendingPathComponent("real")
+        let project = scratch.appendingPathComponent("home/.claude/projects/-made-up")
+        for folder in [real, project] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        for (id, lines) in transcripts {
+            try lines.write(to: project.appendingPathComponent("\(id).jsonl"), atomically: true, encoding: .utf8)
+        }
+        if hasTranscript, transcripts.isEmpty { try "".write(to: project.appendingPathComponent("\(Self.session).jsonl"), atomically: true, encoding: .utf8) }
+        let file = integration.sessionsDirectory.appendingPathComponent("pane-1.json").path
+        let fake = real.appendingPathComponent("claude")
+        try """
+            #!/bin/sh
+            case $1 in
+                --version) echo 2.1.335; exit ;;
+                agents) \(agents); exit ;;
+            esac
+            [ "$1" != --settings ] || shift 2
+            echo "$*" >>'\(scratch.path)/started'
+            [ -z "$NOTES_FOLDER" ] || pwd >>'\(scratch.path)/started'
+            if [ "$1" = attach ]; then
+                seen() { cp '\(file)' '\(scratch.path)/seen'; }
+                \(attach)
+            fi
+
+            """.write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let shim = integration.shimDirectory.appendingPathComponent("claude").path
+        _ = try run(
+            "/usr/bin/script", ["-q", "/dev/null", shim] + arguments,
+            environment: environment.merging([
+                "PATH": "\(integration.shimDirectory.path):\(real.path):/usr/bin:/bin", "TTYRANT_PANE_ID": "pane-1",
+                "HOME": scratch.appendingPathComponent("home").path,
+            ]) { $1 })
+        let started = (try? String(contentsOf: scratch.appendingPathComponent("started"), encoding: .utf8)) ?? ""
+        let seen = try? Data(contentsOf: scratch.appendingPathComponent("seen"))
+        return (
+            started.split(separator: "\n").map(String.init), seen.flatMap(ClaudeSession.init(hookPayload:)),
+            integration.claudeSession(inPane: "pane-1"))
+    }
+
+    /// Claude refuses to resume a session that runs in the background when
+    /// it is given settings.
+    @Test(arguments: [[], ["--permission-mode", "default"]])
+    func shimAttachesToASessionThatRunsInTheBackground(options: [String]) throws {
+        let found = try opened(
+            options + ["--resume", Self.session], agents: "echo '\(Self.running)'", attach: "sleep 3; seen; exit 0")
+        #expect(found.started == ["attach 0000beef"])
+        // It runs no SessionStart hook, so the stand-in says what it is.
+        #expect(found.session?.id == Self.session)
+        #expect(found.session?.directory == "/made/up")
+        #expect(found.session?.transcript?.hasSuffix("/projects/-made-up/\(Self.session).jsonl") == true)
+        #expect(found.after == nil)
+    }
+
+    /// It ended, Claude is too old to say, or it ended between the look and
+    /// the attach.
+    @Test(arguments: [
+        ("echo '[]'", ["--resume \(session)"]),
+        ("echo '[{\"kind\":\"interactive\",\"sessionId\":\"\(session)\"}]'", ["--resume \(session)"]),
+        ("echo '[{\"kind\":\"background\",\"sessionId\":\"\(session)\"}]'", ["--resume \(session)"]),
+        ("echo 'unknown option' >&2; exit 1", ["--resume \(session)"]),
+        ("echo '\(running)'", ["attach 0000beef", "--resume \(session)"]),
+    ])
+    func shimResumesASessionThatDoesNotRunInTheBackground(agents: String, started: [String]) throws {
+        let found = try opened(["--resume", Self.session], agents: agents, attach: "exit 1")
+        #expect(found.started == started)
+        #expect(found.after == nil)
+    }
+
+    /// Its end then is no reason to open the session again.
+    @Test func shimDoesNotResumeASessionThatWasOpenForAWhile() throws {
+        let found = try opened(["--resume", Self.session], agents: "echo '\(Self.running)'", attach: "sleep 4; seen; exit 1")
+        #expect(found.started == ["attach 0000beef"])
+        #expect(found.session?.id == Self.session)
+        #expect(found.after == nil)
+    }
+
+    /// The pane's shell was in another folder than the session.
+    @Test func shimResumesASavedSessionFromItsOwnFolder() throws {
+        func started(_ known: String) throws -> [String] {
+            try opened(
+                ["--resume", Self.session], agents: "echo '[]'",
+                environment: [known: Self.session, "TTYRANT_SAVED_DIRECTORY": "/usr/share", "NOTES_FOLDER": "1"]).started
+        }
+        #expect(try started("TTYRANT_SAVED_SESSION") == ["--resume \(Self.session)", "/usr/share"])
+        #expect(try started("UNUSED").last != "/usr/share")
+    }
+
+    /// A project that was copied or moved has it twice.
+    @Test(arguments: ["-a", "-b"]) func shimTakesTheConversationWrittenLast(newest: String) throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        for folder in ["-a", "-b"] {
+            let project = scratch.appendingPathComponent("projects/\(folder)")
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            let file = project.appendingPathComponent("s.jsonl").path
+            FileManager.default.createFile(atPath: file, contents: nil)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date() - (folder == newest ? 0 : 60)], ofItemAtPath: file)
+        }
+        let shim = try String(contentsOf: integration.shimDirectory.appendingPathComponent("claude"), encoding: .utf8)
+        let start = try #require(shim.range(of: "transcript_of() {"))
+        let end = try #require(shim.range(of: "\n}\n", range: start.upperBound..<shim.endIndex))
+        let found = try run(
+            "/bin/sh", ["-c", shim[start.lowerBound..<end.upperBound] + "transcript_of s"],
+            environment: ["CLAUDE_CONFIG_DIR": scratch.path])
+        #expect(found == "\(scratch.path)/projects/\(newest)/s.jsonl")
+    }
+
+    @Test func shimDoesNotWaitForAClaudeThatHangs() throws {
+        let start = Date()
+        let empty = ["TTYRANT_SAVED_SESSION": Self.session]
+        // It may run in the background after all, so it is not given up.
+        let found = try opened(
+            ["--resume", Self.session], agents: "exec sleep 60", hasTranscript: false, environment: empty)
+        #expect(found.started == ["--resume \(Self.session)"])
+        #expect(Date().timeIntervalSince(start) < 40)
+    }
+
+    /// Nothing was said in the session of a restored pane.
+    @Test func shimStartsAfreshForAnEmptySessionUnlessItRunsInTheBackground() throws {
+        let empty = ["TTYRANT_SAVED_SESSION": Self.session]
+        func started(_ agents: String, hasTranscript: Bool = false) throws -> [String] {
+            try opened(
+                ["--model", "opus", "--resume", Self.session], agents: agents, hasTranscript: hasTranscript,
+                environment: empty
+            ).started
+        }
+        #expect(try started("echo '[]'") == ["--model opus"])
+        #expect(try started("echo '\(Self.running)'") == ["attach 0000beef"])
+        #expect(try started("echo '[]'", hasTranscript: true) == ["--model opus --resume \(Self.session)"])
+    }
+
+    private static let moves: [([String: String], [String], Bool, String)] = [
+        // Moved, with nothing said since, so without a conversation of its own.
+        (["1": "said moved:2"], ["2"], true, "attach 2"),
+        // Moved twice.
+        (["1": "said moved:2", "2": "said moved:3"], ["3"], true, "attach 3"),
+        (["1": "said moved:2", "2": "said moved:3", "3": "said"], [], true, "--resume 3"),
+        // Ended with something said since, and with nothing.
+        (["1": "said moved:2", "2": "said"], [], true, "--resume 2"),
+        (["1": "said moved:2"], [], true, "--resume 1"),
+        // Gone on with after one move, and then moved again.
+        (["1": "moved:2 said moved:3"], ["2", "3"], true, "attach 3"),
+        // The old one was gone on with after the move.
+        (["1": "said moved:2 said"], ["2"], true, "--resume 1"),
+        // It moved back: this ends.
+        (["1": "moved:2", "2": "moved:1"], [], true, "--resume 1"),
+        // Asked for by hand, not by the app.
+        (["1": "said moved:2"], ["2"], false, "--resume 1"),
+    ]
+
+    /// The app knew only the session from before a move to the background: its
+    /// hooks went elsewhere, or did not run. `2` stands for the one it went on
+    /// in, and `3` for the one after that.
+    @Test(arguments: moves)
+    func shimFollowsASavedSessionToTheBackground(
+        transcripts: [String: String], running: [String], isSaved: Bool, started: String
+    ) throws {
+        func id(_ name: some StringProtocol) -> String { "00000000-0000-4000-8000-00000000000\(name)" }
+        let files = transcripts.map { name, lines in
+            (id(name), lines.split(separator: " ").map { line in
+                line == "said" ? #"{"type":"user"}"# + "\n" + #"{"type":"cost-state"}"#
+                    : #"{"type":"continued-in","continuedInSessionId":"\#(id(line.dropFirst(6)))"}"#
+            }.joined(separator: "\n") + "\n")
+        }
+        let listed = running.map { #"{"id":"\#($0)","kind":"background","sessionId":"\#(id($0))"}"# }.joined(separator: ",")
+        let found = try opened(
+            ["--resume", id("1")], agents: "echo '[\(listed)]'",
+            transcripts: Dictionary(uniqueKeysWithValues: files),
+            environment: isSaved ? ["TTYRANT_SAVED_SESSION": id("1")] : [:])
+        let resumed = started.hasPrefix("--resume ") ? "--resume " + id(started.suffix(1)) : started
+        #expect(found.started == [resumed])
+    }
+
+    /// `/clear` was used in the session after it moved: its job has the id from
+    /// the move, and another session. What the app knew can be either of the
+    /// first two. A conversation picked in a search is resumed as it is.
+    @Test(arguments: ["old", "moved", "past", "by hand"]) func shimFindsASessionThatWasClearedInTheBackground(known: String) throws {
+        let moved = "0000beef-0000-4000-8000-0000000000bb", now = "00000000-0000-4000-8000-0000000000cc"
+        let asked = known == "old" ? Self.session : moved
+        let variable = ["past": "TTYRANT_PAST_SESSION", "by hand": "UNUSED"][known] ?? "TTYRANT_SAVED_SESSION"
+        let found = try opened(
+            ["--resume", asked],
+            agents: #"echo '[{"id":"0000beef","kind":"background","sessionId":"\#(now)","cwd":"/made/up"}]'"#,
+            attach: "sleep 3; seen; exit 0",
+            transcripts: [
+                Self.session: #"{"type":"continued-in","continuedInSessionId":"\#(moved)"}"# + "\n",
+                moved: #"{"type":"user"}"# + "\n",
+            ], environment: [variable: asked])
+        let isFollowed = variable == "TTYRANT_SAVED_SESSION"
+        #expect(found.started == [isFollowed ? "attach 0000beef" : "--resume \(moved)"])
+        // The app hears of the session it is now.
+        #expect(found.session?.id == (isFollowed ? now : nil))
+    }
+
+    /// The moved session ended between the look and the attach.
+    @Test func shimResumesTheOldSessionWhenTheMovedOneIsGone() throws {
+        let next = "00000000-0000-4000-8000-0000000000bb"
+        let found = try opened(
+            ["--resume", Self.session],
+            agents: #"echo '[{"id":"0000beef","kind":"background","sessionId":"\#(next)"}]'"#, attach: "exit 1",
+            transcripts: [Self.session: #"{"type":"continued-in","continuedInSessionId":"\#(next)"}"# + "\n"],
+            environment: ["TTYRANT_SAVED_SESSION": Self.session])
+        #expect(found.started == ["attach 0000beef", "--resume \(Self.session)"])
+    }
+
+    @Test(arguments: [["-p", "--resume", session], ["--fork-session", "--resume", session], ["--resume", session, "hi"], ["--resume", "name"]])
+    func shimLeavesOtherWaysToResumeAlone(arguments: [String]) throws {
+        let found = try opened(arguments, agents: "echo '\(Self.running)'")
+        #expect(found.started == [arguments.joined(separator: " ")])
     }
 
     private let merged = #"{"hooks":{"Stop":[{"id":"ours"},{"id":"theirs"}]},"model":"theirs"}"#
@@ -355,6 +759,21 @@ import Testing
     @Test func shimMergesInlineSettingsIntoOurs() throws {
         let theirs = #" {"hooks":{"Stop":[{"id":"theirs"}]},"model":"theirs"}"#
         #expect(try claude(["--settings=\(theirs)", "hi"]) == ["--settings", merged, "hi"])
+    }
+
+    /// A session moved to the background has another pane's environment, but
+    /// keeps the settings.
+    @Test func shimPutsThePaneIdInTheSettings() throws {
+        func pane(_ arguments: [String]) throws -> [String] {
+            let given = try claude(arguments, environment: ["TTYRANT_PANE_ID": "pane-1"])
+            #expect(given[1] == "--settings" && given.last == "hi")
+            let settings = try #require(JSONSerialization.jsonObject(with: Data(given[2].utf8)) as? [String: Any])
+            #expect((settings["hooks"] as? [String: Any])?["Stop"] != nil)
+            return try #require(settings["env"] as? [String: String]).map { "\($0)=\($1)" }.sorted()
+        }
+        #expect(try pane(["hi"]) == ["TTYRANT_PANE_ID=pane-1"])
+        #expect(try pane(["--settings", #"{"env":{"A":"b"}}"#, "hi"]) == ["A=b", "TTYRANT_PANE_ID=pane-1"])
+        #expect(try pane(["--settings", "@scratch/theirs.json", "hi"]) == ["TTYRANT_PANE_ID=pane-1"])
     }
 
     @Test func shimPassesSettingsItCannotReadAlone() throws {

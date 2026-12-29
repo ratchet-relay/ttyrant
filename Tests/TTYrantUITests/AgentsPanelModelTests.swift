@@ -227,6 +227,39 @@ import TTYrantKit
         #expect(model.landing(of: "a", at: 118)?.move == TabMove(tab: one.tabs[0].id, workspace: one.id, index: 2))
     }
 
+    /// A session in the background goes on when its pane closes, and reports.
+    @Test func noAgentIsLeftWithoutAPane() async throws {
+        let store = AgentStore()
+        func group(_ panes: [String]) -> PaneGroup {
+            PaneGroup(id: WorkspaceID(), title: "One", tabs: panes.map { PaneGroup.Tab(id: TabID(), panes: [$0]) })
+        }
+        func report(_ pane: String) throws {
+            let json = #"{"hook_event_name":"UserPromptSubmit","session_id":"s-\#(pane)","prompt":"hi"}"#
+            store.apply(try #require(AgentEvent(paneID: pane, payload: Data(json.utf8))))
+        }
+        var panes: [String] { store.roster.agents.map(\.paneID) }
+
+        // The windows are still opening after a launch.
+        store.setGroups([group(["a"])])
+        for pane in ["a", "b", "gone"] { try report(pane) }
+        #expect(panes.sorted() == ["a", "b", "gone"])
+        store.setGroups([group(["a", "b"])])
+        store.knowsPanes = true
+        #expect(panes == ["a", "b"])
+
+        // A tab moves to another window: its pane is in none in between.
+        store.setGroups([group(["a"])])
+        store.setGroups([group(["a"]), group(["b"])])
+        for _ in 0..<5 { await Task.yield() }
+        #expect(panes == ["a", "b"])
+
+        store.setGroups([group(["a"])])
+        for _ in 0..<100 where panes.count > 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(panes == ["a"])
+        try report("b")
+        #expect(panes == ["a"])
+    }
+
     @Test func foldedGroupsAreRemembered() throws {
         let defaults = MemoryDefaults()
         let groups = ["One", "Two"].map { PaneGroup(id: WorkspaceID(), title: $0, tabs: []) }
