@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 
 // Draws the TTYrant icon, a prompt and a crowned cursor, at 1024 points and
 // writes it as a PNG: swift Tools/draw-icon.swift icon.png
@@ -10,6 +10,7 @@ let out = CommandLine.arguments[1]
 // and shrinks one that arrives with a shape already cut onto a plate.
 let fullBleed = CommandLine.arguments.contains("--full-bleed")
 // With --framed the rounded body has a white line around it, to show on a dark Dock.
+// Full-bleed artwork always has the line, on the shape that the system cuts.
 let framed = CommandLine.arguments.contains("--framed")
 let rep = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
@@ -54,8 +55,20 @@ glow.draw(
 context.restoreGState()
 
 // A hairline of light along the edge, or the frame.
-if !fullBleed {
-    let width: CGFloat = framed ? 12 : 6
+let width: CGFloat = framed || fullBleed ? 12 : 6
+if fullBleed {
+    // The radius is measured from what macOS 27 draws. The white goes on to the edge of the
+    // canvas, so that the cut leaves nothing dark outside the line where the two differ.
+    let cut = Path(roundedRect: body, cornerRadius: 213, style: .continuous).cgPath
+    context.setFillColor(.white)
+    context.addRect(body)
+    context.addPath(cut)
+    context.fillPath(using: .evenOdd)
+    context.setStrokeColor(.white)
+    context.setLineWidth(width * 2)
+    context.addPath(cut)
+    context.strokePath()
+} else {
     let edge = NSBezierPath(
         roundedRect: body.insetBy(dx: width / 2, dy: width / 2), xRadius: 186 - width / 2, yRadius: 186 - width / 2)
     edge.lineWidth = width
