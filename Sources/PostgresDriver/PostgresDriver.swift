@@ -88,7 +88,8 @@ public struct PostgresDriver: DatabaseDriver {
             databaseOptions: [
                 .init(id: "owner", label: "Owner"), .init(id: "template", label: "Template"),
                 .init(id: "encoding", label: "Encoding"), .init(id: "locale", label: "Locale", isLongList: true),
-            ])
+            ],
+            planning: PlanSupport(parameters: .anyValue), hasTableStatistics: true)
     }
 
     /// All with VERBOSE, or the server has nothing to say.
@@ -294,6 +295,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     /// The search paths `setSchema` made, each with the one it put the schema
     /// in front of. All of them: a rollback can bring back an earlier one.
     private var schemaPaths: [String: String] = [:]
+    /// What `restrict` was given; nil on a connection that may do anything.
+    /// Read and set on `queue`.
+    var limits: ReadLimits?
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
@@ -310,6 +314,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     let serverVersion: Int32
 
     private static let sqlStateCanceled = "57014"
+    private static let sqlStateDenied = "42501"
     /// Rows fetched at a time, so a result past its limit is noticed early.
     private static let chunk: Int32 = 500
 
@@ -372,7 +377,10 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
         try await withTaskCancellationHandler {
-            try await onQueue { try self.runScript(sql, rowLimit: rowLimit) }
+            try await onQueue {
+                try self.checkMayRun()
+                return try self.runScript(sql, rowLimit: rowLimit)
+            }
         } onCancel: {
             self.cancel()
         }
@@ -381,6 +389,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
         try await withTaskCancellationHandler {
             try await onQueue {
+                try self.checkMayRun()
                 try self.receivingNotices(onMessage) { _ = try self.runBlocking(sql, rowLimit: 1) }
             }
         } onCancel: {
@@ -534,7 +543,10 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
     ) async throws {
         try await withTaskCancellationHandler {
-            _ = try await onQueue { try self.runBlocking("begin read only", rowLimit: 0) }
+            _ = try await onQueue {
+                try self.checkMayRun()
+                return try self.runBlocking("begin read only", rowLimit: 0)
+            }
             do {
                 _ = try await onQueue {
                     try self.runBlocking("declare ttyrant_export no scroll cursor for \n\(sql)\n", rowLimit: 0)
@@ -709,8 +721,10 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// With `readsToEnd`, a result past the limit is read and thrown away, and not stopped.
+    /// With a name to prepare it as, `sql` is not run: the server keeps it
+    /// under that name, and refuses more than one statement.
     func runBlocking(
-        _ sql: String, rowLimit: Int, isCancelable: Bool = true, readsToEnd: Bool = false
+        _ sql: String, rowLimit: Int, isCancelable: Bool = true, readsToEnd: Bool = false, preparingAs name: String? = nil
     ) throws -> [QueryResult] {
         guard let connection else {
             throw DatabaseError(kind: .connection, message: "The connection is closed.")
@@ -727,7 +741,8 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                 canceler = nil
             }
         }
-        guard PQsendQuery(connection, sql) == 1 else { throw lost(connection) }
+        let isSent = name.map { PQsendPrepare(connection, $0, sql, 0, nil) } ?? PQsendQuery(connection, sql)
+        guard isSent == 1 else { throw lost(connection) }
         PQsetChunkedRowsMode(connection, Self.chunk)
 
         var results: [QueryResult] = []
@@ -778,7 +793,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                     types.append(cut.types)
                     open = nil
                 } else if failure == nil {
-                    if wasCanceled { error.kind = .canceled }
+                    if let limits, !lock.withLock({ userCanceled }) {
+                        Self.explain(limits, in: &error)
+                    } else if wasCanceled {
+                        error.kind = .canceled
+                    }
                     failure = error
                 }
             case PGRES_COPY_OUT:
@@ -837,11 +856,15 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             let text = Self.text(PQresultErrorField(result, Int32(code.asciiValue ?? 0)))
             return text.isEmpty ? nil : text
         }
-        return DatabaseError(
+        var error = DatabaseError(
             kind: .query,
             // The fields as libpq names them: M, D, H, P and C.
             message: field("M") ?? Self.text(PQresultErrorMessage(result)),
             detail: field("D"), hint: field("H"), position: field("P").flatMap(Int.init), code: field("C"))
+        // "Permission denied for table x". A function can raise any code with
+        // any text; its errors come with a context, field W.
+        error.isMessageFreeOfValues = error.code == Self.sqlStateDenied && field("W") == nil
+        return error
     }
 
     private func lost(_ connection: OpaquePointer) -> DatabaseError {

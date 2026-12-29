@@ -1,0 +1,191 @@
+import DatabaseDriver
+import Foundation
+
+/// Table sizes and query plans, on a connection held to looking.
+extension PostgresConnection {
+    /// Nothing is set for the session: behind a pooler such as PgBouncer it
+    /// may be another client's next. Each transaction sets its own limits.
+    func restrict(to limits: ReadLimits) async throws {
+        try await onQueue { self.limits = limits }
+    }
+
+    /// What follows a `begin` to keep its transaction within the limits.
+    var limitSettings: String {
+        guard let limits else { return "" }
+        return "; set local statement_timeout = '\(limits.seconds)s'; set local lock_timeout = '\(limits.lockSeconds)s'"
+    }
+
+    /// `run` and its like are not for a connection held to looking.
+    func checkMayRun() throws {
+        guard limits != nil else { return }
+        throw Self.ownError("This connection only reads table sizes and plans.")
+    }
+
+    private func checkIsRestricted() throws {
+        guard limits == nil else { return }
+        throw Self.ownError("Table sizes and plans are read on a connection of their own.")
+    }
+
+    private static func ownError(_ message: String) -> DatabaseError {
+        var error = DatabaseError(kind: .query, message: message)
+        error.isMessageFreeOfValues = true
+        return error
+    }
+
+    /// Says which limit it was that ended a statement, if one did.
+    static func explain(_ limits: ReadLimits, in error: inout DatabaseError) {
+        func time(_ seconds: Int) -> String { "\(seconds) \(seconds == 1 ? "second" : "seconds")" }
+        switch error.code {
+        case "57014": error.message = "It was stopped after \(time(limits.seconds))."
+        case "55P03": error.message = "The table is locked. It was given up after \(time(limits.lockSeconds))."
+        default: return
+        }
+        error.isMessageFreeOfValues = true
+    }
+
+    // MARK: Statistics
+
+    func statistics(of table: CatalogObject) async throws -> TableStatistics {
+        try await reading {
+            try self.checkIsRestricted()
+            return try self.withFullNames(find: { try self.relation(table) }) { try self.statistics(ofRelation: $0) }
+        }
+    }
+
+    /// The rows are counted as the planner does it: those per page when the
+    /// table was last analyzed, times the pages it has now. That count is -1,
+    /// or 0 pages before version 14, where it never was. An empty file has no rows.
+    private func statistics(ofRelation oid: String) throws -> TableStatistics {
+        let found = try rows(
+            """
+            with recursive tree(oid) as (
+                select \(oid)::oid
+                union all
+                select i.inhrelid from tree join pg_inherits i on i.inhparent = tree.oid
+                    join pg_class c on c.oid = i.inhrelid where c.relispartition
+            ), part as (
+                select c.relkind, c.reltuples::float8 as tuples, c.relpages,
+                       case when c.relkind in ('r', 'm') then pg_relation_size(c.oid) end as size,
+                       case when c.relkind in ('r', 'm') then pg_total_relation_size(c.oid) end as total
+                from tree join pg_class c on c.oid = tree.oid where c.relkind <> 'p'
+            ), counted as (
+                select total, case when relkind in ('r', 'm') and size = 0 then 0
+                                   when tuples < 0 then null
+                                   when relkind = 'f' then nullif(tuples, 0)
+                                   when relpages > 0
+                                       then tuples / relpages * (size / current_setting('block_size')::float8)
+                              end as count
+                from part
+            )
+            select case when count(*) = count(count) then round(coalesce(sum(count), 0))::bigint end,
+                   case when count(*) = count(total) then coalesce(sum(total), 0)::bigint end
+            from counted
+            """)
+        let row = found.first ?? []
+        return TableStatistics(
+            rowCount: row.first.flatMap { $0 }.flatMap(Int.init), bytes: row.last.flatMap { $0 }.flatMap(Int.init))
+    }
+
+    // MARK: Plans
+
+    func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
+        try await reading {
+            try self.checkIsRestricted()
+            return try self.planBlocking(sql)
+        }
+    }
+
+    /// The statement is prepared by itself, never put behind an `EXPLAIN`:
+    /// so there can be only one, and one that starts with `ANALYZE` is not
+    /// taken for an option. `GENERIC_PLAN` would need it in the same text.
+    private func planBlocking(_ sql: String) throws -> QueryPlan {
+        let name = "ttyrant_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        // The setting is new in version 12.
+        let hasGenericPlans = serverVersion >= 120000
+        _ = try runBlocking(
+            "begin read only" + limitSettings + (hasGenericPlans ? "; set local plan_cache_mode = force_generic_plan" : ""),
+            rowLimit: 0, isCancelable: false)
+        var isPrepared = false
+        defer {
+            _ = try? runBlocking("rollback", rowLimit: 0, isCancelable: false)
+            // A rollback does not take it back.
+            if isPrepared { _ = try? runBlocking("deallocate \(name)", rowLimit: 0, isCancelable: false) }
+        }
+        do {
+            _ = try runBlocking(sql, rowLimit: 0, preparingAs: name)
+        } catch var error as DatabaseError where error.kind == .query {
+            // Nothing has been read yet but the statement: a value this quotes is the caller's own.
+            error.isMessageFreeOfValues = true
+            throw error
+        }
+        isPrepared = true
+
+        let count = try rows("select cardinality(parameter_types) from pg_catalog.pg_prepared_statements where name = '\(name)'")
+        let parameters = count.first?.first.flatMap { $0 }.flatMap(Int.init) ?? 0
+        guard parameters == 0 || hasGenericPlans else {
+            throw Self.ownError("Before PostgreSQL 12, a statement with parameters cannot be planned. Write values in their place.")
+        }
+        // A plan for any value has no use for these.
+        let nulls = parameters == 0 ? "" : "(" + Array(repeating: "null", count: parameters).joined(separator: ", ") + ")"
+        let explained = try rows("explain (format json, verbose) execute \(name)\(nulls)")
+        let steps = try PostgresPlan.steps(fromJSON: explained.first?.first.flatMap { $0 } ?? "")
+        guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
+        return QueryPlan(steps: steps)
+    }
+}
+
+/// Reads what `EXPLAIN (FORMAT JSON)` says.
+enum PostgresPlan {
+    /// Empty for a statement that has no plan.
+    static func steps(fromJSON text: String) throws -> [QueryPlan.Step] {
+        guard let statements = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any] else {
+            throw DatabaseError(kind: .query, message: "The server's plan could not be read.")
+        }
+        // More than one where a rule rewrites the statement.
+        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map(step) }
+    }
+
+    /// What has a field of its own in a step.
+    private static let ownKeys: Set = [
+        "Node Type", "Relation Name", "Schema", "Index Name", "Total Cost", "Plan Rows", "Plans",
+    ]
+
+    private static func step(_ node: [String: Any]) -> QueryPlan.Step {
+        let name = node["Node Type"] as? String ?? ""
+        return QueryPlan.Step(
+            role(name, node), name: name, table: node["Relation Name"] as? String, schema: node["Schema"] as? String,
+            index: node["Index Name"] as? String, cost: (node["Total Cost"] as? NSNumber)?.doubleValue,
+            rowCount: (node["Plan Rows"] as? NSNumber)?.doubleValue,
+            details: node.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
+                self.text(value).map { .init(key, $0) }
+            },
+            steps: (node["Plans"] as? [[String: Any]] ?? []).map(step))
+    }
+
+    private static func role(_ name: String, _ node: [String: Any]) -> QueryPlan.Step.Role {
+        switch name {
+        case "Seq Scan", "Sample Scan": .scan
+        // Without a condition, or an order by distance, it reads the whole index.
+        case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
+            node["Index Cond"] == nil && node["Order By"] == nil ? .scan : .indexLookup
+        // The rows that the bitmap index scans inside it found.
+        case "Bitmap Heap Scan": .indexLookup
+        case "Nested Loop", "Hash Join", "Merge Join": .join
+        case "Sort", "Incremental Sort": .sort
+        case "Aggregate", "Group": .aggregate
+        default: .other
+        }
+    }
+
+    /// Nil for what is off, which most nodes say of several things.
+    private static func text(_ value: Any) -> String? {
+        if let number = value as? NSNumber {
+            guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return number.stringValue }
+            return number.boolValue ? "yes" : nil
+        }
+        if let text = value as? String { return text }
+        if let list = value as? [String] { return list.joined(separator: ", ") }
+        return (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]))
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+}

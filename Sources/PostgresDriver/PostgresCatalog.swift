@@ -264,7 +264,7 @@ extension PostgresConnection {
         return try read()
     }
 
-    private func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withTaskCancellationHandler {
             try await onQueue(body)
         } onCancel: {
@@ -272,7 +272,7 @@ extension PostgresConnection {
         }
     }
 
-    private func rows(_ sql: String) throws -> [[String?]] {
+    func rows(_ sql: String) throws -> [[String?]] {
         try runBlocking(sql, rowLimit: .max).first?.rows ?? []
     }
 
@@ -281,11 +281,12 @@ extension PostgresConnection {
     /// path; and on one snapshot. Leaves the session, and a transaction it
     /// is in, as they were, also when it fails or is stopped: so what must
     /// be looked up on the session's own path is `find`'s to do, in here.
-    private func withFullNames<Found, T>(find: () throws -> Found, _ body: (Found) throws -> T) throws -> T {
+    func withFullNames<Found, T>(find: () throws -> Found, _ body: (Found) throws -> T) throws -> T {
         let isInTransaction = transactionStatus == PQTRANS_INTRANS
         // Not to be stopped themselves: that would fail the transaction, or leave it open.
         _ = try runBlocking(
-            isInTransaction ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only",
+            isInTransaction
+                ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only" + limitSettings,
             rowLimit: 0, isCancelable: false)
         defer {
             _ = try? runBlocking(
@@ -299,7 +300,7 @@ extension PostgresConnection {
     }
 
     /// The oid of a table or view.
-    private func relation(_ object: CatalogObject) throws -> String {
+    func relation(_ object: CatalogObject) throws -> String {
         let schema = object.schema.map(Self.literal) ?? "pg_catalog.current_schema()"
         let kinds =
             switch object.kind {
@@ -320,7 +321,9 @@ extension PostgresConnection {
 
     private static func missing(_ object: CatalogObject) -> DatabaseError {
         let name = (object.schema.map { $0 + "." } ?? "") + object.name + (object.signature.map { "(\($0))" } ?? "")
-        return DatabaseError(kind: .query, message: "There is no \(object.kind.rawValue) \(name).")
+        var error = DatabaseError(kind: .query, message: "There is no \(object.kind.rawValue) \(name).")
+        error.isMessageFreeOfValues = true
+        return error
     }
 
     static func literal(_ text: String) -> String {
