@@ -1528,6 +1528,11 @@ import TTYrantKit
             ("\tset y = 'end'; /* end */", "end;", "end;"),
             ("\t-- read to the end\n\tloop\n\t\tx;", "end loop;", "\tend loop;"),
             ("\t-- the end\n\tif a then\n\t\tx;\n\tend if;", "end;", "end;"),
+            // A string over two lines is still one.
+            ("\tif note = 'a\n; b' then\n\t\tx;", "end if;", "\tend if;"),
+            // A statement may start with a bracket.
+            ("\t(select 1)\n\tunion all\n\t(select 2);", "end;", "end;"),
+            ("\tif a then\n\t\tbegin\n\t\t\t(select 1);", "end;", "\t\tend;"),
             // `end` and `begin` as names.
             ("\tif r.start < r.end then\n\t\tx;", "end if;", "\tend if;"),
             ("\tif a then\n\t\tselect b as end from t;", "end if;", "\tend if;"),
@@ -1555,6 +1560,23 @@ import TTYrantKit
             ("\tif x then\n\t\tset @end = 2;", "end if;", "\tend if;"),
             ("\tif (a > 1) then\n\t\tx;", "end if;", "\tend if;"),
             ("\trepeat\n\t\tset n = 1,", "until ", "\t\tuntil "),
+            ("\trepeat\n\t\t(select 1) union (select 2);", "until ", "\tuntil "),
+            ("\tif a then\n\t\trepeat\n\t\t\t(select 1) union (select 2);", "until ", "\t\tuntil "),
+            ("\tl: repeat\n\t\t(select 1);", "until ", "\tuntil "),
+            ("\tset y = case when a then\n\t\trepeat ('a', 3)", "end;", "\tend;"),
+            // `end` as the value of a branch, or of the `CASE`, and declared.
+            ("\tif a then\n\t\tset x = case when end is null then start else end end;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tset x = case when b then end when c then end + 1 else end - 1 end;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tset x = case end when 1 then 'a' else 'b' end;", "end if;", "\tend if;"),
+            ("\tset x = case\n\t\twhen end is null then start\n\t\telse end", "end;", "\tend;"),
+            ("\tif a then\n\t\tbegin\n\t\t\tdeclare end datetime;", "end;", "\t\tend;"),
+            ("\tdeclare begin int default 0;", "end;", "end;"),
+            ("\tif a then\n\t\tb;\n\telse end if;", "end;", "end;"),
+            ("\tif a then\n\t\tset x = case when b then begin when c then begin else 1 end;", "end if;", "\tend if;"),
+            // The `THEN` of an `IF` is no function's in a `CASE` before it.
+            ("\tif case b when 1 then if(a, b, c) end = 1 then\n\t\tx;", "end if;", "\tend if;"),
+            // A column in a `CASE` that is a statement.
+            ("\tcase a\n\t\twhen 1 then\n\t\t\tupdate t set\n\t\t\t\tstart = 1,", "end ", "\t\t\t\tend "),
             // MariaDB's `FOR`.
             ("\tfor i in 1..3 do\n\t\tset x = i;", "end for;", "\tend for;"),
             ("\tif a then\n\t\tfor i in 1..3 do\n\t\t\tupdate t set x = i;\n\t\tend for;", "end if;", "\tend if;"),
@@ -1568,6 +1590,8 @@ import TTYrantKit
             ("\tfor i in r.start..r.end loop\n\t\tx;", "end loop;", "\tend loop;"),
             ("\tfor i in r.start..r.end loop", "end loop;", "\tend loop;"),
             ("\tif a then\n\t\tselect 1 for update;\n\t\tinsert into t values (1) on conflict (a) do update set b = 1;", "end if;", "\tend if;"),
+            ("\tif note = $x$a\n; b$x$ then\n\t\tx;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tdeclare\n\t\tbegin\n\t\t\tx;", "end;", "\t\tend;"),
             ("\t<<l>>\n\tbegin\n\t\tx;", "end l;", "\tend l;"),
             ("\ta;\nexception\n\twhen others then\n\t\tb;", "end ", "end "),
         ]
@@ -1588,6 +1612,19 @@ import TTYrantKit
         check(shown(.sql, indent), body, both + postgres)
         let atomic = (before: "create function f() returns int\nbegin atomic\n\tselect 1;", typed: "end;", after: "end;")
         check(shown(.sql, indent), "", [atomic])
+    }
+
+    /// A value of a macro lies over the string it is in, which has a piece
+    /// on each side of it.
+    @Test(arguments: indents)
+    func inAMacrosQueryAStringWithAValueInItIsNoCode(_ indent: CodeIndent) {
+        let (editor, sql) = mysql(indent)
+        sql.marksMacroValues = true
+        editor.view.language?.indent = { indent }
+        let i = indent.text
+        let text = "select\n\(i)case\n\(i)\(i)when a then case when b then '{$year}-01-01' else '{$year}-12-31' end"
+        _ = editor.pressed(Self.newline, in: "\(text)¦")
+        #expect(editor.typed("end ") == "\(text)\n\(i)end ¦")
     }
 
     @Test func sqlWithNoDialectHasNoWords() {

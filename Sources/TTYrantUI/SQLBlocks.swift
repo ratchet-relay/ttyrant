@@ -24,8 +24,10 @@ struct SQLBlockReader {
 
     /// Blocks closed further down whose opening word is still to come.
     private var closed = 0
-    /// Each `THEN` and `DO` whose first word is still to come.
-    private var (thens, dos) = (0, 0)
+    /// Each `THEN` and `DO` whose first word is still to come, as how many
+    /// blocks were `closed` there: its first word is at the same level, and
+    /// not in a `CASE` between the two.
+    private var (thens, dos): ([Int], [Int]) = ([], [])
     /// The last code above, a word whose neighbor before it is still to
     /// come, and the two after that one.
     private var last: CodePart?
@@ -60,7 +62,7 @@ struct SQLBlockReader {
         guard let current else { return .goOn }
         if current.unit == ";" {
             // No `IF` and `THEN`, nor `WHILE` and `DO`, has one between them.
-            (thens, dos, hasSemicolon) = (0, 0, true)
+            (thens, dos, hasSemicolon) = ([], [], true)
             // In the middle of a statement only a `CASE` of the same one closes.
             return isAfterStatement || isAfterUntil ? .goOn : .nothing
         }
@@ -74,38 +76,51 @@ struct SQLBlockReader {
         let isSecond = before?.word == "end"
         switch word {
         case "end":
-            if !isInExpression(after: before) { closed += 1 }
-        case "then": thens += 1
+            if !isInExpression(after: before), !isValueOfBranch(after: before) { closed += 1 }
+        case "then": thens.append(closed)
         case "do":
             // `DO NOTHING`, and the `DO UPDATE SET` of an `ON CONFLICT`.
             let isOfInsert = next?.word == "nothing" || (next?.word == "update" && afterNext?.word == "set")
-            if !isOfInsert { dos += 1 }
+            if !isOfInsert { dos.append(closed) }
         case "until":
             if !hasSemicolon { isAfterUntil = true }
-        case "when", "elsif", "elseif": thens = max(thens - 1, 0)
+        case "when", "elsif", "elseif": _ = takesLast(of: &thens)
         case "if":
-            guard thens > 0, !isSecond, !isInExpression(after: before) else { return .goOn }
-            thens -= 1
+            guard !isSecond, !isInExpression(after: before), takesLast(of: &thens) else { return .goOn }
             return opens(word, at: range)
         case "while", "for":
-            guard dos > 0, !isSecond, next?.word != "update", next?.word != "share" else { return .goOn }
-            dos -= 1
+            guard !isSecond, next?.word != "update", next?.word != "share", takesLast(of: &dos) else { return .goOn }
             return opens(word, at: range)
         case "loop":
             if isSecond, isEndOfLoop(range) { return .goOn }
-            dos = 0
+            dos = []
             return opens(word, at: range)
         case "repeat":
-            // The function has its bracket after it.
-            guard !isSecond, next?.unit != "(", !isInExpression(after: before) else { return .goOn }
+            // The function has its bracket after it. So may the loop, when
+            // its first statement starts with one: a function has no query
+            // there without a bracket of its own.
+            let isLoop = next?.unit != "(" || startsStatement(after: before) || ["select", "with"].contains(afterNext?.word)
+            guard !isSecond, isLoop, !isInExpression(after: before) else { return .goOn }
             return opens(word, at: range)
         case "case":
             return isSecond ? .goOn : opens(word, at: range)
         case "begin":
-            return isInExpression(after: before) || isNameBeforeNext() ? .goOn : opens(word, at: range)
+            // PostgreSQL's code has a section of declarations, which may be
+            // empty. MySQL's `DECLARE` is a statement, with a name after it.
+            let isDeclared = before?.word == "declare" && dialect.bodyLanguages.isEmpty
+            let isValue = ["when", "else"].contains(next?.word) && ["then", "else"].contains(before?.word)
+            return isDeclared || isValue || isInExpression(after: before) || isNameBeforeNext() ? .goOn : opens(word, at: range)
         default: break
         }
         return .goOn
+    }
+
+    /// Whether the word being read is the first one of the last `THEN` or `DO`.
+    private func takesLast(of levels: inout [Int]) -> Bool {
+        while let last = levels.last, last > closed { levels.removeLast() }
+        guard levels.last == closed else { return false }
+        levels.removeLast()
+        return true
     }
 
     private mutating func opens(_ word: String, at range: NSRange) -> Answer {
@@ -125,6 +140,7 @@ struct SQLBlockReader {
     /// `CASE` ends only where a statement does: elsewhere it is a name.
     private func closes(_ opener: String, at range: NSRange) -> Bool {
         if closer == "until", opener != "repeat" { return false }
+        if isInExpression(after: last) { return false }
         if opener == "case" { return true }
         guard isAfterStatement || (closer == "end" && opener == "repeat" && isAfterUntil) else { return false }
         // Anywhere but in a routine it starts a transaction. This reads the
@@ -137,7 +153,7 @@ struct SQLBlockReader {
 
     /// Words that a value comes after, or a name.
     private static let beforeValue: Set<String> = [
-        "add", "all", "and", "as", "between", "by", "change", "column", "distinct", "drop", "elseif", "elsif", "from", "having", "if",
+        "add", "all", "and", "as", "between", "by", "case", "change", "column", "distinct", "drop", "elseif", "elsif", "from", "having", "if",
         "in", "into", "is", "like", "modify", "not", "on", "or", "return", "select", "set", "until", "when", "where", "while",
     ]
     /// Words that come after a value, and start no statement.
@@ -155,13 +171,33 @@ struct SQLBlockReader {
         return before.unit.map { ",(=<>+-*/%|!&^~".unicodeScalars.contains($0) } ?? false
     }
 
+    /// Whether an `end` after `before` is a column or a variable: the value
+    /// of a branch, by what is after it, or the name in MySQL's `DECLARE`.
+    private func isValueOfBranch(after before: CodePart?) -> Bool {
+        switch before?.word {
+        case "declare": true
+        // With nothing after it, the `END` being typed is.
+        case "then", "else":
+            next.map { ["else", "when", "end"].contains($0.word) || isNameBeforeNext() } ?? (closer == "end")
+        default: false
+        }
+    }
+
+    /// Whether a statement can start after `before`, and no value.
+    private func startsStatement(after before: CodePart?) -> Bool {
+        guard let before else { return true }
+        if let word = before.word { return ["begin", "do", "loop", "repeat"].contains(word) }
+        return before.unit == ";" || before.unit == ":"
+    }
+
     /// Whether what follows makes a name of the word: a comma or an operator.
+    /// A bracket does not, as a statement may start with one.
     private func isNameBeforeNext() -> Bool {
         guard let next else { return false }
         if let word = next.word { return Self.afterValue.contains(word) }
         // A block may start with a `<<label>>`.
         if next.unit == "<", afterNext?.unit == "<" { return false }
-        return next.unit.map { ",.()=<>+-*/%|!&^~".unicodeScalars.contains($0) } ?? false
+        return next.unit.map { ",.)=<>+-*/%|!&^~".unicodeScalars.contains($0) } ?? false
     }
 
     /// Whether a `LOOP` after an `end` is of an `END LOOP`, which has a
@@ -170,7 +206,7 @@ struct SQLBlockReader {
     private func isEndOfLoop(_ loop: NSRange) -> Bool {
         guard let next else { return false }
         if next.unit == ";" { return true }
-        guard next.word != nil || next.unit == "\"" || next.unit == "`", afterNext?.unit == ";" else { return false }
+        guard next.word != nil || next.isText, afterNext?.unit == ";" else { return false }
         let between = NSRange(location: NSMaxRange(loop), length: next.range.location - NSMaxRange(loop))
         return units.rangeOfCharacter(from: .newlines, range: between).location == NSNotFound
     }

@@ -45,8 +45,11 @@ public struct CodePart: Equatable, Sendable {
     /// In lower case, and with nothing in it when it is longer than was asked for.
     public var word: String?
     public var isKeyword = false
-    /// What it is when it is no word: for a string or a name in quotes, its first unit.
+    /// What it is when it is neither a word nor text.
     public var unit: UnicodeScalar?
+    /// Whether it is a string or a name in quotes, or a piece of one: one
+    /// has several where it goes over lines, or another token lies over it.
+    public var isText = false
 }
 
 /// A text being edited, by line, with the tokens of each. After an edit only
@@ -341,7 +344,7 @@ public final class CodeDocument {
     /// Gives the code in the lines above the one `location` is in, a part at
     /// a time from the last back, for as long as `next` asks for more. A
     /// word is a part, and so is each other unit. Spaces and comments are
-    /// passed over, and a string or a name in quotes is its first unit.
+    /// passed over, and what is in a string or a name in quotes is not told.
     /// Nothing is read for it: with a line still to be read there is none.
     public func codeAbove(_ location: Int, longest: Int, next: (CodePart) -> Bool) {
         func isOfWord(_ unit: UInt16) -> Bool {
@@ -370,7 +373,7 @@ public final class CodeDocument {
                 var first = end - 1
                 if let kind, Self.isText(kind) {
                     while first > 0, over[first - 1] == token { first -= 1 }
-                    let part = CodePart(range: NSRange(location: start + first, length: end - first), unit: UnicodeScalar(units[start + first]))
+                    let part = CodePart(range: NSRange(location: start + first, length: end - first), isText: true)
                     if kind != .comment, !next(part) { return }
                 } else if isOfWord(units[start + first]) {
                     while first > 0, isOfWord(units[start + first - 1]) { first -= 1 }

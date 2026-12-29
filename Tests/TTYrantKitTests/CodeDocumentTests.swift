@@ -292,7 +292,7 @@ private struct SeededNumbers: RandomNumberGenerator {
         #expect(parts.isEmpty)
         finish(document)
         read(last)
-        #expect(parts.map { $0.word ?? $0.unit.map(String.init) } == ["\"", "echo", "then", ";", "x", "if"])
+        #expect(parts.map { $0.isText ? "text" : $0.word ?? $0.unit.map(String.init) ?? "" } == ["text", "echo", "then", ";", "x", "if"])
         #expect(parts.map(\.isKeyword) == [false, false, true, false, false, true])
         #expect(parts.first?.range == (text as NSString).range(of: "\"a b\""))
         read(0)
