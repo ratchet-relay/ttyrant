@@ -219,6 +219,9 @@ final class AgentStore {
     @ObservationIgnored private var lastDirectory: [String: String] = [:]
     @ObservationIgnored private var lastWritten: [String: String] = [:]
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
+    /// How large each pane's transcript was at its last read, while its
+    /// session has no name.
+    @ObservationIgnored private var usageSizes: [String: Int] = [:]
     /// Each pane's transcript reader, which goes on from where it stopped.
     @ObservationIgnored private var contextReaders: [String: ContextReader] = [:]
     /// Each pane's latest read of its transcript, which the next waits for.
@@ -367,7 +370,13 @@ final class AgentStore {
         // and then during one.
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
         loadUsage(pane: event.paneID, now: ends, at: date)
-        if ends, event.name != "SessionStart" || event.reason == "compact" { loadLateUsage(pane: event.paneID) }
+        // The name is in the transcript, which Claude makes only just after
+        // it reports a session's first prompt. A turn with no tool calls has
+        // no event to read it at before its end.
+        let awaitsName = event.name == "UserPromptSubmit" && roster[event.paneID]?.sessionName == nil
+        if awaitsName || ends && (event.name != "SessionStart" || event.reason == "compact") {
+            loadLateUsage(pane: event.paneID)
+        }
         loadSubagent(event)
         loadGit(pane: event.paneID, now: ends, at: date)
         loadPulls(pane: event.paneID, now: ends, at: date)
@@ -668,10 +677,17 @@ final class AgentStore {
     /// Reads the transcript for the model and how full the context is, which
     /// the hooks do not say. By itself, not behind git: a large repository
     /// takes git a while, and a resumed session has nothing else to show.
+    /// With `now` false, not within 15 seconds of the last read, unless the
+    /// session has no name yet and its transcript has grown: a long command
+    /// or an open permission request may be the turn's last event for a while.
     private func loadUsage(pane: String, now: Bool, at date: Date) {
-        guard let transcript = roster[pane]?.transcriptPath else { return }
-        if !now, let asked = usageAsked[pane], date.timeIntervalSince(asked) < 15 { return }
+        guard let agent = roster[pane], let transcript = agent.transcriptPath else { return }
+        let size = agent.sessionName == nil ? Self.size(ofFile: transcript) : nil
+        if !now, let asked = usageAsked[pane], date.timeIntervalSince(asked) < 15,
+            agent.sessionName != nil || size == usageSizes[pane]
+        { return }
         usageAsked[pane] = date
+        usageSizes[pane] = size
         let previous = usageReads[pane]
         usageReads[pane] = Task.detached(priority: .utility) { [weak self] in
             // After the last read is done, so this one goes on from there.
@@ -684,14 +700,15 @@ final class AgentStore {
         }
     }
 
-    /// When a transcript is looked at again after a turn's end, in seconds
-    /// from one look to the next.
+    /// When a transcript is looked at again after a turn's end, or after a
+    /// prompt to a session with no name yet, in seconds from one look to the next.
     private static let lateLooks = [0.25, 0.75, 2]
     /// The looks still to come after each pane's latest turn.
     @ObservationIgnored private var lateUsage: [String: Task<Void, Never>] = [:]
 
-    /// Reads the transcript again when it grows just after a turn's end or a
-    /// compaction: Claude may report either before it has written it down.
+    /// Reads the transcript again when it grows just after a turn's end, a
+    /// compaction or a prompt: Claude may report each before it has written
+    /// it down.
     private func loadLateUsage(pane: String) {
         lateUsage[pane]?.cancel()
         guard let transcript = roster[pane]?.transcriptPath else { return }
