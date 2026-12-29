@@ -113,8 +113,9 @@ extension EditorLanguage {
     /// routine's code: anywhere else it starts a transaction. So do MySQL's
     /// `DO` of a `WHILE` and its `REPEAT`, which are a statement and a
     /// function elsewhere. `END` closes, and with it `END IF`, `END LOOP`
-    /// and the like, but only under a line that opened: the `END` of a
-    /// `CASE` in a list of values stays where it is. A branch's word closes
+    /// and the like: it goes under the line with the word that opened its
+    /// block, and stays where it is with none (`SQLBlockReader`). So does
+    /// `UNTIL`, for its `REPEAT`. A branch's word closes
     /// only under a line that ends in `THEN`, so that the `ELSE` of a `CASE`
     /// written in one line each stays too.
     private static func sqlBlocks(_ dialect: SQLDialect) -> CodeBlocks {
@@ -126,7 +127,8 @@ extension EditorLanguage {
                 .init(text: "do", opens: true, counts: inRoutine), .init(text: "repeat", opens: true, counts: inRoutine),
                 .init(text: "then", opens: true), .init(text: "loop", opens: true), .init(text: "case", opens: true),
                 .init(text: "else", opens: true, closes: true, after: branch),
-                .init(text: "end", closes: true, after: ["begin", "do", "repeat", "then", "loop", "case", "else"]),
+                .init(text: "end", closes: true, opener: { SQLBlockReader.opener(of: "end", at: $1, in: $0, $2, dialect: dialect) }),
+                .init(text: "until", closes: true, opener: { SQLBlockReader.opener(of: "until", at: $1, in: $0, $2, dialect: dialect) }),
                 .init(text: "elsif", closes: true, after: branch), .init(text: "elseif", closes: true, after: branch),
                 .init(text: "when", closes: true, after: branch),
             ],

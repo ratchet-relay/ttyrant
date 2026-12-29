@@ -1503,6 +1503,130 @@ import TTYrantKit
         #expect(editor.typed("end ") == "select case\n\(i)when a then 1\n\(i)else 2\nend ¦")
     }
 
+    /// Each is the text before the word, with a tab for each indent, and the
+    /// text once the word is typed after a Return.
+    @Test(arguments: indents)
+    func inSQLEndLandsUnderTheLineWithTheWordThatOpenedItsBlock(_ indent: CodeIndent) {
+        let routine = "create procedure p()\nbegin\n"
+        let body = "do $$\nbegin\n"
+        let both: [(before: String, typed: String, after: String)] = [
+            // A `CASE` with its branches at the level of its line, further in, and with a line of their own.
+            ("\tset y = case x\n\twhen 1 then 2", "end;", "\tend;"),
+            ("\tset y = case x\n\t\twhen 1 then 2", "end;", "\tend;"),
+            ("\tset y = case x\n\t\twhen 1 then\n\t\t\t2", "end;", "\tend;"),
+            ("\tcase x\n\twhen 1 then\n\t\ty;", "end case;", "\tend case;"),
+            ("\tset y = case\n\t\twhen a then case b\n\t\t\twhen 1 then 2\n\t\t\tend", "end;", "\tend;"),
+            // What was opened and closed in between is passed over.
+            ("\tset y = case x when 1 then 2 end;", "end;", "end;"),
+            ("\tif a then\n\t\tb;\n\telseif c then\n\t\td;\n\tend if;", "end;", "end;"),
+            ("\tif a then\n\t\tset y = case x\n\t\twhen 1 then 2\n\t\tend;", "end if;", "\tend if;"),
+            ("\tif a\n\t\tand b then\n\t\t\tc;", "END IF;", "\tEND IF;"),
+            ("\tloop\n\t\ta;\n\tend loop;", "end;", "end;"),
+            ("\tdrop table if exists t;", "end;", "end;"),
+            // Neither a string nor a comment opens or closes anything.
+            ("\tset y = 'case'; -- case", "end;", "end;"),
+            ("\tset y = 'end'; /* end */", "end;", "end;"),
+            ("\t-- read to the end\n\tloop\n\t\tx;", "end loop;", "\tend loop;"),
+            ("\t-- the end\n\tif a then\n\t\tx;\n\tend if;", "end;", "end;"),
+            // A string over two lines is still one.
+            ("\tif note = 'a\n; b' then\n\t\tx;", "end if;", "\tend if;"),
+            // A statement may start with a bracket.
+            ("\t(select 1)\n\tunion all\n\t(select 2);", "end;", "end;"),
+            ("\tif a then\n\t\tbegin\n\t\t\t(select 1);", "end;", "\t\tend;"),
+            // `end` and `begin` as names.
+            ("\tif r.start < r.end then\n\t\tx;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tselect b as end from t;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tselect begin, \"end\" into a, b from t;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tselect b from t where begin < 3;", "end if;", "\tend if;"),
+            // A word that is no statement's end closes only a `CASE`.
+            ("\tupdate t set\n\t\tstart = 1,", "end ", "\t\tend "),
+            ("\tselect\n\t\ta,", "end ", "\t\tend "),
+            ("\tselect a from t where", "end ", "\tend "),
+            // The label of a loop, and a block's.
+            ("\tloop\n\t\tx;\n\tend loop l;", "end;", "end;"),
+        ]
+        let mysqls: [(before: String, typed: String, after: String)] = [
+            ("\trepeat\n\t\tset n = n + 1;", "until ", "\tuntil "),
+            ("\trepeat\n\t\tset n = n + 1;", "UNTIL ", "\tUNTIL "),
+            ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3", "end repeat;", "\tend repeat;"),
+            ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3 end repeat;", "end;", "end;"),
+            ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3\n\tend repeat;", "end;", "end;"),
+            ("\twhile n < 3 do\n\t\tset n = 1;\n\tend while;", "end;", "end;"),
+            ("\tset y = repeat('a', 3);\n\tset z = if(a, 1, 2);", "end;", "end;"),
+            ("\tif x then\n\t\tselect repeat ('a', 3);", "end if;", "\tend if;"),
+            ("\tif x then\n\t\tset y = case when if(a, b, c) then 1 end;", "end if;", "\tend if;"),
+            ("\tset y = case\n\t\twhen if(a, b, c) then 1", "end;", "\tend;"),
+            ("\tif x then\n\t\tselect a from t where start < 1 and end > 2;", "end if;", "\tend if;"),
+            ("\tif x then\n\t\tset @end = 2;", "end if;", "\tend if;"),
+            ("\tif (a > 1) then\n\t\tx;", "end if;", "\tend if;"),
+            ("\trepeat\n\t\tset n = 1,", "until ", "\t\tuntil "),
+            ("\trepeat\n\t\t(select 1) union (select 2);", "until ", "\tuntil "),
+            ("\tif a then\n\t\trepeat\n\t\t\t(select 1) union (select 2);", "until ", "\t\tuntil "),
+            ("\tl: repeat\n\t\t(select 1);", "until ", "\tuntil "),
+            ("\tset y = case when a then\n\t\trepeat ('a', 3)", "end;", "\tend;"),
+            // `end` as the value of a branch, or of the `CASE`, and declared.
+            ("\tif a then\n\t\tset x = case when end is null then start else end end;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tset x = case when b then end when c then end + 1 else end - 1 end;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tset x = case end when 1 then 'a' else 'b' end;", "end if;", "\tend if;"),
+            ("\tset x = case\n\t\twhen end is null then start\n\t\telse end", "end;", "\tend;"),
+            ("\tif a then\n\t\tbegin\n\t\t\tdeclare end datetime;", "end;", "\t\tend;"),
+            ("\tdeclare begin int default 0;", "end;", "end;"),
+            ("\tif a then\n\t\tb;\n\telse end if;", "end;", "end;"),
+            ("\tif a then\n\t\tset x = case when b then begin when c then begin else 1 end;", "end if;", "\tend if;"),
+            // The `THEN` of an `IF` is no function's in a `CASE` before it.
+            ("\tif case b when 1 then if(a, b, c) end = 1 then\n\t\tx;", "end if;", "\tend if;"),
+            // A column in a `CASE` that is a statement.
+            ("\tcase a\n\t\twhen 1 then\n\t\t\tupdate t set\n\t\t\t\tstart = 1,", "end ", "\t\t\t\tend "),
+            // MariaDB's `FOR`.
+            ("\tfor i in 1..3 do\n\t\tset x = i;", "end for;", "\tend for;"),
+            ("\tif a then\n\t\tfor i in 1..3 do\n\t\t\tupdate t set x = i;\n\t\tend for;", "end if;", "\tend if;"),
+            // `UNTIL` closes nothing but a `REPEAT`.
+            ("\tset y = 1,", "until ", "\tuntil "),
+        ]
+        let postgres: [(before: String, typed: String, after: String)] = [
+            ("\twhile a loop\n\t\tinsert into t values (1) on conflict do nothing;\n\tend loop;", "end ", "end "),
+            ("\tfor r in select 1 loop\n\t\tif a then\n\t\t\tb;\n\t\tend if;", "end loop;", "\tend loop;"),
+            ("\tfor r in select * from t order by case when a then 1 else 2 end loop\n\t\tx;", "end loop;", "\tend loop;"),
+            ("\tfor i in r.start..r.end loop\n\t\tx;", "end loop;", "\tend loop;"),
+            ("\tfor i in r.start..r.end loop", "end loop;", "\tend loop;"),
+            ("\tif a then\n\t\tselect 1 for update;\n\t\tinsert into t values (1) on conflict (a) do update set b = 1;", "end if;", "\tend if;"),
+            ("\tif note = $x$a\n; b$x$ then\n\t\tx;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tdeclare\n\t\tbegin\n\t\t\tx;", "end;", "\t\tend;"),
+            ("\t<<l>>\n\tbegin\n\t\tx;", "end l;", "\tend l;"),
+            ("\ta;\nexception\n\twhen others then\n\t\tb;", "end ", "end "),
+        ]
+        func check(_ editor: Shown, _ start: String, _ all: [(before: String, typed: String, after: String)]) {
+            for (before, typed, after) in all {
+                func text(_ tabs: String) -> String { tabs.replacingOccurrences(of: "\t", with: indent.text) }
+                _ = editor.pressed(Self.newline, in: text(start + before) + "¦")
+                #expect(editor.typed(typed) == text(start + before + "\n" + after) + "¦", "\(before)")
+            }
+        }
+        // The `BEGIN` of a transaction has no block for a column named `end`.
+        let column = ["begin;", "begin work;", "begin ;", "begin -- why\n;"].map {
+            (before: "\($0)\nselect\n\ta,", typed: "end ", after: "\tend ")
+        } + [(before: "begin work;\n\tx;", typed: "end ", after: "\tend ")]
+        check(mysql(indent).0, "", column)
+        check(shown(.sql, indent), "", column)
+        check(mysql(indent).0, routine, both + mysqls)
+        check(shown(.sql, indent), body, both + postgres)
+        let atomic = (before: "create function f() returns int\nbegin atomic\n\tselect 1;", typed: "end;", after: "end;")
+        check(shown(.sql, indent), "", [atomic])
+    }
+
+    /// A value of a macro lies over the string it is in, which has a piece
+    /// on each side of it.
+    @Test(arguments: indents)
+    func inAMacrosQueryAStringWithAValueInItIsNoCode(_ indent: CodeIndent) {
+        let (editor, sql) = mysql(indent)
+        sql.marksMacroValues = true
+        editor.view.language?.indent = { indent }
+        let i = indent.text
+        let text = "select\n\(i)case\n\(i)\(i)when a then case when b then '{$year}-01-01' else '{$year}-12-31' end"
+        _ = editor.pressed(Self.newline, in: "\(text)¦")
+        #expect(editor.typed("end ") == "\(text)\n\(i)end ¦")
+    }
+
     @Test func sqlWithNoDialectHasNoWords() {
         let editor = Shown(.sql, hasDialect: false)
         #expect(editor.pressed(Self.newline, in: "\tif x then¦") == "\tif x then\n\t¦")

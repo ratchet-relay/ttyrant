@@ -39,6 +39,19 @@ public enum CodeEnd: Equatable, Sendable {
     case unknown
 }
 
+/// A part of the code of a text, as `CodeDocument.codeAbove` gives it.
+public struct CodePart: Equatable, Sendable {
+    public var range: NSRange
+    /// In lower case, and with nothing in it when it is longer than was asked for.
+    public var word: String?
+    public var isKeyword = false
+    /// What it is when it is neither a word nor text.
+    public var unit: UnicodeScalar?
+    /// Whether it is a string or a name in quotes, or a piece of one: one
+    /// has several where it goes over lines, or another token lies over it.
+    public var isText = false
+}
+
 /// A text being edited, by line, with the tokens of each. After an edit only
 /// what it may have changed is read again, and `update` says which lines are
 /// to be colored again.
@@ -326,6 +339,56 @@ public final class CodeDocument {
         guard isRead(through: line) else { return nil }
         let offset = location - lines[line].start
         return lines[line].tokens.last { NSLocationInRange(offset, $0.range) }?.kind == .keyword
+    }
+
+    /// Gives the code in the lines above the one `location` is in, a part at
+    /// a time from the last back, for as long as `next` asks for more. A
+    /// word is a part, and so is each other unit. Spaces and comments are
+    /// passed over, and what is in a string or a name in quotes is not told.
+    /// Nothing is read for it: with a line still to be read there is none.
+    public func codeAbove(_ location: Int, longest: Int, next: (CodePart) -> Bool) {
+        func isOfWord(_ unit: UInt16) -> Bool {
+            switch unit {
+            case 48...57, 65...90, 95, 97...122, 128...: true
+            default: false
+            }
+        }
+        var line = line(at: location) - 1
+        guard line >= 0, isRead(through: line) else { return }
+        // The token over each unit of a line, so that a long line is gone through once.
+        var over: [Int] = []
+        while line >= 0 {
+            let range = range(of: line)
+            let (start, tokens) = (range.location, lines[line].tokens)
+            over.removeAll(keepingCapacity: true)
+            over.append(contentsOf: repeatElement(-1, count: range.length))
+            for (index, token) in tokens.enumerated() {
+                let within = NSIntersectionRange(token.range, NSRange(location: 0, length: range.length))
+                for at in within.location..<NSMaxRange(within) { over[at] = index }
+            }
+            var end = range.length
+            while end > 0 {
+                let token = over[end - 1]
+                let kind = token < 0 ? nil : tokens[token].kind
+                var first = end - 1
+                if let kind, Self.isText(kind) {
+                    while first > 0, over[first - 1] == token { first -= 1 }
+                    let part = CodePart(range: NSRange(location: start + first, length: end - first), isText: true)
+                    if kind != .comment, !next(part) { return }
+                } else if isOfWord(units[start + first]) {
+                    while first > 0, isOfWord(units[start + first - 1]) { first -= 1 }
+                    let word = NSRange(location: start + first, length: end - first)
+                    let isKeyword = over[first] >= 0 && tokens[over[first]].kind == .keyword
+                    let text = word.length <= longest ? text(word.location..<NSMaxRange(word)).lowercased() : ""
+                    if !next(CodePart(range: word, word: text, isKeyword: isKeyword)) { return }
+                } else if units[start + first] != 32, units[start + first] != 9 {
+                    let part = CodePart(range: NSRange(location: start + first, length: 1), unit: UnicodeScalar(units[start + first]))
+                    if !next(part) { return }
+                }
+                end = first
+            }
+            line -= 1
+        }
     }
 
     /// The last unit of code before `location` in its line: spaces, tabs and

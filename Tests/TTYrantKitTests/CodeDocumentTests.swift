@@ -275,4 +275,48 @@ private struct SeededNumbers: RandomNumberGenerator {
         #expect(document.isKeyword(at: ns.range(of: "; fi").location + 2) == true)
         #expect(document.isKeyword(at: ns.length - 1) == false)
     }
+
+    @Test func theCodeAboveComesFromTheLastBackWithoutComments() {
+        let text = "if x; then # fi\n  echo \"a b\"\nfi"
+        let document = CodeDocument(text, syntax: .byText(BashSyntax()))
+        var parts: [CodePart] = []
+        func read(_ location: Int) {
+            parts = []
+            document.codeAbove(location, longest: 4) { part in
+                parts.append(part)
+                return true
+            }
+        }
+        let last = (text as NSString).length
+        read(last)
+        #expect(parts.isEmpty)
+        finish(document)
+        read(last)
+        #expect(parts.map { $0.isText ? "text" : $0.word ?? $0.unit.map(String.init) ?? "" } == ["text", "echo", "then", ";", "x", "if"])
+        #expect(parts.map(\.isKeyword) == [false, false, true, false, false, true])
+        #expect(parts.first?.range == (text as NSString).range(of: "\"a b\""))
+        read(0)
+        #expect(parts.isEmpty)
+    }
+
+    /// Each word looked for its token from the end of the line: a line of a
+    /// megabyte took seconds, on a key.
+    @Test func theCodeOfOneLongLineIsReadInOnePass() {
+        struct Words: TextSyntax {
+            func read(_ text: String) -> [CodeToken] {
+                (0..<text.utf16.count / 4).map { CodeToken(kind: .keyword, range: NSRange(location: $0 * 4, length: 3)) }
+            }
+        }
+        let document = CodeDocument(String(repeating: "end ", count: 100_000) + "\n", syntax: .byText(Words()))
+        finish(document)
+        var count = 0
+        let elapsed = ContinuousClock().measure {
+            document.codeAbove(400_001, longest: 3) { part in
+                count += part.isKeyword ? 1 : 0
+                return true
+            }
+        }
+        print("one long line took \(elapsed)")
+        #expect(count == 100_000 && elapsed < .seconds(2))
+    }
 }
