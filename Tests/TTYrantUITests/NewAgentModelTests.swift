@@ -127,7 +127,8 @@ import TTYrantKit
             await waitUntil { branchField() != nil }
             // The dialog gives the keyboard to the directory as it opens.
             await waitUntil { sheet.firstResponder is NSTextView }
-            sheet.makeFirstResponder(try #require(branchField()))
+            let branch = try #require(branchField())
+            sheet.makeFirstResponder(branch)
             try await Task.sleep(for: .milliseconds(100))
             #expect(branchHasFocus())
             model.create()

@@ -206,7 +206,7 @@ struct DatabaseChangeSheet: View {
         if option.isLongList {
             CollationPicker(name: model.binding(option.id), names: names, label: option.label)
                 // An AppKit control does not tell SwiftUI where its text is.
-                .alignmentGuide(.firstTextBaseline) { $0[.top] + SaveQuerySheet.comboBaseline }
+                .alignmentGuide(.firstTextBaseline) { [baseline = SaveQuerySheet.comboBaseline] in $0[.top] + baseline }
         } else {
             Picker(option.label, selection: model.binding(option.id)) {
                 Text("Default").tag("")

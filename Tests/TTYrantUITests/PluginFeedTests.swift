@@ -77,7 +77,7 @@ struct PluginFeedTests {
         #expect(commands().isEmpty)
         try notify("b1")
         try notify("b1")
-        try await waitUntil { !commands().isEmpty }
+        await waitUntil { !commands().isEmpty }
         try await Task.sleep(for: .milliseconds(100))
         #expect(commands().count == 1)
         #expect(commands().first?.command == "git push")

@@ -560,7 +560,7 @@ public final class PluginConnection: @unchecked Sendable {
             return answer(id, failing: PluginMessage.invalidParamsCode, "That is not a kept field of this plugin's account.")
         }
         events.keep(field, value) { [weak self] problem in
-            self?.queue.async {
+            self?.queue.async { [weak self] in
                 if let problem {
                     self?.answer(id, failing: PluginMessage.failedCode, problem)
                 } else {
@@ -587,7 +587,7 @@ public final class PluginConnection: @unchecked Sendable {
         press.hasOpenedPage = true
         Task { [weak self, events] in
             let opened = await events.open(url)
-            self?.queue.async { self?.answer(id, ["opened": .bool(opened)]) }
+            self?.queue.async { [weak self] in self?.answer(id, ["opened": .bool(opened)]) }
         }
     }
 
@@ -631,7 +631,7 @@ public final class PluginConnection: @unchecked Sendable {
         let told = timesTold
         Task { [weak self, settings, queue] in
             let settings = await settings()
-            queue.async {
+            queue.async { [weak self] in
                 guard let self, case .ready = self.state else { return }
                 // Told since by whoever changed them: those are newer than these.
                 if told == self.timesTold, settings != self.toldSettings { self.tell(settings) }
