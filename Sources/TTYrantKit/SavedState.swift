@@ -53,23 +53,14 @@ public struct SavedState: Equatable, Codable, Sendable {
         }
 
         /// What to type at the pane's prompt to get Claude back, or nil when
-        /// it was not running there. Our `claude` stand-in attaches to the
-        /// session when it runs in the background, and starts Claude afresh
-        /// for an `emptySession`. The same when the id is not the UUID it
-        /// should be, as it ends up on a command line.
+        /// it was not running there. Our `claude` stand-in finds out what has
+        /// become of the session: it may run in the background, have gone on
+        /// there under another id, or have no conversation to resume. Not
+        /// resumed when the id is not the UUID it should be, as it ends up on
+        /// a command line.
         public var resumeCommand: String? {
             guard let claudeSession else { return nil }
             return UUID(uuidString: claudeSession) == nil ? "claude" : "claude --resume \(claudeSession)"
-        }
-
-        /// The session, when Claude has no conversation of it on disk: nothing
-        /// was said in it, or it is gone. It can't be resumed, but one that was
-        /// moved to the background has none either until the next prompt, and
-        /// can still be running.
-        public var emptySession: String? {
-            guard let claudeSession, UUID(uuidString: claudeSession) != nil else { return nil }
-            if let claudeTranscript, FileManager.default.fileExists(atPath: claudeTranscript) { return nil }
-            return claudeSession
         }
     }
 

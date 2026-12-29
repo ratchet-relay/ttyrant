@@ -1517,7 +1517,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return TerminalPane(
             id: id, directory: was?.directory, appearance: appearance,
             startupCommand: was?.kind == nil ? was?.resumeCommand : nil,
-            extraEnvironment: was?.emptySession.map { ["TTYRANT_EMPTY_SESSION": $0] } ?? [:], replaying: transcript,
+            extraEnvironment: was?.claudeSession.map { ["TTYRANT_SAVED_SESSION": $0] } ?? [:], replaying: transcript,
             history: transcript == nil && app?.historySetting.isOn == true ? app?.history.replay(id.rawValue.uuidString) : nil)
     }
 

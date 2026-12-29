@@ -231,6 +231,8 @@ public struct ShellIntegration: Sendable {
         // Left over when the app was started from a Claude session: the
         // stand-in would take every pane's claude for a nested one.
         environment["CLAUDECODE"] = nil
+        // The same, for one in the background.
+        environment["CLAUDE_JOB_DIR"] = nil
         guard isInstalled else { return environment }
 
         environment["TTYRANT_SHELL_DIR"] = root.path
@@ -359,20 +361,60 @@ public struct ShellIntegration: Sendable {
                 {hook_event_name: $event, session_id: .sessionId, cwd}
                 + if $event == "SessionEnd" then {reason: "other"} else {source: "resume"} end
                 + if $transcript == "" then {} else {transcript_path: $transcript} end')
+            unset CLAUDE_JOB_DIR
             printf '%s' "$said" | "$self_dir/ttyrant-session" "$2"
             printf '%s' "$said" | "$self_dir/ttyrant-hook"
+        }
+
+        # The background session with this id, when it is among those listed.
+        background() {
+            printf '%s' "$sessions" | jq -c --arg id "$1" '
+                first(.[] | select(.kind == "background" and .id and .sessionId == ($id | ascii_downcase)))' 2>/dev/null
+        }
+
+        # Where Claude keeps the conversation with this id. Nothing when there is
+        # none: nothing was said yet, or it is gone.
+        transcript_of() {
+            for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl"; do
+                [ ! -f "$file" ] || printf '%s' "$file"
+            done
+        }
+
+        # The session that a conversation went on in, when it was moved to the
+        # background and nothing was said in the old one since. The end of the
+        # file tells, and a long conversation takes long to read.
+        continued_in() {
+            tail -c 1000000 "$1" | jq -Rnr '
+                reduce (inputs | fromjson? | objects) as $line ("";
+                    if $line.type == "continued-in" then $line.continuedInSessionId // ""
+                    elif $line.type == "user" or $line.type == "assistant" then "" else . end)' 2>/dev/null
         }
 
         session=
         if resumes_only "$@"; then
             # The alarm ends a claude that does not answer.
-            running=$(/usr/bin/perl -e 'alarm 10; exec @ARGV' "$real" agents --json </dev/null 2>/dev/null)
+            sessions=$(/usr/bin/perl -e 'alarm 10; exec @ARGV' "$real" agents --json </dev/null 2>/dev/null)
             looked=$?
-            running=$(printf '%s' "$running" | jq -c --arg id "$session" '
-                first(.[] | select(.kind == "background" and .id and .sessionId == ($id | ascii_downcase)))' 2>/dev/null)
-            transcript=
-            for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$session.jsonl"; do
-                [ ! -f "$file" ] || transcript=$file
+            running=$(background "$session")
+            transcript=$(transcript_of "$session")
+            # What the app knew of the pane can be the session from before a move
+            # to the background. One that ended with nothing said since the move
+            # left no conversation, and the old one has it all.
+            asked=$session
+            before=
+            moves=0
+            while [ "$asked" = "$TTYRANT_SAVED_SESSION" ] && [ -z "$running" ] && [ -n "$transcript" ] && [ "$moves" -lt 50 ]; do
+                moves=$((moves + 1))
+                next=$(continued_in "$transcript")
+                case $next in ????????-????-????-????-????????????) ;; *) break ;; esac
+                running=$(background "$next")
+                transcript=$(transcript_of "$next")
+                if [ -z "$running$transcript" ] && [ "$looked" -lt 128 ]; then
+                    transcript=$(transcript_of "$session")
+                    break
+                fi
+                before=$session
+                session=$next
             done
             if [ -n "$running" ]; then
                 # One that ended since the look fails at once, and is resumed below.
@@ -385,17 +427,23 @@ public struct ShellIntegration: Sendable {
                     report SessionEnd end >/dev/null 2>&1
                     exit "$status"
                 fi
+                if [ -z "$transcript" ] && [ -n "$before" ]; then
+                    session=$before
+                    transcript=$(transcript_of "$session")
+                fi
             fi
-            # The app had this session in the pane, but nothing was said in it, so
-            # there is nothing to resume: a new one. Not when the look took too
-            # long, as it may be running in the background after all.
-            if [ "$session" = "$TTYRANT_EMPTY_SESSION" ] && [ -z "$transcript" ] && [ "$looked" -lt 128 ]; then
-                count=$#
-                for arg do
-                    shift
-                    [ "$count" -le 2 ] || set -- "$@" "$arg"
-                    count=$((count - 1))
-                done
+            # Put the session in place of the one asked for. Nothing was said in a
+            # saved one without a conversation, so there is nothing to resume: a new
+            # one. Not when the look took too long, as it may be running in the
+            # background after all.
+            count=$#
+            for arg do
+                shift
+                [ "$count" -le 2 ] || set -- "$@" "$arg"
+                count=$((count - 1))
+            done
+            if [ "$asked" != "$TTYRANT_SAVED_SESSION" ] || [ -n "$transcript" ] || [ "$looked" -ge 128 ]; then
+                set -- "$@" --resume "$session"
             fi
         fi
 
@@ -419,6 +467,14 @@ public struct ShellIntegration: Sendable {
             ours=$self_dir/../claude-settings-without-interrupt.json
         fi
         [ -r "$ours" ] || exec "$real" "$@"
+
+        # A session moved to the background runs in a process that Claude had
+        # waiting, with the environment of the pane where the first one was moved.
+        # The settings go along, so they carry this pane's id for the hooks.
+        if [ -n "$TTYRANT_PANE_ID" ]; then
+            mine=$(jq -c --arg pane "$TTYRANT_PANE_ID" '.env.TTYRANT_PANE_ID = $pane' "$ours" 2>/dev/null)
+            [ -z "$mine" ] || ours=$mine
+        fi
 
         # A claude that prints its answer and exits would not exit while the hook
         # that waits for news is running. This tells that hook not to wait.
@@ -465,13 +521,12 @@ public struct ShellIntegration: Sendable {
         if length == 2 and all(.[]; type == "object") then merge(.[0]; .[1])
         else error("settings must be two objects") end'
 
-        # The value is JSON itself or the path of a file that holds it.
-        trimmed=${theirs#"${theirs%%[![:space:]]*}"}
-        if [ "${trimmed#\{}" != "$trimmed" ]; then
-            merged=$(printf '%s' "$theirs" | jq -c -s "$merge" "$ours" - 2>/dev/null) || merged=
-        else
-            merged=$(jq -c -s "$merge" "$ours" "$theirs" 2>/dev/null) || merged=
-        fi
+        # Either value is JSON itself or the path of a file that holds it.
+        contents() {
+            trimmed=${1#"${1%%[![:space:]]*}"}
+            if [ "${trimmed#\{}" != "$trimmed" ]; then printf '%s\n' "$1"; else cat "$1"; fi
+        }
+        merged=$({ contents "$ours" && contents "$theirs"; } 2>/dev/null | jq -c -s "$merge" 2>/dev/null) || merged=
 
         # No jq, or a value that did not parse: pass theirs alone and let Claude
         # say what is wrong with it.
@@ -479,6 +534,29 @@ public struct ShellIntegration: Sendable {
 
         exec "$real" --settings "$merged" "$@"
 
+        """#
+
+    /// Part of both hook scripts, which set `root`: which calls of a session in
+    /// the background are about the pane.
+    ///
+    /// Claude has several there with the settings, and so the id, of one pane:
+    /// the pane's own after a move, copies made with `/fork`, those started from
+    /// agent view, and an empty one that waits for the next. Only the first is
+    /// what the pane shows.
+    private static let backgroundCheck = #"""
+        # Whether the call, its JSON in $said, is about the session that the pane is
+        # on: that one, or the one it was moved to. Claude names what it was moved
+        # from in the new session's state, and where it went in the old conversation.
+        # The first that reports for a pane without a session is taken for its own.
+        is_of_pane() {
+            held=$(jq -r '.session_id // ""' "$root/sessions/$TTYRANT_PANE_ID.json" 2>/dev/null)
+            [ -n "$held" ] || return 0
+            session=$(printf '%s' "$said" | jq -r .session_id)
+            [ "$session" != "$held" ] || return 0
+            [ "$(jq -r .movedFromSessionId "$CLAUDE_JOB_DIR/state.json" 2>/dev/null)" != "$held" ] || return 0
+            tail -c 1000000 "$(jq -r .transcript_path "$root/sessions/$TTYRANT_PANE_ID.json")" 2>/dev/null |
+                grep -F '"type":"continued-in"' | grep -qF "\"$session\""
+        }
         """#
 
     static let agentHookScript = #"""
@@ -496,21 +574,32 @@ public struct ShellIntegration: Sendable {
         # What the app answers wakes Claude, which is shown it: that takes exit
         # code 2 and the words on standard error. When the app hangs up, nothing.
 
+        \#(backgroundCheck)
+
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
-        socket=$(cd "$(dirname "$0")/.." && pwd -P)/agent.sock
+        root=$(cd "$(dirname "$0")/.." && pwd -P)
+        socket=$root/agent.sock
         [ -S "$socket" ] || exit 0
+        # Set for the hooks of a session in the background.
+        if [ -n "$CLAUDE_JOB_DIR" ]; then
+            said=$(cat)
+            is_of_pane || exit 0
+            input() { printf '%s\n' "$said"; }
+        else
+            input() { cat; }
+        fi
         if [ "$1" = ask ]; then
-            { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null
+            { printf '%s\n' "$TTYRANT_PANE_ID"; input; } | /usr/bin/nc -U "$socket" 2>/dev/null
             exit 0
         fi
         if [ "$1" = news ]; then
             [ -z "$TTYRANT_HEADLESS" ] || exit 0
-            news=$({ printf '%s wait\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null)
+            news=$({ printf '%s wait\n' "$TTYRANT_PANE_ID"; input; } | /usr/bin/nc -U "$socket" 2>/dev/null)
             [ -n "$news" ] || exit 0
             printf '%s\n' "$news" >&2
             exit 2
         fi
-        { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
+        { printf '%s\n' "$TTYRANT_PANE_ID"; input; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
         exit 0
 
         """#
@@ -522,6 +611,8 @@ public struct ShellIntegration: Sendable {
         # running there, so TTYrant can resume it after a restart. It prints
         # nothing: what a SessionStart hook prints goes into Claude's context.
 
+        \#(backgroundCheck)
+
         # Its files are for the user alone.
         umask 077
         root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -529,22 +620,14 @@ public struct ShellIntegration: Sendable {
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
         dir=$root/sessions
         file=$dir/$TTYRANT_PANE_ID.json
+        said=$(cat)
+        [ -z "$CLAUDE_JOB_DIR" ] || is_of_pane || exit 0
 
         case $1 in
             start)
-                mkdir -p "$dir" && cat >"$file.$$" || exit 0
-                # A Claude whose session moves to the background starts an empty
-                # one for itself. The two report at the same time, as a "fork" and
-                # a "startup" in either order, and the pane goes on with the first.
-                if [ -n "$(find "$file" -mtime -10s 2>/dev/null)" ] &&
-                    [ "$(jq -r .source "$file" "$file.$$" 2>/dev/null | tr '\n' ' ')" = "fork startup " ]; then
-                    rm -f "$file.$$"
-                else
-                    mv -f "$file.$$" "$file"
-                fi
+                mkdir -p "$dir" && printf '%s\n' "$said" >"$file.$$" && mv -f "$file.$$" "$file"
                 ;;
             end)
-                cat >/dev/null
                 rm -f "$file"
                 ;;
         esac
