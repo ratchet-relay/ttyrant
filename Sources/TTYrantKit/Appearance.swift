@@ -884,7 +884,7 @@ public enum CursorShape: String, CaseIterable, Sendable {
 }
 
 /// A color as three bytes, written `#rrggbb`.
-public struct RGB: Equatable, Sendable {
+public struct RGB: Hashable, Sendable {
     public var red: UInt8
     public var green: UInt8
     public var blue: UInt8
@@ -919,12 +919,13 @@ public struct RGB: Equatable, Sendable {
         (max(luminance, other.luminance) + 0.05) / (min(luminance, other.luminance) + 0.05)
     }
 
-    /// This color, moved toward `text` as far as it takes to read on `background`.
-    public func readable(on background: RGB, toward text: RGB) -> RGB {
+    /// This color, moved toward `text` as far as it takes to read on `background`,
+    /// in one of so many steps.
+    public func readable(on background: RGB, toward text: RGB, contrast: Double = 3, steps: Int = 10) -> RGB {
         let blend = UsageColors(start: self, middle: self, full: text)
-        for step in 0..<10 {
-            let color = blend.at(0.5 + Double(step) / 20)
-            if color.contrast(with: background) >= 3 { return color }
+        for step in 0..<steps {
+            let color = blend.at(0.5 + Double(step) / Double(2 * steps))
+            if color.contrast(with: background) >= contrast { return color }
         }
         return text
     }

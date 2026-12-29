@@ -94,8 +94,14 @@ extension NSColor {
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
             resolved = usingColorSpace(.sRGB)
         }
-        guard let resolved else { return nil }
+        return resolved.map { RGB(sRGB: $0).hex }
+    }
+}
+
+extension RGB {
+    /// From a color in the sRGB color space.
+    init(sRGB color: NSColor) {
         func byte(_ component: CGFloat) -> UInt8 { UInt8((min(max(component, 0), 1) * 255).rounded()) }
-        return RGB(red: byte(resolved.redComponent), green: byte(resolved.greenComponent), blue: byte(resolved.blueComponent)).hex
+        self.init(red: byte(color.redComponent), green: byte(color.greenComponent), blue: byte(color.blueComponent))
     }
 }
