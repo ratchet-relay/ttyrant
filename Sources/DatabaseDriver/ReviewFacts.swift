@@ -39,6 +39,8 @@ public struct ReviewTable: Codable, Equatable, Sendable {
         public var isUnique: Bool
         public var method: String
         public var predicate: String?
+        /// As in `TableDescription.Index`.
+        public var isInUse: Bool
     }
 
     public struct Check: Codable, Equatable, Sendable {
@@ -92,7 +94,8 @@ public struct ReviewTable: Codable, Equatable, Sendable {
         indexes = description.indexes.map { index in
             Index(
                 name: index.name, parts: index.parts.map(Self.text), includedColumns: index.includedColumns,
-                isUnique: index.isUnique, method: index.method, predicate: index.predicate)
+                isUnique: index.isUnique, method: index.method, predicate: index.predicate,
+                isInUse: index.isInUse)
         }
         checks = description.checks.map { Check(name: $0.name, expression: $0.expression, isEnforced: $0.isEnforced) }
         triggers = description.triggers.map(\.name)

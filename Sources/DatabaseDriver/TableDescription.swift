@@ -189,13 +189,18 @@ public struct TableDescription: Equatable, Sendable {
         public var definition: String?
         /// As `Column.attributes`.
         public var attributes: String?
+        /// Whether the server finds rows with it. Not one that is hidden from
+        /// its planner, nor one it did not finish making: that one does not
+        /// keep its columns unique either.
+        public var isInUse: Bool
 
         public init(
             name: String, parts: [Part], includedColumns: [String] = [], isUnique: Bool = false, method: String,
             predicate: String? = nil, constraint: String? = nil, comment: String? = nil, definition: String? = nil,
-            attributes: String? = nil
+            attributes: String? = nil, isInUse: Bool = true
         ) {
             self.attributes = attributes
+            self.isInUse = isInUse
             self.name = name
             self.parts = parts
             self.includedColumns = includedColumns
