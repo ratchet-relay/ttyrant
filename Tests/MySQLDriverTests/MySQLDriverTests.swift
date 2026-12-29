@@ -2299,6 +2299,16 @@ struct MySQLPlanTests {
                 let error = await #expect(throws: DatabaseError.self, "\(sql)") { try await looker.plan(sql, values: []) }
                 #expect(error?.isMessageFreeOfValues == true, "\(sql)")
             }
+            // The server starts a comment at `--` before any control character.
+            for mark in ["\r", "\u{0B}", "\u{0C}", "\u{01}", "\u{1F}", "\u{7F}"] {
+                for hidden in ["for connection 5", "delete from orders"] {
+                    let error = await #expect(throws: DatabaseError.self) {
+                        try await looker.plan("--\(mark)select\n\(hidden)", values: [])
+                    }
+                    #expect(error?.isMessageFreeOfValues == true && error?.code == nil, "\(mark.debugDescription) \(hidden)")
+                }
+            }
+            #expect(try await looker.plan("--\r\nselect 1", values: []).steps.count == 1)
             for sql in ["update orders set email = ''", "delete from orders", "insert into digits values (1)", "replace into digits values (1)"] {
                 let error = await #expect(throws: DatabaseError.self, "\(sql)") { try await looker.plan(sql, values: []) }
                 #expect(error?.message == driver.capabilities.planning?.changesRefusal)
@@ -2310,7 +2320,37 @@ struct MySQLPlanTests {
             let error = await #expect(throws: DatabaseError.self) {
                 try await looker.plan("select *\nform orders where id = 1", values: [])
             }
-            #expect(error?.code == "1064" && error?.isMessageFreeOfValues == true && error?.position == 10)
+            #expect(error?.code == "1064" && error?.position == 10)
+            #expect(error?.messageForReview == "It has a syntax error, at “form orders where id = 1”.")
+            for (sql, message) in [
+                ("select emial from orders", "There is no such column: “emial”."),
+                ("select * from nothing", "There is no such table: “nothing”."),
+                ("select nofn(id) from orders", "There is no such function: “nofn”."),
+            ] {
+                let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+                #expect(error?.messageForReview == message)
+            }
+        }
+    }
+
+    @Test func aBackslashIsReadAsTheSessionReadsIt() async throws {
+        try await looking(in: "plan_backslash") { (_, looker) async throws in
+            let sql = #"select * from orders where email = 'C:\' and customer = 'a;b'"#
+            await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+            let mysql = try #require(looker as? MySQLConnection)
+            _ = try await mysql.onQueue { try mysql.runBlocking("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'", rowLimit: 0) }
+            #expect(try await !looker.plan(sql, values: []).steps.isEmpty)
+        }
+    }
+
+    @Test func windowsAreNoJoin() async throws {
+        try await looking(in: "plan_windows") { (_, looker) async throws in
+            let one = "select id, row_number() over (partition by customer order by id) n, rank() over (order by email) from orders"
+            let alone = all(try await looker.plan(one, values: []).steps)
+            #expect(!alone.contains { $0.role == .join } && alone.compactMap(\.table) == ["orders"])
+            let two = "select o.id, row_number() over (order by o.email) n from orders o join digits d on d.d = o.customer"
+            let join = try #require(all(try await looker.plan(two, values: []).steps).first { $0.role == .join })
+            #expect(Set(all(join.steps).compactMap(\.table)) == ["orders", "digits"])
         }
     }
 
@@ -2355,6 +2395,9 @@ struct MySQLPlanTests {
             }
             let isQuoted = try await leak(
                 "select * from orders where id = extractvalue(1, concat('~', (select email from orders where id = 7)))")
+            // MariaDB runs this one while it prepares, and MySQL does not.
+            let isToldEarly = try await leak("select * from orders where email like 'a' escape tells(7)")
+            #expect(isToldEarly == looker.summary.contains("MariaDB"))
             // A function can say anything under any code.
             let isTold = try await leak("select * from (select tells(7) x limit 1) t")
             // MySQL 8.4 plans without running the function, and MariaDB refuses the first.
@@ -2370,6 +2413,14 @@ struct MySQLPlanTests {
             }
             #expect(late?.kind == .query && late?.message == "It was stopped after 1 second.")
             #expect(late?.isMessageFreeOfValues == true)
+            // MySQL would take the hint's time over the session's.
+            for hint in ["MAX_EXECUTION_TIME(9000)", "no_icp(t) set_var(max_execution_time = 9000)"] {
+                let error = await #expect(throws: DatabaseError.self) {
+                    try await looker.plan("select /*+ \(hint) */ * from (select sleep(20) x limit 1) t", values: [])
+                }
+                #expect(error?.message.contains("hint") == true)
+            }
+            #expect(try await !looker.plan("select /*+ NO_ICP(orders) */ * from orders", values: []).steps.isEmpty)
         }
         try await looking(in: "plan_locks", limits: ReadLimits(seconds: 15, lockSeconds: 1)) { (writer, looker) async throws in
             _ = try await writer.run("lock tables orders write", rowLimit: 1)

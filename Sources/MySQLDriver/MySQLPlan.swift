@@ -95,7 +95,8 @@ extension MySQLConnection {
     /// `PREPARE` takes one statement only. That it is a query is checked
     /// here: `EXPLAIN` can also be asked for another session's statement.
     private func planBlocking(_ sql: String, _ values: [SampleValue]) throws -> QueryPlan {
-        let statement = try MySQLPlan.query(in: sql)
+        let dialect = Self.dialect(of: try open())
+        let statement = try MySQLPlan.query(in: sql, dialect: dialect)
         let literals = try values.map { value in
             switch value {
             case .null: "NULL"
@@ -118,9 +119,8 @@ extension MySQLConnection {
         do {
             _ = try runBlocking("PREPARE ttyrant_plan FROM @ttyrant_plan", rowLimit: 0)
         } catch var error as DatabaseError {
-            error.position = Self.position(of: error.message, in: statement.text).map { $0 + statement.offset }
-            // Of what the statement names, and no function has run yet that could say the same.
-            error.isMessageFreeOfValues = error.code.map(MySQLPlan.codesOfStatement.contains) ?? false
+            error.position = Self.position(of: error.message, in: statement.text, dialect: dialect).map { $0 + statement.offset }
+            if !error.isMessageFreeOfValues { MySQLPlan.describe(&error, in: sql) }
             throw error
         }
         let using = literals.isEmpty ? "" : " USING " + literals.indices.map { "@ttyrant_value_\($0)" }.joined(separator: ", ")
@@ -130,7 +130,7 @@ extension MySQLConnection {
         } catch let error as DatabaseError where error.code == "1210" {
             throw Self.ownError("Each parameter of the statement needs a sample value, and there can be no others.", code: "1210")
         }
-        let steps = try MySQLPlan.steps(fromJSON: text ?? "", names: MySQLTableNames(in: statement.text))
+        let steps = try MySQLPlan.steps(fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect))
         return QueryPlan(steps: steps, dependsOnValues: !values.isEmpty)
     }
 }
@@ -142,21 +142,49 @@ enum MySQLPlan {
     static let changesRefusal =
         "MySQL and MariaDB plan a change only where it could be made. Plan a SELECT with the same tables and conditions instead."
 
-    /// Syntax error, and no such table, database, column or function, or no right to it.
-    static let codesOfStatement: Set = [
-        "1044", "1046", "1049", "1051", "1052", "1054", "1055", "1064", "1066", "1142", "1143", "1146", "1222", "1305", "1370",
-    ]
+    /// What is wrong with a statement that the server could not prepare. Not
+    /// in the server's words: MariaDB can run a function then, as in
+    /// `like 'a' escape f()`, and that can quote a row under any code.
+    static func describe(_ error: inout DatabaseError, in sql: String) {
+        let problem: String? =
+            switch error.code {
+            case "1064": "It has a syntax error"
+            case "1146", "1051": "There is no such table"
+            case "1049": "There is no such database"
+            case "1054": "There is no such column"
+            case "1305": "There is no such function"
+            case "1044", "1142", "1143", "1370": "This user has no right to something it reads"
+            case "1046": "No database is chosen"
+            case "1052": "More than one table has this column"
+            case "1055": "A column is neither grouped nor aggregated"
+            case "1066": "Two tables have the same name here"
+            case "1222": "The queries of a union have different numbers of columns"
+            default: nil
+            }
+        guard let problem else { return }
+        // `Table 'shop.orders' doesn't exist`, `FUNCTION shop.f does not exist`.
+        let isNamed = ["1146", "1051", "1049", "1054", "1305", "1052", "1066"].contains(error.code)
+        let named = isNamed ? error.message.firstMatch(of: /(?:'|FUNCTION )([^' ]+)/)?.output.1 : nil
+        error.setMessageForReview(problem, in: sql, name: named?.split(separator: ".").last.map(String.init))
+    }
 
-    static func query(in sql: String) throws -> SQLScript.Statement {
+    static func query(in sql: String, dialect: SQLDialect) throws -> SQLScript.Statement {
+        // The server starts a comment at `--` before any of these.
+        guard !sql.unicodeScalars.contains(where: { ($0.value < 0x20 && !(0x09...0x0D).contains($0.value)) || $0.value == 0x7F })
+        else { throw MySQLConnection.ownError("A statement with control characters in it is not planned.") }
+        // A hint goes before what the session has set.
+        guard sql.firstMatch(of: /(?is)\/\*\+(?:(?!\*\/).)*(?:max_execution_time|set_var)/) == nil else {
+            throw MySQLConnection.ownError("A statement with a hint that sets a time limit or a variable is not planned.")
+        }
         // These are run: `/*! ... */`, and MariaDB's `/*M! ... */`.
         let units = Array(sql.utf16)
-        for token in SQLTokenizer.tokens(in: units, dialect: .mysql) where token.kind == .comment {
+        for token in SQLTokenizer.tokens(in: units, dialect: dialect) where token.kind == .comment {
             let comment = units[token.range.location..<min(NSMaxRange(token.range), units.count)]
             if comment.starts(with: "/*!".utf16) || comment.starts(with: "/*M!".utf16) {
                 throw MySQLConnection.ownError("A statement with code in a comment is not planned.")
             }
         }
-        let statements = SQLScript.statements(in: sql, dialect: .mysql)
+        let statements = SQLScript.statements(in: sql, dialect: dialect)
         guard let statement = statements.first, statements.count == 1, !statement.isRest else {
             throw MySQLConnection.ownError("One statement can be planned at a time.")
         }
@@ -231,13 +259,22 @@ enum MySQLPlan {
 
         /// The subqueries after what the query itself reads. Older versions
         /// of MariaDB have the tables of a join side by side, some in an
-        /// object of their own, such as `block-nl-join`.
+        /// object of their own, such as `block-nl-join`. What reads no table
+        /// is no part of the join: MySQL has a query's windows beside its table.
         private func children(of node: PlanJSON.Object) -> [QueryPlan.Step] {
             let members = node.members.filter { $0.key != "cost_info" }
             let subqueries = members.filter { $0.key.contains("subqueries") }
-            let own = members.filter { !$0.key.contains("subqueries") }.flatMap { steps(of: $0.key, $0.value) }
+            let own = members.filter { !$0.key.contains("subqueries") }
             let isJoin = members.contains { $0.key == "table" }
-            return (isJoin ? joined(own) : own) + subqueries.flatMap { steps(of: $0.key, $0.value) }
+            let read = own.filter { !isJoin || holdsTable($0.key, $0.value) }.flatMap { steps(of: $0.key, $0.value) }
+            let others = own.filter { isJoin && !holdsTable($0.key, $0.value) }.flatMap { steps(of: $0.key, $0.value) }
+            return others + (isJoin ? joined(read) : read) + subqueries.flatMap { steps(of: $0.key, $0.value) }
+        }
+
+        private func holdsTable(_ key: String, _ value: PlanJSON) -> Bool {
+            if case .array(let list) = value { return list.contains { holdsTable(key, $0) } }
+            guard let node = value.object else { return false }
+            return key == "table" || node.members.contains { holdsTable($0.key, $0.value) }
         }
 
         private func table(_ node: PlanJSON.Object) -> QueryPlan.Step {
@@ -307,8 +344,8 @@ struct MySQLTableNames {
         "straight_join", "outer", "tablesample",
     ]
 
-    init(in sql: String) {
-        let pieces = Self.pieces(of: sql)
+    init(in sql: String, dialect: SQLDialect = .mysql) {
+        let pieces = Self.pieces(of: sql, dialect)
         var places: [Place] = [.other]
         var index = 0
         func name(at index: Int) -> String? {
@@ -353,10 +390,10 @@ struct MySQLTableNames {
     }
 
     /// Names, words and signs, without comments; a string is a sign.
-    private static func pieces(of sql: String) -> [Piece] {
+    private static func pieces(of sql: String, _ dialect: SQLDialect) -> [Piece] {
         let units = Array(sql.utf16)
         var skipped: [Int: (end: Int, piece: Piece?)] = [:]
-        for token in SQLTokenizer.tokens(in: units, dialect: .mysql) {
+        for token in SQLTokenizer.tokens(in: units, dialect: dialect) {
             let range = token.range.location..<min(NSMaxRange(token.range), units.count)
             switch token.kind {
             case .comment: skipped[range.lowerBound] = (range.upperBound, nil)

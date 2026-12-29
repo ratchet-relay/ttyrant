@@ -649,7 +649,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    private func open() throws -> UnsafeMutablePointer<MYSQL> {
+    func open() throws -> UnsafeMutablePointer<MYSQL> {
         guard let mysql else { throw DatabaseError(kind: .connection, message: "The connection is closed.") }
         return mysql
     }
@@ -662,7 +662,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// How the session reads strings now.
-    private static func dialect(of mysql: UnsafeMutablePointer<MYSQL>) -> SQLDialect {
+    static func dialect(of mysql: UnsafeMutablePointer<MYSQL>) -> SQLDialect {
         var dialect = SQLDialect.mysql
         if mysql.pointee.server_status & UInt32(SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0 {
             dialect.stringsUseBackslashEscapes = false
@@ -1089,6 +1089,6 @@ extension SQLDialect {
         identifierQuotes: [QuotePair("`", "`")],
         stringQuotes: ["'", "\""],
         stringsUseBackslashEscapes: true,
-        // `--` starts a comment only when a space or tab follows it.
-        lineCommentStarts: ["-- ", "--\t", "#"])
+        // `--` starts a comment only when a space or a control character follows it.
+        lineCommentStarts: ["-- ", "--\t", "#", "--\r", "--\u{0B}", "--\u{0C}"])
 }
