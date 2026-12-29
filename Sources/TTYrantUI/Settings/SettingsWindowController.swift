@@ -271,6 +271,7 @@ struct SettingsView: View {
             .frame(width: Self.detailWidth)
         }
         .ignoresSafeArea(.container, edges: .top)
+        .accentFills()
     }
 }
 
@@ -325,6 +326,7 @@ final class SettingsPlace {
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let place = SettingsPlace()
+    private let appearance: AppearanceStore
 
     init(
         keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore,
@@ -360,8 +362,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameAutosaveName("Settings")
         // The saved frame can have the width of an earlier version.
         window.setContentSize(NSSize(width: width, height: window.contentRect(forFrameRect: window.frame).height))
+        self.appearance = appearance
         super.init(window: window)
         window.delegate = self
+        followTheme()
+    }
+
+    /// The theme's panel background, and light or dark as that is, now and
+    /// whenever the settings change. The sheets on the window turn light or
+    /// dark with it.
+    private func followTheme() {
+        withObservationTracking {
+            window?.appearance = appearance.appearance.windowAppearance
+            window?.backgroundColor = appearance.appearance.panelColor
+            // The terminal windows tell it too, but none may be open.
+            ChromeColors.shared.follow(appearance.appearance)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followTheme() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

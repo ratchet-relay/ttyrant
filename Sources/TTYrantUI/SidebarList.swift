@@ -52,6 +52,8 @@ struct SidebarList<Item: SidebarItem>: View {
     var takesFocus = false
     var badge: (Item) -> SidebarBadge? = { _ in nil }
 
+    @Environment(\.fillAccent) private var accent
+    @Environment(\.textOverAccent) private var textOverAccent
     @FocusState private var hasFocus: Bool
 
     var body: some View {
@@ -71,7 +73,7 @@ struct SidebarList<Item: SidebarItem>: View {
                             Text("On").font(.callout).opacity(0.7)
                         case .problem:
                             IconView(.error, size: 14)
-                                .foregroundStyle(selected ? Color.white : Color.red)
+                                .foregroundStyle(selected ? textOverAccent : Color.red)
                                 .accessibilityLabel("Needs attention")
                         case nil:
                             EmptyView()
@@ -79,8 +81,8 @@ struct SidebarList<Item: SidebarItem>: View {
                     }
                     .padding(.horizontal, 6)
                     .frame(height: 32)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
-                    .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .foregroundStyle(selected ? textOverAccent : Color.primary)
+                    .background(selected ? accent : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
