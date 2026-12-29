@@ -7,6 +7,9 @@
 # only while our version of that library is that one or later. Any other reason
 # counts for every version, so say what it rests on.
 
+# OpenSSL
+CVE-2026-72896 Only for code that sets a CCM cipher's IV length, tag length or L after its key (EVP_CIPHER_CTX_ctrl). OpenSSL's TLS does not, by the advisory. libpq and Connector/C call no EVP cipher function (nm -u on the two .a files), and no code of ours calls OpenSSL. To be fixed in 3.5.11: update then.
+
 # Sparkle
 GHSA-gp69-q8j4-86h7 Fixed in Sparkle 2.11.1.
 GHSA-rw5q-p75w-q253 Fixed in Sparkle 2.11.0.
