@@ -14,6 +14,12 @@
 	<!-- Check a download's signature before unpacking it. -->
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<!-- The app icon, in App/Assets.car, which Tools/make-icon.sh writes. Xcode does not compile
+	     it, so it does not add these keys. -->
+	<key>CFBundleIconFile</key>
+	<string>AppIconFramed</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<!-- Links that open the app, such as ttyrant://settings/git. A Debug build has a scheme of its own. -->
 	<key>CFBundleURLTypes</key>
 	<array>

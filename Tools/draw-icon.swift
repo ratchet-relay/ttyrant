@@ -2,13 +2,15 @@ import AppKit
 
 // Draws the TTYrant icon, a prompt and a crowned cursor, at 1024 points and
 // writes it as a PNG: swift Tools/draw-icon.swift icon.png
-// Tools/make-icon.sh runs it and fills App/Assets.xcassets from the result.
+// Tools/make-icon.sh runs it and makes App/Assets.car from the result.
 let size = 1024
 let out = CommandLine.arguments[1]
 // With --full-bleed the artwork fills the whole square, with no rounded
 // body, margin or shadow: the system cuts an app's icon to its own shape,
 // and shrinks one that arrives with a shape already cut onto a plate.
 let fullBleed = CommandLine.arguments.contains("--full-bleed")
+// With --framed the rounded body has a white line around it, to show on a dark Dock.
+let framed = CommandLine.arguments.contains("--framed")
 let rep = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -51,11 +53,13 @@ glow.draw(
     options: [])
 context.restoreGState()
 
-// A hairline of light along the edge.
+// A hairline of light along the edge, or the frame.
 if !fullBleed {
-    let edge = NSBezierPath(roundedRect: body.insetBy(dx: 3, dy: 3), xRadius: 183, yRadius: 183)
-    edge.lineWidth = 6
-    color(0xffffff, 0.08).setStroke()
+    let width: CGFloat = framed ? 12 : 6
+    let edge = NSBezierPath(
+        roundedRect: body.insetBy(dx: width / 2, dy: width / 2), xRadius: 186 - width / 2, yRadius: 186 - width / 2)
+    edge.lineWidth = width
+    color(0xffffff, framed ? 1 : 0.08).setStroke()
     edge.stroke()
 }
 
