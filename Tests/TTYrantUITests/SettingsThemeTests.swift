@@ -65,17 +65,18 @@ extension SharedThemeTests {
         defer { ChromeColors.shared.follow(Appearance()) }
         let store = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true })
         store.start()
+        var purple = Theme.standard
+        purple.dark.panelBackground = "#1e1e2e"
+        purple.dark.parts[.accent] = "#cba6f7"
+        store.importThemes([purple])
         let settings = SettingsWindowController(
             keybindings: KeybindingStore(), appearance: store, agents: AgentStore(), plugins: PluginStore(sources: { [] }),
             openFile: { _ in }, newShortcut: {}, scrollbackOver: { _ in 0 })
         let window = try #require(settings.window)
         defer { window.close() }
 
-        var purple = Theme.standard
-        purple.dark.panelBackground = "#1e1e2e"
-        purple.dark.parts[.accent] = "#cba6f7"
-        store.importThemes([purple])
-        #expect(await waitUntil { window.backgroundColor.hex == "#1e1e2e" })
+        // Nothing here waits until the window is drawn: other tests' windows set the shared colors too.
+        #expect(window.backgroundColor.hex == "#1e1e2e")
         // No terminal window is open to tell the parts of the app.
         #expect(ChromeColors.shared.color(.accent).rgb?.hex == "#cba6f7")
 
@@ -94,6 +95,11 @@ extension SharedThemeTests {
             }
         }
         #expect(accent > 500, "\(accent)")
+
+        // An open window follows a change.
+        purple.dark.panelBackground = "#2e1e1e"
+        store.importThemes([purple])
+        #expect(await waitUntil { window.backgroundColor.hex == "#2e1e1e" })
     }
 
     /// How many of a view's pixels, of every fourth, `matches` is true for.
@@ -155,6 +161,12 @@ extension SharedThemeTests {
         use(accent: "#122d42", panel: "#011627")
         let moved = try #require(ChromeColors.shared.accentToSee?.hex.flatMap(RGB.init(hex:)))
         #expect(moved.contrast(with: panel) >= 3)
+        // The main button is filled with it too.
+        func isMoved(_ color: NSColor) -> Bool {
+            abs(color.redComponent - Double(moved.red) / 255) < 0.08 && abs(color.greenComponent - Double(moved.green) / 255) < 0.08
+                && abs(color.blueComponent - Double(moved.blue) / 255) < 0.08
+        }
+        #expect(try count(in: Button("Sign In") {}.accentButton(), isMoved) > 200)
         use(accent: "#cba6f7", panel: "#011627")
         #expect(ChromeColors.shared.accentToSee?.hex == "#cba6f7")
     }
