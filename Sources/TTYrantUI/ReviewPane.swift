@@ -1892,9 +1892,9 @@ private struct WhenNear<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content(isNear) }
-            .onGeometryChange(for: Bool.self) { geometry in
+            .onGeometryChange(for: Bool.self) { [margin = Self.margin] geometry in
                 guard let screen = geometry.bounds(of: .scrollView) else { return false }
-                return screen.minY - Self.margin < geometry.size.height && screen.maxY + Self.margin > 0
+                return screen.minY - margin < geometry.size.height && screen.maxY + margin > 0
             } action: { isNear = $0 }
     }
 }
@@ -1925,7 +1925,7 @@ private final class LaidWidth: @unchecked Sendable {
 /// Keeps a file's name at the top of the screen while its lines pass under it.
 private struct PinnedToTop: ViewModifier {
     /// The file it stays within.
-    static let space = "file"
+    nonisolated static let space = "file"
 
     func body(content: Content) -> some View {
         content

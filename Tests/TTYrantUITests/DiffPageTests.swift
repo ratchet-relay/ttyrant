@@ -73,7 +73,7 @@ import TTYrantKit
     @Test func aDiffIsInTheViewerInATabWithNoAgentToo() async throws {
         let repo = try await repository()
         defer { try? FileManager.default.removeItem(at: repo) }
-        let (app, controller, panes) = try await open(repo)
+        let (app, controller, _) = try await open(repo)
         defer { controller.window?.close() }
         #expect(!controller.isViewing)
         try click("a.txt", in: controller)
@@ -144,7 +144,7 @@ import TTYrantKit
     @Test func aStagedFileKeepsItsPlaceAndACommittedOneIsPassedOver() async throws {
         let repo = try await repository()
         defer { try? FileManager.default.removeItem(at: repo) }
-        let (app, controller, panes) = try await open(repo)
+        let (app, controller, _) = try await open(repo)
         defer { controller.window?.close() }
         _ = app
         for file in ["a.txt", "b.txt", "c.txt"] { try click(file, in: controller) }
@@ -191,7 +191,7 @@ import TTYrantKit
     @Test func theDiffIsTheTabsAndIsReadAgainWhenSeen() async throws {
         let repo = try await repository()
         defer { try? FileManager.default.removeItem(at: repo) }
-        let (app, controller, panes) = try await open(repo)
+        let (app, controller, _) = try await open(repo)
         defer { controller.window?.close() }
         _ = app
         try click("a.txt", in: controller)
@@ -216,7 +216,7 @@ import TTYrantKit
 
     /// Whether the Macros panel itself is on screen.
     private func seesMacros(_ controller: Window) -> Bool {
-        (controller.keyboardPanels[Window.macrosPanel] as? NSView)?.superview != nil
+        controller.keyboardPanels[Window.macrosPanel]?.superview != nil
     }
 
     /// What is under the viewer is there again once it is closed.

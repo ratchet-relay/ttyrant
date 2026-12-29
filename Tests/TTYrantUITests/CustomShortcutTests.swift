@@ -27,7 +27,8 @@ import TTYrantKit
 
     @Test func takenKeysSayWhoseTheyAreAndGoToTheNewOne() throws {
         let model = CustomShortcutModel(store: store)
-        model.chord = try #require(KeyChord("cmd+k"))
+        let taken = try #require(KeyChord("cmd+k"))
+        model.chord = taken
         #expect(model.holder == "Clear")
         model.kind = .command
         model.command = "  "

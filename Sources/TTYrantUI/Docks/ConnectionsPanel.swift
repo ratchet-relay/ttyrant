@@ -306,7 +306,7 @@ final class ConnectionsPanelModel: HistoryPanel {
         let waiting = Waiting()
         let seen = withObservationTracking {
             (store.state(id), store.catalog(id, database: database))
-        } onChange: {
+        } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard !waiting.isOver else { return }
                 waiting.isOver = true

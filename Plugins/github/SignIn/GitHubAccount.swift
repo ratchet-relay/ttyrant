@@ -401,7 +401,7 @@ actor GitHubAccount {
                 await self.pause(delay)
                 guard await self.saveAgain() else { break }
             }
-            await self.retried()
+            self.retried()
         }
     }
 
