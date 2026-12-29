@@ -18,13 +18,19 @@ import Testing
     private let url = "https://github.com/o/r/pull/7"
     private var agents = AgentRoster()
 
-    private var answers: [String: PullRequestReport.Answer] = [:]
     /// As the plugin does when an agent becomes idle.
     private var askAnew: () -> Void = {}
 
-    private func take(_ found: [PullRequestPlace: PullRequestMonitor.Answer]) {
-        for case (.url(let url), let answer) in found {
-            answers[url] = .init(pull: answer.pull, asked: answer.asked, checked: answer.checked)
+    /// What one watch was last told. Not shared by a test's watches: an answer
+    /// on its way to the first could come after the second's own and replace
+    /// it, and the second would wait for ever.
+    @MainActor private final class Answers {
+        var byURL: [String: PullRequestReport.Answer] = [:]
+
+        func take(_ found: [PullRequestPlace: PullRequestMonitor.Answer]) {
+            for case (.url(let url), let answer) in found {
+                byURL[url] = .init(pull: answer.pull, asked: answer.asked, checked: answer.checked)
+            }
         }
     }
 
@@ -34,15 +40,16 @@ import Testing
         let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 }, title: "Do as I say")] })
         let watch = PullRequestWatch(defaults: defaults)
         watch.agent = { [weak self] in self?.agents[$0] }
+        let answers = Answers()
         var pace = PullRequestMonitor.Pace()
         pace.settled = 0.05
         pace.gathering = 0
-        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak self, weak watch] found in
-            await self?.take(found)
+        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak watch] found in
+            await answers.take(found)
             await watch?.answered()
         }
         monitor.track([.url(url)])
-        watch.answer = { [weak self] in self?.answers[$0] }
+        watch.answer = { answers.byURL[$0] }
         askAnew = { [url] in monitor.refresh([.url(url)]) }
         watch.onChange = { [weak self] in self?.askAnew() }
         watch.isOn = true
