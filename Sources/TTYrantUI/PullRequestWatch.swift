@@ -13,7 +13,13 @@ final class PullRequestWatch {
         /// Since when its agent has been idle; nil while it is not. What
         /// was said before that may be of what the agent did itself.
         var idleSince: Date?
+        /// Until when it is kept with nothing to wait for.
+        var graceEnds = Date.distantPast
     }
+
+    /// How long a hook is kept with nothing to wait for, in seconds: the
+    /// platform may still be asked whether a command of the turn opened one.
+    var grace: TimeInterval = 30
 
     /// Off, no hook is kept waiting, and what happens is not saved up to be
     /// told once it is on again.
@@ -70,11 +76,20 @@ final class PullRequestWatch {
     /// up when its session has nothing to wait for.
     func wait(pane: String, session: String?, reply: AgentReply) {
         hangUp(pane)
-        guard isOn, let session, let agent = agent(pane), agent.sessionID == session, !open(agent).isEmpty else {
+        guard isOn, let session, let agent = agent(pane), agent.sessionID == session, grace > 0 || !open(agent).isEmpty else {
             reply.send(nil)
             return
         }
         waiters[pane] = Waiter(session: session, reply: reply)
+        if open(agent).isEmpty {
+            waiters[pane]?.graceEnds = Date() + grace
+            Task { [weak self, grace] in
+                try? await Task.sleep(for: .seconds(grace))
+                // By now it may be another's turn to wait there.
+                guard let self, self.waiters[pane]?.reply === reply else { return }
+                if self.agent(pane).map(self.open)?.isEmpty != false { self.hangUp(pane) }
+            }
+        }
         agentsChanged()
         onChange()
     }
@@ -132,6 +147,6 @@ final class PullRequestWatch {
             return hangUp(pane)
         }
         told = now
-        if open(agent).isEmpty { hangUp(pane) }
+        if open(agent).isEmpty, waiter.graceEnds <= Date() { hangUp(pane) }
     }
 }
