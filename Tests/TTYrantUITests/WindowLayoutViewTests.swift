@@ -135,7 +135,8 @@ import TTYrantKit
         defer { close(controller) }
         // Its shell starts in the repository, and reports that at its first
         // prompt. The agent is one that a subshell started somewhere else.
-        controller.newTab(directory: repo, startupCommand: "(cd '\(inner)' && \(sleepsForGood))")
+        // With `exec` the job is named `sleep` in every shell: bash keeps the subshell in front.
+        controller.newTab(directory: repo, startupCommand: "(cd '\(inner)' && exec \(sleepsForGood))")
         let bar = controller.statusBar
         let pane = try #require(controller.activePane as? TerminalPane)
         let name = try #require(controller.activePaneName)
