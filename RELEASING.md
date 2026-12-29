@@ -117,3 +117,48 @@ A patch never adds a migration to a `FileFormat` (see
 number for a different change. The next minor version would then take the patch's
 file for its own and skip a migration the file needs. Fix the bug without changing
 the format, or release the next minor version sooner.
+
+## When the check for security releases fails
+
+`.github/workflows/vendored.yml` runs `Tools/check-vendored.py` every day, for `main`
+and for the newest published version, which is what people have installed. It fails
+when a library built into the app has an advisory or a release that nobody has looked
+at, or sits on a release line that is out of support, and GitHub mails whoever last
+changed its schedule. The run's summary lists what it found, for each of the two. Run
+it yourself with `Tools/check-vendored.py`; `--root` reads another checkout.
+
+Read each thing it lists, then do one of two:
+
+- **It concerns the app:** update the library, as a patch if the published version has
+  it (see "Release a patch"). For OpenSSL, libpq and Connector/C that is the
+  `Tools/build-*.sh` of each, and libpq and Connector/C are built again after OpenSSL.
+  The published version stays red until the patch is tagged, not just merged: that is
+  the reminder that a release is due.
+- **It does not:** add a line to `Vendor/reviewed-advisories.txt`: the ID as the check
+  prints it, and the reason. Write "Fixed in Sparkle 2.11.1." and the check holds us to
+  that version or a later one. Any other reason counts for every version from then on,
+  so say what it rests on, such as the option we never set. shiki-swift is our own copy
+  and has no version, so it cannot be "fixed in" one: say what our copy has.
+
+The published version is read with the list of `release/X.Y`, or of `main` while that
+branch is not cut. So a line for it goes into `main` and, as a patch, into `release/X.Y`.
+
+The check does not judge by an advisory's version range: those are written by hand, and
+one of Sparkle's says only "All". So an advisory fixed long ago still needs its line.
+
+Other failures:
+
+- **A release line is out of support** (`openssl-3.6-unsupported`). Advisories no longer
+  say whether such a line is affected, so "nothing found" means nothing for it. Move to
+  a supported line.
+- **A repository is archived** (`archived-kkos/oniguruma`). Nothing new will be published
+  there. Give the library another source in `LIBRARIES`, then add the line.
+- **A source did not answer, or answered in another form.** Run it again. If it still
+  fails, the source has moved or changed: fix the script. Do not take the source out
+  without another one for that library.
+- **A folder in `Vendor` or a package the script does not know.** Add it to `LIBRARIES`
+  in the script, with where its security fixes are published. FreeTDS, for one,
+  publishes its advisories on GitHub, and OSV does not have them. A library that the
+  published version does not have yet is left out there, and the report says so.
+- **A version it cannot read.** A `VERSIONS` or `VENDORED.md` file changed its wording:
+  change the pattern in `LIBRARIES` to match.
