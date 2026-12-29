@@ -26,8 +26,8 @@ swift Tools/draw-dmg-background.swift "$work/background@2x.png" 2
 # One TIFF with both sizes: Finder picks the 2x one on a Retina screen.
 tiffutil -cathidpicheck "$work/background.png" "$work/background@2x.png" -out "$work/background.tiff" 2>/dev/null
 
-# The volume has the icon as the app has it on macOS 26 and later.
-swift Tools/draw-icon.swift "$work/volume.png" --full-bleed
+# No macOS shapes a volume's icon, so it has the rounded one with the frame.
+swift Tools/draw-icon.swift "$work/volume.png" --framed
 mkdir "$work/volume.iconset"
 for size in 16 32 128 256 512; do
     double=$((size * 2))
