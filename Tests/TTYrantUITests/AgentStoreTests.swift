@@ -1242,6 +1242,83 @@ import TTYrantKit
         #expect(store.roster["p"]?.contextTokens == 50000)
     }
 
+    /// Claude makes the transcript, which has the name, just after it reports
+    /// the first prompt. A long command or an open permission request then
+    /// reports nothing more to read it at.
+    @Test(arguments: [["PreToolUse"], ["PreToolUse", "PermissionRequest"]])
+    func aSessionShowsItsNameDuringItsFirstTurn(events: [String]) async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        func apply(_ name: String) {
+            var event = event(name, pane: "p")
+            if name == "SessionStart" { event.reason = "startup" }
+            event.sessionID = "s1"
+            event.directory = "/tmp/sea"
+            event.transcriptPath = transcript.path
+            store.apply(event)
+        }
+        apply("SessionStart")
+        apply("UserPromptSubmit")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.roster["p"]?.title == "sea")
+        try Data((#"{"type":"custom-title","customTitle":"Feed the sharks","sessionId":"s1"}"# + "\n").utf8).write(to: transcript)
+        for name in events { apply(name) }
+        await waitUntil(every: .milliseconds(50)) { store.roster["p"]?.sessionName != nil }
+        #expect(store.roster["p"]?.title == "Feed the sharks")
+    }
+
+    /// Claude may make up a title later than the looks after the prompt, and
+    /// makes the transcript itself later when another hook on the prompt is
+    /// slow. The next tool call shows the name, however soon it comes.
+    @Test(arguments: [true, false])
+    func aNameWrittenLongAfterThePromptShowsAtTheNextToolCall(hasTranscript: Bool) async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        let start = Date()
+        func apply(_ name: String, after seconds: TimeInterval) {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.directory = "/tmp/sea"
+            event.transcriptPath = transcript.path
+            store.apply(event, at: start + seconds)
+        }
+        apply("SessionStart", after: 0)
+        let mode = #"{"type":"mode"}"# + "\n"
+        if hasTranscript { try Data(mode.utf8).write(to: transcript) }
+        apply("UserPromptSubmit", after: 12)
+        // The looks after the prompt end after 3 seconds.
+        try await Task.sleep(for: .seconds(3.5))
+        #expect(store.roster["p"]?.title == "sea")
+        let title = hasTranscript
+            ? #"{"type":"ai-title","aiTitle":"Feed the sharks"}"# : #"{"type":"custom-title","customTitle":"Feed the sharks"}"#
+        try Data((mode + title + "\n").utf8).write(to: transcript)
+        apply("PreToolUse", after: 19)
+        await waitUntil(every: .milliseconds(50)) { store.roster["p"]?.sessionName != nil }
+        #expect(store.roster["p"]?.title == "Feed the sharks")
+    }
+
+    @Test func aSessionThatGetsNoNameKeepsItsFoldersName() async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.directory = "/tmp/sea"
+            event.transcriptPath = transcript.path
+            store.apply(event)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let reply = #"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":50000}}}"#
+        try Data((reply + "\n").utf8).write(to: transcript)
+        // The tokens tell that it has been read.
+        try await wait { store.roster["p"]?.contextTokens == 50000 }
+        #expect(store.roster["p"]?.contextTokens == 50000)
+        #expect(store.roster["p"]?.title == "sea")
+    }
+
     /// A compaction while Claude is idle has no later event to read it at.
     @Test func aCompactionWrittenAfterItsEventStillCounts() async throws {
         let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
