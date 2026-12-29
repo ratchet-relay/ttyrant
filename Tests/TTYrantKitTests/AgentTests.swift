@@ -52,6 +52,18 @@ import Testing
         #expect(AgentEvent(message: Data("\n{\"hook_event_name\":\"Stop\"}".utf8)) == nil)
     }
 
+    /// A subagent may work in a worktree of its own: the session has not moved.
+    @Test func aSubagentsDirectoryIsNotTheSessions() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","cwd":"/work/app"}"#))
+        for name in ["SubagentStart", "PreToolUse", "PostToolUse", "SubagentStop"] {
+            roster.apply(try event(#"{"hook_event_name":"\#(name)","agent_id":"a1","tool_name":"Bash","cwd":"/work/app-a1"}"#))
+            #expect(roster["pane-1"]?.directory == "/work/app", "after \(name)")
+        }
+        roster.apply(try event(#"{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/work/app-b7"}"#))
+        #expect(roster["pane-1"]?.directory == "/work/app-b7")
+    }
+
     @Test func followsASessionThroughATurn() throws {
         var roster = AgentRoster()
         let start = Date(timeIntervalSince1970: 1000)
