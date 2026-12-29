@@ -2303,19 +2303,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// The selected tab's panes, over its broadcast bar when that is open.
     private func placeInCenter(_ tree: SplitTreeView, bar showsBar: Bool) {
-        let wanted: [NSView] = showsBar ? [tree, broadcastBar] : [tree]
-        center.subviews.filter { !wanted.contains($0) }.forEach { $0.removeFromSuperview() }
-        let barHeight = showsBar ? BroadcastBar.height : 0
-        let treeFrame = NSRect(
-            x: 0, y: barHeight, width: center.bounds.width, height: max(center.bounds.height - barHeight, 0))
-        if tree.superview !== center || tree.frame != treeFrame {
-            tree.frame = treeFrame
-            if tree.superview !== center { center.addSubview(tree) }
-        }
-        guard showsBar else { return }
-        broadcastBar.frame = NSRect(x: 0, y: 0, width: center.bounds.width, height: barHeight)
-        broadcastBar.autoresizingMask = [.width, .maxYMargin]
-        if broadcastBar.superview !== center { center.addSubview(broadcastBar) }
+        area.center.show(tree, over: showsBar ? broadcastBar : nil)
     }
 
     private func makeTreeView(for id: TabID) -> SplitTreeView {

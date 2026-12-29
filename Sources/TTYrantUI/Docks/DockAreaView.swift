@@ -71,7 +71,7 @@ final class DockAreaView: NSView {
     }
 
     /// Where the selected tab's panes go.
-    let center = NSView()
+    let center = CenterView()
     /// The selected pane's agent's usage, drawn around the center.
     let usageRing = UsageRing()
     /// Called with a panel's id when its button or tab is clicked.
@@ -596,6 +596,35 @@ final class DockAreaView: NSView {
         return DropTarget(
             place: DockPlace(.bottom), index: others.count,
             mark: NSRect(x: center.frame.minX + Self.islandRadius, y: 1, width: max(0, center.frame.width - 2 * Self.islandRadius), height: 3))
+    }
+}
+
+/// Where the selected tab's panes go, with its broadcast bar under them when
+/// that is open. Both get their frames from this view's size each time it
+/// changes, not from autoresizing: a bar just added does not always follow it.
+@MainActor
+final class CenterView: NSView {
+    private weak var panes: NSView?
+    private weak var bar: NSView?
+
+    func show(_ panes: NSView, over bar: NSView?) {
+        self.panes = panes
+        self.bar = bar
+        subviews.filter { $0 !== panes && $0 !== bar }.forEach { $0.removeFromSuperview() }
+        // Added before they are placed: panes laid out while in no window are
+        // moved to the bottom left corner, over the bar.
+        for view in [panes, bar].compactMap({ $0 }) where view.superview !== self { addSubview(view) }
+        place()
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) { place() }
+
+    private func place() {
+        let barHeight = bar == nil ? 0 : BroadcastBar.height
+        let panesFrame = NSRect(x: 0, y: barHeight, width: bounds.width, height: max(bounds.height - barHeight, 0))
+        // Left alone when in place: a pane that changes size tells its shell.
+        if let panes, panes.frame != panesFrame { panes.frame = panesFrame }
+        bar?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
     }
 }
 
