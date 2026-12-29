@@ -504,7 +504,8 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         case stopping
         case stopped
     }
-    internal(set) var uiShutdownState = UIShutdownState.active
+    // TTYrant: was `internal(set)`, which says nothing.
+    var uiShutdownState = UIShutdownState.active
 
     /// Tracks the selection state of the terminal, and can be used to set it
     /// programmatically (see `SelectionService`).
@@ -1279,7 +1280,8 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         if settingFg { return }
         // An asynchronous echo must not apply once the model has moved on to a different color.
         // setupOptions broadcasts the defaults on every pass, and that echo can land on main after a host installed its own palette.
-        if let terminal, withTerminal({ $0.foregroundColor }) != newValue.getTerminalColor() { return }
+        // TTYrant: was `if let terminal`.
+        if terminal != nil, withTerminal({ $0.foregroundColor }) != newValue.getTerminalColor() { return }
         settingFg = true
         _nativeFg = newValue
         refreshCachedViewState()
@@ -1291,7 +1293,8 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         if settingBg { return }
         // Stale-echo guard, see setNativeForegroundColorFromTerminal.
         // The setup-time default stamp used to echo a black background that overwrote a host background for one frame.
-        if let terminal, withTerminal({ $0.backgroundColor }) != newValue.getTerminalColor() { return }
+        // TTYrant: was `if let terminal`.
+        if terminal != nil, withTerminal({ $0.backgroundColor }) != newValue.getTerminalColor() { return }
         settingBg = true
         // The terminal model stores RGB only. Keep the host opacity when its
         // asynchronous color callback reconstructs an opaque native color.
@@ -5520,7 +5523,9 @@ extension TerminalView {
         }
         var buffer = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
         guard gethostname(&buffer, buffer.count - 1) == 0 else { return false }
-        return shortName(host) == shortName(String(cString: buffer))
+        // TTYrant: was the deprecated `String(cString:)`.
+        let name = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        return shortName(host) == shortName(name)
     }
 }
 

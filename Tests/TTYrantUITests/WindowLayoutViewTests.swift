@@ -377,11 +377,10 @@ import TTYrantKit
 
         var asked: [String] = []
         var details: [String] = []
-        var answer = false
         controller.confirm = { question, detail, _ in
             asked.append(question)
             details.append(detail)
-            return answer
+            return false
         }
         controller.closeActivePane()
         controller.tabBar(controller.tabBar, close: tab.id)
@@ -392,7 +391,7 @@ import TTYrantKit
         #expect(details.allSatisfy { $0.contains("sleep") })
         #expect(controller.activePane === pane && controller.layout.workspaces.count == 2)
 
-        answer = true
+        controller.confirm = { _, _, _ in true }
         #expect(controller.windowShouldClose(window))
         controller.closeActivePane()
         #expect(controller.pane(tab.activePane) == nil)

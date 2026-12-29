@@ -278,10 +278,14 @@ public final class PTYProcess: @unchecked Sendable {
     /// The name of the program in the foreground, such as `vim`, when it is
     /// not the program started here (the shell).
     public var foregroundJobName: String? {
-        guard let group = foregroundGroup else { return nil }
-        var name = [CChar](repeating: 0, count: 256)
-        guard proc_name(group, &name, UInt32(name.count)) > 0 else { return "a command" }
-        return String(cString: name)
+        foregroundGroup.map { Self.name(of: $0) ?? "a command" }
+    }
+
+    /// The name of a running program, or nil when the system does not tell it.
+    private static func name(of process: pid_t) -> String? {
+        var name = [UInt8](repeating: 0, count: 256)
+        guard proc_name(process, &name, UInt32(name.count)) > 0 else { return nil }
+        return String(decoding: name.prefix { $0 != 0 }, as: UTF8.self)
     }
 
     /// The arguments of the program in the foreground, its own name first,
@@ -291,10 +295,7 @@ public final class PTYProcess: @unchecked Sendable {
     /// The host the program in the foreground connects to, when it is `ssh`
     /// and its arguments name one.
     public var foregroundSSHHost: String? {
-        guard let group = foregroundGroup else { return nil }
-        var name = [CChar](repeating: 0, count: 256)
-        guard proc_name(group, &name, UInt32(name.count)) > 0, String(cString: name) == "ssh",
-            let arguments = Self.arguments(of: group)
+        guard let group = foregroundGroup, Self.name(of: group) == "ssh", let arguments = Self.arguments(of: group)
         else { return nil }
         return SSHDestination.host(arguments: arguments)
     }

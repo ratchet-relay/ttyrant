@@ -399,10 +399,9 @@ private struct FakeServer: DatabaseDriver {
     @Test func aSessionWithSomethingToLoseIsClosedOnlyWhenTheUserSaysSo() async {
         let pane = pane(["connection": "t"])
         var asked = 0
-        var answer = false
         pane.confirm = { _, _, _ in
             asked += 1
-            return answer
+            return false
         }
         await run("q", in: pane)
         log.reason = "in a transaction"
@@ -415,7 +414,10 @@ private struct FakeServer: DatabaseDriver {
         pane.choose(schema: "sales")
         await settle(pane)
         #expect(asked == 2)
-        answer = true
+        pane.confirm = { _, _, _ in
+            asked += 1
+            return true
+        }
         pane.choose(database: "other")
         await settle(pane)
         #expect(asked == 3 && pane.databasePicker.titleOfSelectedItem == "other")

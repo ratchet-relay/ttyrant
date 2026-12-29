@@ -135,7 +135,7 @@ import TTYrantKit
         let alert = LinkDialog.alert("Run?", detail: "", text: "ls", note: "In /tmp", buttons: ["Type It in a New Tab", "Run"])
         #expect(alert.buttons.map(\.title) == ["Cancel", "Type It in a New Tab", "Run"])
         #expect(alert.buttons.map(\.keyEquivalent) == ["\r", "", ""])
-        final class Clicks: NSObject {
+        @MainActor final class Clicks: NSObject {
             var titles: [String] = []
             @objc func clicked(_ sender: NSButton) { titles.append(sender.title) }
         }

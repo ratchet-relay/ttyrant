@@ -1,6 +1,7 @@
 import AppKit
 import DatabaseDriver
 import Testing
+import os
 import TTYrantKit
 @testable import TTYrantUI
 
@@ -66,20 +67,20 @@ import TTYrantKit
         // One that was not made by a registry has the standard.
         #expect(EditorLanguage.words(WordsCompleter()).indent() == .standard)
 
-        var posted = 0
+        let posted = OSAllocatedUnfairLock(initialState: 0)
         let observer = NotificationCenter.default.addObserver(
             forName: EditorLanguages.indentsChanged, object: languages, queue: nil
-        ) { _ in posted += 1 }
+        ) { _ in posted.withLock { $0 += 1 } }
         defer { NotificationCenter.default.removeObserver(observer) }
         let spaces = CodeIndent(usesSpaces: true, width: 2)
         languages.indents = ["words": spaces]
         // The languages made before follow, each with its own.
         #expect(words.indent() == spaces && numbers.indent() == .standard && languages.indent(of: "words") == spaces)
-        #expect(posted == 1)
+        #expect(posted.withLock { $0 } == 1)
         languages.indents = ["words": spaces]
-        #expect(posted == 1)
+        #expect(posted.withLock { $0 } == 1)
         languages.indents = [:]
-        #expect(words.indent() == .standard && posted == 2)
+        #expect(words.indent() == .standard && posted.withLock { $0 } == 2)
     }
 
     /// As a plugin with only a grammar would: it colors, and nothing more.
@@ -87,7 +88,8 @@ import TTYrantKit
         let languages = EditorLanguages()
         languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
         let view = CodeTextView()
-        view.language = try #require(languages.language("numbers"))
+        let numbers = try #require(languages.language("numbers"))
+        view.language = numbers
         show(view)
         type("ab 12", in: view)
         #expect(view.drawn(.foregroundColor, at: 3) as? NSColor == colors.number)

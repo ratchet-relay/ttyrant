@@ -332,14 +332,16 @@ import TTYrantKit
     /// A plugin that counts how often it is asked for a ticket.
     @MainActor private final class Asked {
         var count = 0
-        var plugin: TicketPlugin {
-            TicketPlugin(
-                id: "made-up", matcher: .init([]), resolve: { _, _, _ in TicketAnswer() },
-                ticket: { [weak self] _ in
-                    await MainActor.run { self?.count += 1 }
-                    return TicketAnswer()
-                })
-        }
+        var plugin: TicketPlugin { PanelPagesTests.madeUp { [weak self] in self?.count += 1 } }
+    }
+
+    private static func madeUp(_ asked: @escaping @MainActor @Sendable () -> Void = {}) -> TicketPlugin {
+        TicketPlugin(
+            id: "made-up", matcher: .init([]), resolve: { _, _, _ in TicketAnswer() },
+            ticket: { _ in
+                await asked()
+                return TicketAnswer()
+            })
     }
 
     /// The app as it is after a launch, before Claude is back in any pane.
@@ -371,7 +373,7 @@ import TTYrantKit
         #expect(window.panes.map(\.ticket?.key) == ["A-1", "B-1", nil])
         #expect(window.panes.map(\.ticketSession) == ["s-\(panes[0])", "s-\(panes[1])", nil])
 
-        let app = relaunched(with: [Asked().plugin])
+        let app = relaunched(with: [Self.madeUp()])
         let copy = TerminalWindowController(app: app)
         defer { copy.window?.close() }
         #expect(copy.restore(window))
@@ -455,7 +457,7 @@ import TTYrantKit
         source.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
         let window = try saved(source)
 
-        let app = relaunched(with: [Asked().plugin])
+        let app = relaunched(with: [Self.madeUp()])
         let copy = TerminalWindowController(app: app)
         let target = TerminalWindowController(app: app)
         target.newTab(directory: "/tmp")
@@ -484,7 +486,7 @@ import TTYrantKit
         source.showTab(at: 1)
         let window = try saved(source)
 
-        let app = relaunched(with: [Asked().plugin])
+        let app = relaunched(with: [Self.madeUp()])
         let copy = TerminalWindowController(app: app)
         defer { copy.window?.close() }
         #expect(copy.restore(window))

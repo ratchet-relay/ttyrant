@@ -1181,7 +1181,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     func closeActivePane() {
-        guard let tab = layout.selected, let pane = panes[tab.activePane] else { return }
+        guard let tab = layout.selected, panes[tab.activePane] != nil else { return }
         if let detail = ActiveWork.warning(activeWork(in: [tab.activePane])) {
             guard confirm("Close this pane?", detail, "Close") else { return }
         }

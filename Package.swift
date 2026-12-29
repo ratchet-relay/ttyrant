@@ -94,7 +94,7 @@ let package = Package(
         .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit"]),
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         // The C grammar the tests read with. No grammar comes with the app.
-        .target(name: "TestGrammars", path: "Tests/TestGrammars", resources: [.copy("c.json")]),
+        .target(name: "TestGrammars", path: "Tests/TestGrammars", exclude: ["LICENSE-c.json.txt"], resources: [.copy("c.json")]),
         .testTarget(name: "GrammarSyntaxTests", dependencies: ["GrammarSyntax", "TTYrantKit", "TestGrammars"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
@@ -112,3 +112,13 @@ let package = Package(
     ],
     swiftLanguageModes: [.v6]
 )
+
+// A warning fails the build, so that none pile up unseen. What a new SDK deprecates stays a
+// warning, or raising the Xcode version would mean fixing all of it first. The packages in
+// Vendor have manifests of their own and are left out.
+for target in package.targets where target.type != .binary {
+    target.swiftSettings = (target.swiftSettings ?? []) + [
+        .treatAllWarnings(as: .error),
+        .treatWarning("DeprecatedDeclaration", as: .warning),
+    ]
+}

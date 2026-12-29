@@ -1194,7 +1194,8 @@ import TTYrantKit
         languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
         languages.register(EditorLanguage(id: "others", syntax: .byLine(NumbersSyntax())))
         let editor = Shown(.c)
-        editor.view.language = try #require(languages.language("numbers"))
+        let numbers = try #require(languages.language("numbers"))
+        editor.view.language = numbers
         let colors = EditorColors(Appearance())
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         editor.view.look = .init(font: font, text: colors.text, colors: colors)
@@ -1228,7 +1229,8 @@ import TTYrantKit
         #expect(tabInterval(editor.view) == 4 * (" " as NSString).size(withAttributes: [.font: larger]).width)
         // And another language.
         languages.indents = ["others": CodeIndent(usesSpaces: false, width: 8)]
-        editor.view.language = try #require(languages.language("others"))
+        let others = try #require(languages.language("others"))
+        editor.view.language = others
         #expect(editor.view.tabWidth == 8)
     }
 

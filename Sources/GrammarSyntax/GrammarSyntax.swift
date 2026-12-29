@@ -121,6 +121,8 @@ public final class GrammarSyntax: LineSyntax {
     /// Runs `work` on a thread with the stack the limits were measured on,
     /// and waits for it.
     private static func onDeepStack<Value>(_ work: @escaping () throws -> Value) -> Result<Value, Error> {
+        // Only the thread runs it, while this one waits.
+        nonisolated(unsafe) let work = work
         let made = Made<Value>()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
