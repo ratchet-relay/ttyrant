@@ -140,8 +140,9 @@ Read each thing it lists, then do one of two:
   so say what it rests on, such as the option we never set. shiki-swift is our own copy
   and has no version, so it cannot be "fixed in" one: say what our copy has.
 
-The published version is read with the list of `release/X.Y`, or of `main` while that
-branch is not cut. So a line for it goes into `main` and, as a patch, into `release/X.Y`.
+The published version is read with the list of `main` too, so a line goes into `main`
+only, and never needs a patch. A reason that is not "Fixed in" a version then speaks for
+the published version as well: check it against that code, not only against `main`.
 
 The check does not judge by an advisory's version range: those are written by hand, and
 one of Sparkle's says only "All". So an advisory fixed long ago still needs its line.

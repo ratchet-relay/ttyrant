@@ -7,9 +7,13 @@ name: Vendored libraries
 # It checks `main` and the newest published version, which is what people have installed.
 # The head of release/X.Y is not: a library can be updated there and not be released yet,
 # and after vX.Y.0 there is no such branch until the first patch. So the versions are read
-# from the newest vX.Y.Z tag that has a release. What was reviewed since the tag counts:
-# the list is the one of release/X.Y, or of `main` while that branch does not exist. Only
-# data is read from the tag and the branch, with the script of `main`: none of their code runs.
+# from the newest vX.Y.Z tag that has a release. Only data is read from the tag, with the
+# script of `main`: none of its code runs.
+#
+# The tag is read with the list of what was reviewed of `main`, and not its own or the one
+# of release/X.Y: a line added after the tag has to count, and one pull request into `main`
+# is then all a review takes. A reason there that is not "Fixed in" a version is therefore
+# a statement about the published version as well.
 #
 # It needs no secret and writes nothing: the token it gives the script is the run's own,
 # read-only, and only so that GitHub answers more than 60 questions an hour. It is not a
@@ -44,7 +48,7 @@ jobs:
         run: python3 Tools/check-vendored.py --prove
 
       # Not `releases/latest`: that is the last one made, which a patch to an older line can be.
-      - name: Find the newest published version and its list of what was reviewed
+      - name: Find the newest published version
         id: released
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,18 +58,6 @@ jobs:
           tag=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft or .prerelease | not) | .tag_name' \
             | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
-          [ -n "$tag" ] || exit 0
-          branch=$(echo "$tag" | sed -E 's#^v([0-9]+\.[0-9]+)\..*#release/\1#')
-          if [ -n "$(gh api "repos/$GH_REPO/git/matching-refs/heads/$branch" --jq ".[] | select(.ref == \"refs/heads/$branch\") | .ref")" ]; then
-            # A branch without the list fails the check: the file named here is then not there.
-            gh api "repos/$GH_REPO/contents/Vendor/reviewed-advisories.txt?ref=$branch" \
-              -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/reviewed-advisories.txt" || rm -f "$RUNNER_TEMP/reviewed-advisories.txt"
-            echo "reviewed=$RUNNER_TEMP/reviewed-advisories.txt" | tee -a "$GITHUB_OUTPUT"
-            echo "from=$branch" | tee -a "$GITHUB_OUTPUT"
-          else
-            echo "reviewed=Vendor/reviewed-advisories.txt" | tee -a "$GITHUB_OUTPUT"
-            echo "from=$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
-          fi
 
       - name: Checkout the published version
         if: steps.released.outputs.tag != ''
@@ -80,16 +72,14 @@ jobs:
         env:
           BRANCH: ${{ github.ref_name }}
           TAG: ${{ steps.released.outputs.tag }}
-          REVIEWED: ${{ steps.released.outputs.reviewed }}
-          FROM: ${{ steps.released.outputs.from }}
         run: |
           failed=
           python3 Tools/check-vendored.py --title "$BRANCH" || failed=1
           if [ -n "$TAG" ]; then
-            if ! python3 Tools/check-vendored.py --root released --reviewed "$REVIEWED" \
-              --title "$TAG, which people have installed (reviewed as in $FROM)"; then
+            if ! python3 Tools/check-vendored.py --root released --reviewed Vendor/reviewed-advisories.txt \
+              --title "$TAG, which people have installed (reviewed as in $BRANCH)"; then
               failed=1
-              echo "::error::$TAG is what people have installed: what failed for it needs a release, unless it is reviewed in $FROM"
+              echo "::error::$TAG is what people have installed: what failed for it needs a release, unless it is reviewed in $BRANCH"
             fi
           else
             echo "No version is published yet." | tee -a "$GITHUB_STEP_SUMMARY"
