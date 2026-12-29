@@ -46,6 +46,7 @@ struct PluginsPane: View {
                 self.package = nil
                 if agreed { install(package) } else { store.discard(package) }
             }
+            .systemFills()
         }
         .alert(
             problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
@@ -285,6 +286,7 @@ private struct PluginDetails: View {
                     Toggle(entry.name, isOn: Binding(
                         get: { entry.isOn && entry.supervisor != nil }, set: { store.turn(entry, on: $0) }))
                         .toggleStyle(.switch)
+                        .accentFill()
                         .labelsHidden()
                         .disabled(entry.supervisor == nil)
                         .padding(.top, 4)

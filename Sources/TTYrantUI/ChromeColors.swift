@@ -37,6 +37,15 @@ final class ChromeColors {
         self.parts = parts
     }
 
+    /// The theme's accent color, moved toward white or black when it could not
+    /// be told from the panels. Nil when it is the system's.
+    var accentToSee: NSColor? {
+        guard let accent = color(.accent).rgb, let colors else { return nil }
+        let text = isLight ? RGB(red: 0, green: 0, blue: 0) : RGB(red: 255, green: 255, blue: 255)
+        let panel = colors.background(of: .panel)
+        return NSColor(hex: (accent.contrast(with: panel) >= 3 ? accent : accent.readable(on: panel, toward: text)).hex)
+    }
+
     func color(_ part: ThemePart, on surface: ThemeSurface = .panel) -> PartColor {
         parts[surface]?[part] ?? PartColor(rgb: nil)
     }
@@ -81,4 +90,40 @@ extension PartColor {
 extension EnvironmentValues {
     /// What a view that is used both in the panels and in the center is drawn on.
     @Entry var surface = ThemeSurface.panel
+    /// What Settings fills selected rows and switches with, and text on that.
+    /// The system's accent color where nothing else is set, as in dialogs.
+    @Entry var fillAccent = Color.accentColor
+    @Entry var textOverAccent = Color.white
+}
+
+extension View {
+    /// Gives the selected rows, switches and marks in a view the theme's
+    /// accent color. All else keeps the system's colors: a tint or a text
+    /// color on the whole view would also reach links, the labels of buttons,
+    /// faint fills and what is disabled.
+    func accentFills() -> some View {
+        let accent = ChromeColors.shared.accentToSee
+        return environment(\.fillAccent, accent.map { Color(nsColor: $0) } ?? .accentColor)
+            .environment(\.textOverAccent, accent.map { Color(nsColor: $0.textOver) } ?? .white)
+            .toggleStyle(AccentToggleStyle())
+    }
+
+    /// Puts the system's colors back, for a sheet over such a view.
+    func systemFills() -> some View {
+        environment(\.fillAccent, .accentColor).environment(\.textOverAccent, .white).toggleStyle(.automatic)
+    }
+
+    /// Tints one control, such as a slider, as `accentFills` does switches.
+    func accentFill() -> some View { modifier(AccentFill()) }
+}
+
+private struct AccentFill: ViewModifier {
+    @Environment(\.fillAccent) private var accent
+    func body(content: Content) -> some View { content.tint(accent) }
+}
+
+private struct AccentToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration).toggleStyle(.automatic).accentFill()
+    }
 }

@@ -11,6 +11,7 @@ struct CountField: View {
     let range: ClosedRange<Int>
     let onChange: (Int) -> Void
 
+    @Environment(\.fillAccent) private var accent
     @State private var draft = ""
     @FocusState private var focused: Bool
 
@@ -41,7 +42,7 @@ struct CountField: View {
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 2)
+                            .strokeBorder(focused ? accent : .clear, lineWidth: 2)
                     }
                 Text(unit).foregroundStyle(.secondary)
             }

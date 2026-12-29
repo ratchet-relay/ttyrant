@@ -163,6 +163,9 @@ struct SettingsResultList: View {
     let picked: SettingsResult?
     let pick: (SettingsResult) -> Void
 
+    @Environment(\.fillAccent) private var accent
+    @Environment(\.textOverAccent) private var textOverAccent
+
     var body: some View {
         if results.isEmpty {
             Text("No settings found").foregroundStyle(.secondary).padding(.top, 10)
@@ -202,8 +205,8 @@ struct SettingsResultList: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .frame(minHeight: result.target == .page ? 32 : 28)
-            .foregroundStyle(isPicked ? Color.white : Color.primary)
-            .background(isPicked ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(isPicked ? textOverAccent : Color.primary)
+            .background(isPicked ? accent : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

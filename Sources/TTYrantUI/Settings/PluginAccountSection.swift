@@ -100,7 +100,7 @@ struct PluginAccountSection: View {
             Spacer()
             if signsInAgain { Button("Cancel") { reset() } }
             Button("Sign In", action: signIn)
-                .buttonStyle(.borderedProminent)
+                .accentButton()
                 .disabled(isWorking)
         }
     }

@@ -26,18 +26,19 @@ private struct AccentButtonStyle: PrimitiveButtonStyle {
     @Environment(\.controlActiveState) private var activeState
 
     func makeBody(configuration: Configuration) -> some View {
+        let moved = surface == .panel ? ChromeColors.shared.accentToSee : nil
         Button(role: configuration.role, action: configuration.trigger) {
             // A disabled one keeps the system's dimmed label. So does one in a window that is
             // not active: macOS draws its fill without the tint, and a label for the accent
             // may not read on that.
             if isEnabled, activeState != .inactive {
-                configuration.label.foregroundStyle(Color.over(.accent, on: surface))
+                configuration.label.foregroundStyle(moved.map { Color(nsColor: $0.textOver) } ?? .over(.accent, on: surface))
             } else {
                 configuration.label
             }
         }
         .buttonStyle(.borderedProminent)
-        .tint(Color.part(.accent, on: surface))
+        .tint(moved.map { Color(nsColor: $0) } ?? .part(.accent, on: surface))
     }
 }
 
