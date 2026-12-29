@@ -1701,42 +1701,75 @@ struct ReviewView: View {
 }
 
 /// The keys, beside the review: those of what the user is at, then those that always work.
-private struct ReviewKeys: View {
+struct ReviewKeys: View {
     let model: ReviewModel
+
+    /// What the keys do, in every state of the list.
+    enum Action: String, CaseIterable {
+        case save = "Save"
+        case saveAndSend = "Save and send all"
+        case cancel = "Cancel"
+        case nextLine = "Next line"
+        case previousLine = "Previous line"
+        case comment = "Comment"
+        case leaveLines = "Back to files"
+        case nextFile = "Next file"
+        case previousFile = "Previous file"
+        case enterLines = "Go into its lines"
+        case select = "Select to revert"
+        case onlyChanges = "Only its changes"
+        case wholeFile = "Whole file"
+        case find = "Find"
+        case send = "Send comments"
+        case markReviewed = "Mark reviewed"
+        case markNotReviewed = "Not reviewed"
+    }
+
+    private static let padding: CGFloat = 12
+    private static let keyWidth: CGFloat = 48
+    private static let keyGap: CGFloat = 8
+
+    /// Wide enough for the longest text of any state, so that nothing is cut
+    /// off and the review beside it stays put as the state changes.
+    static func width(font: NSFont) -> CGFloat {
+        let longest = Action.allCases.map { ($0.rawValue as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        // A point to spare: SwiftUI may round a text's width up.
+        return max(184, padding * 2 + keyWidth + keyGap + ceil(longest) + 1)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if model.draft != nil {
                 title("Comment")
-                key("⌘↩", "Save")
-                key("⇧⌘↩", "Save and send all")
-                key("esc", "Cancel")
+                key("⌘↩", .save)
+                key("⇧⌘↩", .saveAndSend)
+                key("esc", .cancel)
             } else {
                 if model.cursor != nil {
                     title("Lines")
-                    key("J", "Next line")
-                    key("K", "Previous line")
-                    key("C", "Comment")
-                    key("esc", "Back to files")
+                    key("J", .nextLine)
+                    key("K", .previousLine)
+                    key("C", .comment)
+                    key("esc", .leaveLines)
                 } else {
                     title("Files")
-                    key("J", "Next file")
-                    key("K", "Previous file")
-                    key("↩", "Go into its lines")
+                    key("J", .nextFile)
+                    key("K", .previousFile)
+                    key("↩", .enterLines)
                 }
                 title("This file").padding(.top, 10)
-                if !model.revertable.isEmpty { key("X", "Select to revert") }
-                key("⌘\\", model.marked.map(model.whole.contains) == true ? "Only its changes" : "Whole file")
+                if !model.revertable.isEmpty { key("X", .select) }
+                key("⌘\\", model.marked.map(model.whole.contains) == true ? .onlyChanges : .wholeFile)
                 title("Review").padding(.top, 10)
-                key("⌘F", "Find")
-                key("⇧⌘↩", "Send comments")
-                key("⌘↩", model.turn.reviewed ? "Not reviewed" : "Mark reviewed")
+                key("⌘F", .find)
+                key("⇧⌘↩", .send)
+                key("⌘↩", model.turn.reviewed ? .markNotReviewed : .markReviewed)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.padding)
         .padding(.top, 20)
-        .frame(width: 184, alignment: .leading)
+        .frame(width: Self.width(font: model.font), alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
         .clipped()
         .background(Color.part(.card, on: .center))
@@ -1747,8 +1780,8 @@ private struct ReviewKeys: View {
         Text(text).fontWeight(.semibold).foregroundStyle(Color.part(.text, on: .center))
     }
 
-    private func key(_ key: String, _ does: String) -> some View {
-        HStack(spacing: 8) {
+    private func key(_ key: String, _ action: Action) -> some View {
+        HStack(spacing: Self.keyGap) {
             Text(key)
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .lineLimit(1)
@@ -1757,8 +1790,8 @@ private struct ReviewKeys: View {
                 .padding(.horizontal, 5)
                 .frame(minWidth: 20, minHeight: 18)
                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.part(.text, on: .center).opacity(0.1)))
-                .frame(width: 48, alignment: .leading)
-            Text(does).foregroundStyle(Color.part(.secondaryText, on: .center)).lineLimit(1)
+                .frame(width: Self.keyWidth, alignment: .leading)
+            Text(action.rawValue).foregroundStyle(Color.part(.secondaryText, on: .center)).lineLimit(1)
         }
     }
 }
