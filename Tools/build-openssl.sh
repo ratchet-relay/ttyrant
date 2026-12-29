@@ -12,8 +12,10 @@ set -eu
 # Archives carry no build times, so the same sources make the same bytes.
 export ZERO_AR_DATE=1
 
-openssl=3.6.2
-openssl_sum=aaf51a1fe064384f811daeaeb4ec4dce7340ec8bd893027eee676af31e83a04f
+# The long-term line, with security fixes until 2030-04-08. The lines between
+# two of those get them for about a year.
+openssl=3.5.10
+openssl_sum=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 # The app's deployment target, as in Package.swift.
 macos=15.0
 
