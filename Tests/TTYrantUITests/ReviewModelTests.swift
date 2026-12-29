@@ -90,7 +90,7 @@ import Testing
         try await wait { !closed.isEmpty }
         #expect(closed == [turns[0].id])
 
-        store.keep(only: [])
+        store.knowsPanes = true
         try await Task.sleep(for: .milliseconds(200))
         #expect(closed == [turns[0].id])
         _ = models
