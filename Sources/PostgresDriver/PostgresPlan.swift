@@ -9,10 +9,18 @@ extension PostgresConnection {
         try await onQueue { self.limits = limits }
     }
 
-    /// What follows a `begin` to keep its transaction within the limits.
+    /// What follows a `begin` to keep its transaction within the limits, and
+    /// to put the schema chosen in front of the search path.
     var limitSettings: String {
         guard let limits else { return "" }
+        let path = lookingSchema.map {
+            """
+            ; select pg_catalog.set_config('search_path', pg_catalog.concat_ws(', ', pg_catalog.quote_ident(\(Self.literal($0))),
+                nullif(pg_catalog.current_setting('search_path'), '')), true)
+            """
+        }
         return "; set local statement_timeout = '\(limits.seconds)s'; set local lock_timeout = '\(limits.lockSeconds)s'"
+            + (path ?? "")
     }
 
     /// `run` and its like are not for a connection held to looking.
@@ -95,47 +103,100 @@ extension PostgresConnection {
         }
     }
 
-    /// The statement is prepared by itself, never put behind an `EXPLAIN`:
-    /// so there can be only one, and one that starts with `ANALYZE` is not
-    /// taken for an option. `GENERIC_PLAN` would need it in the same text.
+    /// The server first parses the statement alone. That takes one only, so
+    /// what follows `EXPLAIN` after that is one too. It keeps no name: a
+    /// pooler may rename a statement, or give the next message to another
+    /// server connection.
     private func planBlocking(_ sql: String) throws -> QueryPlan {
-        let name = "ttyrant_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        // The setting is new in version 12.
-        let hasGenericPlans = serverVersion >= 120000
-        _ = try runBlocking(
-            "begin read only" + limitSettings + (hasGenericPlans ? "; set local plan_cache_mode = force_generic_plan" : ""),
-            rowLimit: 0, isCancelable: false)
-        var isPrepared = false
-        defer {
-            _ = try? runBlocking("rollback", rowLimit: 0, isCancelable: false)
-            // A rollback does not take it back.
-            if isPrepared { _ = try? runBlocking("deallocate \(name)", rowLimit: 0, isCancelable: false) }
-        }
+        _ = try runBlocking("begin read only" + limitSettings, rowLimit: 1, isCancelable: false)
+        defer { _ = try? runBlocking("rollback", rowLimit: 0, isCancelable: false) }
+        let reading = howTextIsRead
         do {
-            _ = try runBlocking(sql, rowLimit: 0, preparingAs: name)
-        } catch var error as DatabaseError where error.kind == .query {
-            // Nothing has been read yet but the statement: a value this quotes is the caller's own.
-            error.isMessageFreeOfValues = true
+            _ = try runBlocking(sql, rowLimit: 0, parsesOnly: true)
+        } catch var error as DatabaseError where error.kind == .query && !error.isMessageFreeOfValues {
+            PostgresPlan.describe(&error, in: sql)
             throw error
         }
-        isPrepared = true
+        let parameters = try parameterCountOfParsed()
+        // Parsing can run a function, and that can change how a string is
+        // read: what was one statement could be several now.
+        guard howTextIsRead == reading else { throw Self.ownError("This statement changes settings, and is not planned.") }
 
-        let count = try rows("select cardinality(parameter_types) from pg_catalog.pg_prepared_statements where name = '\(name)'")
-        let parameters = count.first?.first.flatMap { $0 }.flatMap(Int.init) ?? 0
-        guard parameters == 0 || hasGenericPlans else {
+        let text: String?
+        var isMadeForNulls = false
+        do {
+            if parameters == 0 {
+                text = try rows("explain (format json, verbose) \(sql)").first?.first ?? nil
+            } else if serverVersion >= 160000 {
+                text = try rows("explain (generic_plan, format json, verbose) \(sql)").first?.first ?? nil
+            } else {
+                text = try explainForAnyValue(sql, parameters)
+                isMadeForNulls = true
+            }
+        } catch let error as DatabaseError where error.code == "42601" && error.position != nil {
+            // It has been parsed, so this is of `EXPLAIN`: it takes no such statement.
+            throw Self.ownError("Only a statement that reads or changes rows has a plan.")
+        }
+        let steps = try PostgresPlan.steps(fromJSON: text ?? "")
+        guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
+        return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
+    }
+
+    /// Before version 16 a plan for any value is one of a named statement,
+    /// and that is given values all the same. The plan has no use for them,
+    /// but for leaving out partitions.
+    private func explainForAnyValue(_ sql: String, _ parameters: Int) throws -> String? {
+        // The setting is new in version 12.
+        guard serverVersion >= 120000 else {
             throw Self.ownError("Before PostgreSQL 12, a statement with parameters cannot be planned. Write values in their place.")
         }
-        // A plan for any value has no use for these.
-        let nulls = parameters == 0 ? "" : "(" + Array(repeating: "null", count: parameters).joined(separator: ", ") + ")"
-        let explained = try rows("explain (format json, verbose) execute \(name)\(nulls)")
-        let steps = try PostgresPlan.steps(fromJSON: explained.first?.first.flatMap { $0 } ?? "")
-        guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
-        return QueryPlan(steps: steps)
+        let name = "ttyrant_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        _ = try runBlocking("set local plan_cache_mode = force_generic_plan", rowLimit: 0)
+        _ = try runBlocking("prepare \(name) as \(sql)", rowLimit: 0)
+        // A rollback does not take the name back. In one message with it, as
+        // a pooler may send the next one elsewhere.
+        defer { _ = try? runBlocking("rollback; deallocate \(name)", rowLimit: 0, isCancelable: false) }
+        let nulls = Array(repeating: "null", count: parameters).joined(separator: ", ")
+        return try rows("explain (format json, verbose) execute \(name)(\(nulls))").first?.first ?? nil
     }
 }
 
 /// Reads what `EXPLAIN (FORMAT JSON)` says.
 enum PostgresPlan {
+    /// What is wrong with a statement that the server could not parse. Not in
+    /// the server's words: a type's check runs then, and what it says can
+    /// quote a row, with no sign that a function said it.
+    static func describe(_ error: inout DatabaseError, in sql: String) {
+        let problem: String? =
+            switch error.code {
+            case "42601": error.position == nil ? "It has a syntax error, or is more than one statement" : "It has a syntax error"
+            case "42P01": "There is no such table"
+            case "42703": "There is no such column"
+            case "42883": "There is no function or operator for these types"
+            case "42704": "There is no such type or object"
+            case "3F000": "There is no such schema"
+            case "42702": "More than one table has this column"
+            case "42725": "More than one function or operator fits"
+            case "42712": "Two tables have the same name here"
+            case "42803": "It groups rows wrongly"
+            case "42804": "The types do not match"
+            case "42P18": "The type of a parameter cannot be told"
+            case "42P02": "There is no such parameter"
+            case "42P10": "A column is referred to wrongly"
+            case "22P02": "A value is not of its type"
+            default: nil
+            }
+        if let problem { error.setMessageForReview(problem, in: sql) }
+    }
+
+    /// Whether partitions were left out when the plan was about to be run,
+    /// which goes by the values of its parameters.
+    static func leavesPartitionsOut(_ steps: [QueryPlan.Step]) -> Bool {
+        steps.contains { step in
+            step.details.contains { $0.label == "Subplans Removed" && $0.value != "0" } || leavesPartitionsOut(step.steps)
+        }
+    }
+
     /// Empty for a statement that has no plan.
     static func steps(fromJSON text: String) throws -> [QueryPlan.Step] {
         guard let statements = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any] else {

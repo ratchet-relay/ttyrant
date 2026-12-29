@@ -287,7 +287,7 @@ extension PostgresConnection {
         _ = try runBlocking(
             isInTransaction
                 ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only" + limitSettings,
-            rowLimit: 0, isCancelable: false)
+            rowLimit: 1, isCancelable: false)
         defer {
             _ = try? runBlocking(
                 isInTransaction

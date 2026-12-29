@@ -298,6 +298,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     /// What `restrict` was given; nil on a connection that may do anything.
     /// Read and set on `queue`.
     var limits: ReadLimits?
+    /// The schema `setSchema` chose on a connection held to looking, which
+    /// sets nothing for the session.
+    private(set) var lookingSchema: String?
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
@@ -523,6 +526,10 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         else {
             throw DatabaseError(kind: .query, message: "There is no schema “\(name)” here that you may use.")
         }
+        guard limits == nil else {
+            lookingSchema = name
+            return
+        }
         let path = try value("select pg_catalog.current_setting('search_path')") ?? ""
         let rest = schemaPaths[path] ?? path
         let tail = rest.isEmpty ? "" : ", " + rest
@@ -721,10 +728,10 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// With `readsToEnd`, a result past the limit is read and thrown away, and not stopped.
-    /// With a name to prepare it as, `sql` is not run: the server keeps it
-    /// under that name, and refuses more than one statement.
+    /// With `parsesOnly`, `sql` is not run: the server only parses it, and
+    /// refuses more than one statement.
     func runBlocking(
-        _ sql: String, rowLimit: Int, isCancelable: Bool = true, readsToEnd: Bool = false, preparingAs name: String? = nil
+        _ sql: String, rowLimit: Int, isCancelable: Bool = true, readsToEnd: Bool = false, parsesOnly: Bool = false
     ) throws -> [QueryResult] {
         guard let connection else {
             throw DatabaseError(kind: .connection, message: "The connection is closed.")
@@ -741,7 +748,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                 canceler = nil
             }
         }
-        let isSent = name.map { PQsendPrepare(connection, $0, sql, 0, nil) } ?? PQsendQuery(connection, sql)
+        let isSent = parsesOnly ? PQsendPrepare(connection, "", sql, 0, nil) : PQsendQuery(connection, sql)
         guard isSent == 1 else { throw lost(connection) }
         PQsetChunkedRowsMode(connection, Self.chunk)
 
@@ -819,6 +826,22 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             throw failure
         }
         return results
+    }
+
+    /// How many parameters the statement has that was parsed just before.
+    func parameterCountOfParsed() throws -> Int {
+        guard let connection else { throw DatabaseError(kind: .connection, message: "The connection is closed.") }
+        let result = PQdescribePrepared(connection, "")
+        defer { PQclear(result) }
+        guard let result, PQstatus(connection) != CONNECTION_BAD else { throw lost(connection) }
+        guard PQresultStatus(result) == PGRES_COMMAND_OK else { throw error(from: result) }
+        return Int(PQnparams(result))
+    }
+
+    /// The settings that say where a string in a statement ends, as the
+    /// server last told them.
+    var howTextIsRead: [String] {
+        [PQparameterStatus(connection, "standard_conforming_strings"), PQparameterStatus(connection, "client_encoding")].map(Self.text)
     }
 
     private func sendCancel(byUser: Bool) {
