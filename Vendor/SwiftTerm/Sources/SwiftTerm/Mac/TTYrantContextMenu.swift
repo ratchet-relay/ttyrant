@@ -116,19 +116,20 @@ extension TerminalView {
             let buffer = terminal.displayBuffer
             let top = buffer.yDisp
             guard let size = cellDimension else { return .below }
+            let (font, hostPolicy, height) = (fontSet.normal, bidiHostPolicy, frame.height)
             // Where a column of the buffer is drawn: elsewhere on a row of
             // right-to-left text. A point is read back the other way.
             func drawn(_ column: Int, row: Int) -> Int {
                 guard let layout = TerminalBidi.layout(
-                    row: row, buffer: buffer, cols: terminal.cols, terminal: terminal, font: fontSet.normal,
-                    hostPolicy: bidiHostPolicy), layout.logicalToVisualCol.indices.contains(column)
+                    row: row, buffer: buffer, cols: terminal.cols, terminal: terminal, font: font,
+                    hostPolicy: hostPolicy), layout.logicalToVisualCol.indices.contains(column)
                 else { return column }
                 return layout.logicalToVisualCol[column]
             }
             /// `column` is one on screen.
             func cell(row: Int, column: Int) -> TTYrantMenuPlace {
                 .cell(CGRect(
-                    x: CGFloat(column) * size.width, y: frame.height - CGFloat(row - top + 1) * size.height,
+                    x: CGFloat(column) * size.width, y: height - CGFloat(row - top + 1) * size.height,
                     width: size.width, height: size.height))
             }
             let onScreen = max(0, top)..<max(0, min(top + terminal.rows, buffer.lines.count))

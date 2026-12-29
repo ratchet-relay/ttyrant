@@ -121,7 +121,7 @@ struct SaveQuerySheet: View {
                     DialogRow(label: "Database", problem: model.showsProblems ? model.databaseProblem : nil) {
                         CollationPicker(name: $model.database, names: model.databases, label: "Database", placeholder: "")
                             // An AppKit control does not tell SwiftUI where its text is.
-                            .alignmentGuide(.firstTextBaseline) { $0[.top] + Self.comboBaseline }
+                            .alignmentGuide(.firstTextBaseline) { [baseline = Self.comboBaseline] in $0[.top] + baseline }
                     }
                 }
             }

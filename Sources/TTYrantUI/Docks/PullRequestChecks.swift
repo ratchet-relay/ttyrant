@@ -218,7 +218,7 @@ struct PullRequestMark: View {
     }
 
     /// `at 2:32 PM`, with the day when it is not today.
-    static func moment(_ date: Date) -> String {
+    nonisolated static func moment(_ date: Date) -> String {
         Calendar.current.isDateInToday(date)
             ? "at \(date.formatted(date: .omitted, time: .shortened))"
             : "on \(date.formatted(date: .abbreviated, time: .shortened))"

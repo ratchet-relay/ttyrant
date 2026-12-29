@@ -34,7 +34,8 @@ import Testing
         try work()
         let after = try #require(GitSnapshot.take(in: root))
         part.after = after
-        part.files = try #require(GitSnapshot.changes(from: part.before, to: after, in: root))
+        let files = try #require(GitSnapshot.changes(from: part.before, to: after, in: root))
+        part.files = files
         return part
     }
 
@@ -67,7 +68,8 @@ import Testing
         #expect(TurnRevert.states(of: part, running: true, later: []).values.allSatisfy { $0 == .locked(.running) })
 
         var reverted = part
-        reverted.reverted = try #require(TurnRevert.revert(paths ?? [], in: part, later: []))
+        let undone = try #require(TurnRevert.revert(paths ?? [], in: part, later: []))
+        reverted.reverted = undone
         #expect(reverted.reverted?.sorted() == paths)
         #expect(read("edited.txt", in: root) == "one\n")
         #expect(read("deleted.txt", in: root) == "gone\n")
@@ -117,7 +119,8 @@ import Testing
         #expect(read("f.txt", in: root) == "base\nfirst\nsecond\n")
 
         // Unwinding the stack: the later turn first, then the earlier one.
-        second.reverted = try #require(TurnRevert.revert(["f.txt"], in: second, later: []))
+        let unwound = try #require(TurnRevert.revert(["f.txt"], in: second, later: []))
+        second.reverted = unwound
         #expect(read("f.txt", in: root) == "base\nfirst\n")
         let released = [later("turn 2", second, started: start)]
         #expect(TurnRevert.states(of: first, running: false, later: released)["f.txt"] == .ready)
@@ -129,7 +132,8 @@ import Testing
         let root = try repository()
         defer { try? FileManager.default.removeItem(atPath: root) }
         var part = try turn(in: root) { try write("turn\n", "a.txt", in: root) }
-        part.reverted = try #require(TurnRevert.revert(["a.txt"], in: part, later: []))
+        let undone = try #require(TurnRevert.revert(["a.txt"], in: part, later: []))
+        part.reverted = undone
         try write("mine\n", "a.txt", in: root)
 
         #expect(TurnRevert.states(of: part, running: false, later: [])["a.txt"] == .reverted(.changedSince))

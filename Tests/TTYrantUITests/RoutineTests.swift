@@ -512,7 +512,7 @@ private final class FieldWindow: NSWindow {
     @Test func aNewOneStartsAtItsName() async throws {
         let (pane, window) = shown()
         defer { window.close() }
-        window.makeFirstResponder(pane.keyView)
+        _ = window.makeFirstResponder(pane.keyView)
         await waitFor { window.fields == ["new_function"] }
     }
 
@@ -532,7 +532,7 @@ private final class FieldWindow: NSWindow {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = pane.view
-        window.makeFirstResponder(pane.keyView)
+        _ = window.makeFirstResponder(pane.keyView)
         window.orderFrontRegardless()
         await waitFor { window.fields == ["new_function"] }
     }

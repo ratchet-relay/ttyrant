@@ -53,7 +53,8 @@ import Testing
         func textView(in view: NSView) -> NSTextView? {
             view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
         }
-        window.makeFirstResponder(try #require(window.contentView.flatMap(textView)))
+        let text = try #require(window.contentView.flatMap(textView))
+        window.makeFirstResponder(text)
         try await Task.sleep(for: .milliseconds(100))
         for (flags, expected) in [(NSEvent.ModifierFlags(), 0), (.command, 1)] {
             let event = try #require(NSEvent.keyEvent(
