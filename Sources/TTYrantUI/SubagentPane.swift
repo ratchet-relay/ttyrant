@@ -75,9 +75,11 @@ final class SubagentModel {
 
     private func sync() {
         guard let live else {
-            // Its turn is gone, and it has stopped or its agent is gone too.
-            if subagent.isRunning {
-                subagent.ended = Date()
+            // Its turn is gone. It is over only once it is known to have
+            // stopped: the agent is also gone while Claude is suspended, and
+            // the one that comes back does not know the subagent.
+            if subagent.isRunning, let ended = store?.roster[agentPane]?.stoppedSubagents[subagent.id] {
+                subagent.ended = ended
                 follow()
             }
             return

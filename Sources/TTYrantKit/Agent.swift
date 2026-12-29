@@ -915,14 +915,16 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
 
     /// Changes a subagent among those running and where its turn keeps it:
-    /// the latest turn that has it, as one sent more work in a later turn is
-    /// in both. A cleared turn is kept up too, for Undo to bring back.
-    private mutating func changeSubagent(_ id: String?, _ body: (inout Subagent) -> Void) {
+    /// the latest turn in which it runs, as one sent more work in a later
+    /// turn is in both. A cleared turn is kept up too, for Undo to bring
+    /// back. What a turn says of one that is over changes only with `evenOver`.
+    private mutating func changeSubagent(_ id: String?, evenOver: Bool = false, _ body: (inout Subagent) -> Void) {
         guard let id else { return }
         if let index = subagents.firstIndex(where: { $0.id == id }) { body(&subagents[index]) }
+        func isMeant(_ subagent: Subagent) -> Bool { subagent.id == id && (evenOver || subagent.isRunning) }
         func change(in turns: inout [Turn]) -> Bool {
-            guard let turn = turns.lastIndex(where: { $0.subagents.contains { $0.id == id } }),
-                let index = turns[turn].subagents.firstIndex(where: { $0.id == id })
+            guard let turn = turns.lastIndex(where: { $0.subagents.contains(where: isMeant) }),
+                let index = turns[turn].subagents.firstIndex(where: isMeant)
             else { return false }
             body(&turns[turn].subagents[index])
             return true
@@ -930,16 +932,22 @@ public struct Agent: Equatable, Identifiable, Sendable {
         if !change(in: &turns) { _ = change(in: &clearedTurns) }
     }
 
-    /// A subagent by its id: from the latest turn that has it, else from
-    /// those running, as its turn may be gone.
+    /// A subagent by its id: as it runs, else from the latest turn that has it.
     public func subagent(_ id: String) -> Subagent? {
-        turns.last { $0.subagents.contains { $0.id == id } }?.subagents.first { $0.id == id }
-            ?? subagents.first { $0.id == id }
+        subagents.first { $0.id == id }
+            ?? turns.last { $0.subagents.contains { $0.id == id } }?.subagents.first { $0.id == id }
     }
 
-    /// The background work to list apart from the subagents: the shell
-    /// commands, the monitors, and any subagent nothing is known of.
-    public var otherTasks: [BackgroundTask] { tasks.filter { subagent($0.id) == nil } }
+    /// When each subagent that is over stopped, by its id, whether or not
+    /// its start was seen or its turn is still here. Not saved.
+    public private(set) var stoppedSubagents: [String: Date] = [:]
+
+    /// The background work to list apart from the subagents. One that a
+    /// `/clear` took off that list still runs, and is here.
+    public var otherTasks: [BackgroundTask] {
+        // A subagent's own stop still names it as running.
+        tasks.filter { task in stoppedSubagents[task.id] == nil && !subagents.contains { $0.id == task.id } }
+    }
 
     /// The transcript of the session a subagent was started in, which its
     /// own sits beside: a `/clear` since then began another.
@@ -950,6 +958,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
     mutating func start(subagent event: AgentEvent, at date: Date) {
         guard let id = event.subagentID else { return }
+        stoppedSubagents[id] = nil
         var subagent = Subagent(id: id, type: event.subagentType, started: date)
         defer { if !subagents.contains(where: { $0.id == id }) { subagents.append(subagent) } }
         // The turn whose prompt led to it. An event that names no prompt is
@@ -965,8 +974,24 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// Claude's own helpers stop without ever having started: they are not
     /// the turn's, and nothing is kept of them.
     mutating func stop(subagent id: String?, at date: Date) {
-        changeSubagent(id) { $0.ended = $0.ended ?? date }
+        guard let id else { return }
+        changeSubagent(id) { $0.ended = date }
         subagents.removeAll { $0.id == id }
+        stoppedSubagents[id] = date
+    }
+
+    /// The user interrupted the turn: the subagents it waited on are over,
+    /// and no hook says so. Those in the background go on. One taken for
+    /// over that was not, such as a workflow's, is back at its next call.
+    mutating func interruptSubagents(at date: Date) {
+        for subagent in subagents where !tasks.contains(where: { $0.id == subagent.id }) {
+            stop(subagent: subagent.id, at: date)
+        }
+    }
+
+    /// What the session's own stop says still runs has not stopped.
+    mutating func stillRunning(_ tasks: [BackgroundTask]) {
+        for task in tasks { stoppedSubagents[task.id] = nil }
     }
 
     /// Every subagent is over, whatever its hooks said: another session begins.
@@ -981,7 +1006,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// What Claude's file on a subagent says of it.
     mutating func note(_ file: SubagentFile, subagent id: String) {
         let sessionModel = model
-        changeSubagent(id) { $0.note(file, sessionModel: sessionModel) }
+        changeSubagent(id, evenOver: true) { $0.note(file, sessionModel: sessionModel) }
     }
 
     /// Marks a tool call as failed, in the recent calls, in its turn and in
@@ -1605,6 +1630,9 @@ public struct AgentRoster: Equatable, Sendable {
             agent.stop(subagent: event.subagentID, at: date)
             if let tasks = event.backgroundTasks { agent.tasks = tasks }
         case "PreToolUse":
+            // Taken for over, by an interrupt or a stop that another hook
+            // refused, and still at work.
+            if let id = event.subagentID, agent.stoppedSubagents[id] != nil { agent.start(subagent: event, at: date) }
             agent.note(tool: event, at: date)
             // A subagent's tools do not replace what the session is doing.
             if event.subagentID == nil {
@@ -1665,7 +1693,11 @@ public struct AgentRoster: Equatable, Sendable {
             guard event.subagentID == nil else { break }
             // `Stop` says what still runs; `Interrupt` says nothing, and Esc
             // does not stop background work.
-            if event.name == "Stop" { agent.tasks = event.backgroundTasks ?? [] }
+            if event.name == "Stop" {
+                agent.tasks = event.backgroundTasks ?? []
+                agent.stillRunning(agent.tasks)
+            }
+            if event.name == "Interrupt" { agent.interruptSubagents(at: date) }
             agent.approvals = []
             agent.question = nil
             agent.reviewsPlan = false

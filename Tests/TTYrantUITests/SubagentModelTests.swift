@@ -131,6 +131,39 @@ import Testing
         #expect(model.subagent.tools.map(\.name) == ["Grep"])
     }
 
+    /// Ctrl-Z brings the shell's prompt back, which drops the agent. The one
+    /// that `fg` brings does not know the subagent, but hears it stop.
+    @Test func goesOnWhileClaudeIsSuspended() async throws {
+        let store = AgentStore()
+        let pane = PaneID()
+        let name = pane.rawValue.uuidString
+        func apply(_ event: String, subagent: String? = nil, tool: String? = nil) {
+            var event = AgentEvent(paneID: name, name: event)
+            event.sessionID = "s"
+            event.subagentID = subagent
+            event.toolName = tool
+            store.apply(event)
+        }
+        apply("UserPromptSubmit")
+        apply("SubagentStart", subagent: "a")
+        let model = SubagentModel(
+            agentPane: name, subagent: try #require(store.roster[name]?.subagent("a")), agentTitle: "repo",
+            sessionTranscript: nil, store: store, pace: .milliseconds(20))
+        defer { model.stop() }
+
+        store.forget(pane: pane)
+        #expect(store.roster[name] == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.subagent.isRunning)
+        apply("PreToolUse", subagent: "a", tool: "Grep")
+        #expect(store.roster[name]?.subagent("a") == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.subagent.isRunning)
+        apply("SubagentStop", subagent: "a")
+        try await wait { !model.subagent.isRunning }
+        #expect(!model.subagent.isRunning)
+    }
+
     @Test func oneSavedWhileItRanComesBackOver() throws {
         var subagent = Agent.Subagent(id: "a", type: "Explore", started: Date(timeIntervalSince1970: 10))
         subagent.tools = [Agent.ToolCall(id: 1, name: "Grep", detail: nil, date: Date(timeIntervalSince1970: 15), isSubagent: true)]
