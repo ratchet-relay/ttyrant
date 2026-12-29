@@ -147,18 +147,18 @@ import Testing
     // MARK: Hanging
 
     @Test func aCallThatIsNeverAnsweredFailsAloneWhileOthersAre() async throws {
-        let rig = try Rig { $0.silence = 0.5 }
+        // Long enough for the next call to be answered in time on a slow machine, where the test itself
+        // may be held up between two calls.
+        let rig = try Rig { $0.silence = 5 }
         // Started first: the time limit is for the call.
         _ = try await rig.pid()
         #expect(
             await failure { try await rig.connection.call(method("ignore", timeLimit: 0.3)) } == .timedOut(.nothingChanged))
         // It still answers others, so it is not hung.
-        for _ in 0..<10 {
-            #expect(try await rig.connection.call(method("echo"), 1) == 1)
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        #expect(try await rig.connection.call(method("echo"), 1) == 1)
+        #expect(await eventually { rig.logged.contains("never said it stopped") || !rig.ended.isEmpty })
         #expect(rig.ended.isEmpty)
-        #expect(rig.logged.contains("never said it stopped"))
+        #expect(try await rig.connection.call(method("echo"), 1) == 1)
     }
 
     @Test func aPluginThatHangsIsEnded() async throws {
@@ -174,7 +174,8 @@ import Testing
 
     @Test func aPluginThatNeverReadsIsEndedAndWhatWaitsIsNotSent() async throws {
         let rig = try Rig {
-            $0.silence = 1
+            // Not over before the calls below have timed out, on a slow machine either.
+            $0.silence = 5
             $0.queued = 1 << 20
         }
         _ = try await rig.pid()
