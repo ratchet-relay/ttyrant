@@ -713,7 +713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let turn { controller.show(turn, in: agent.paneID) }
                 return
             }
-            return
+            // Its pane is closed, and it goes on in the background.
         }
         Task { await start(session, at: turn) }
     }
@@ -741,7 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
         let controller = windowForTab()
-        controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
+        controller.newTab(resuming: ClaudeSession(id: session.id, directory: found, transcript: transcript))
         controller.window?.makeKeyAndOrderFront(nil)
         if let pane = controller.activePaneName {
             resumed[session.id.lowercased()] = (pane, Date())

@@ -334,6 +334,71 @@ public struct ShellIntegration: Sendable {
             exec "$real" "$@"
         fi
 
+        # Claude does not resume a session that runs in the background when it is
+        # given settings, as it is below, but `claude attach` opens it. So that one
+        # is looked up, right before it is opened, when the arguments end in
+        # `--resume <id>` and do not ask for something else than opening it.
+        # Claude before 2.1.169 does not list them with the id to attach to.
+        resumes_only() {
+            [ $# -ge 2 ] && [ -t 0 ] && [ -t 1 ] || return 1
+            while [ $# -gt 2 ]; do
+                case $1 in
+                    -- | -p | --print | --fork-session | --bg | --background | --desktop | --cloud) return 1 ;;
+                esac
+                shift
+            done
+            [ "$1" = --resume ] || [ "$1" = -r ] || return 1
+            case $2 in ????????-????-????-????-????????????) session=$2 ;; *) return 1 ;; esac
+        }
+
+        # An attached session does not run its SessionStart hook, as it goes on
+        # where it was. This runs ours in its place, so that the app knows which
+        # session the pane has.
+        report() {
+            said=$(printf '%s' "$running" | jq -c --arg event "$1" --arg transcript "$transcript" '
+                {hook_event_name: $event, session_id: .sessionId, cwd}
+                + if $event == "SessionEnd" then {reason: "other"} else {source: "resume"} end
+                + if $transcript == "" then {} else {transcript_path: $transcript} end')
+            printf '%s' "$said" | "$self_dir/ttyrant-session" "$2"
+            printf '%s' "$said" | "$self_dir/ttyrant-hook"
+        }
+
+        session=
+        if resumes_only "$@"; then
+            # The alarm ends a claude that does not answer.
+            running=$(/usr/bin/perl -e 'alarm 10; exec @ARGV' "$real" agents --json </dev/null 2>/dev/null)
+            looked=$?
+            running=$(printf '%s' "$running" | jq -c --arg id "$session" '
+                first(.[] | select(.kind == "background" and .id and .sessionId == ($id | ascii_downcase)))' 2>/dev/null)
+            transcript=
+            for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$session.jsonl"; do
+                [ ! -f "$file" ] || transcript=$file
+            done
+            if [ -n "$running" ]; then
+                # One that ended since the look fails at once, and is resumed below.
+                { sleep 1; report SessionStart start; } </dev/null >/dev/null 2>&1 &
+                reporter=$!
+                "$real" attach "$(printf '%s' "$running" | jq -r .id)"
+                status=$?
+                kill "$reporter" 2>/dev/null
+                if [ "$status" -ne 1 ]; then
+                    report SessionEnd end >/dev/null 2>&1
+                    exit "$status"
+                fi
+            fi
+            # The app had this session in the pane, but nothing was said in it, so
+            # there is nothing to resume: a new one. Not when the look took too
+            # long, as it may be running in the background after all.
+            if [ "$session" = "$TTYRANT_EMPTY_SESSION" ] && [ -z "$transcript" ] && [ "$looked" -lt 128 ]; then
+                count=$#
+                for arg do
+                    shift
+                    [ "$count" -le 2 ] || set -- "$@" "$arg"
+                    count=$((count - 1))
+                done
+            fi
+        fi
+
         # Whether a version such as "2.1.334 (Claude Code)" is older than 2.1.335.
         # One that does not read as a version is taken for a new one.
         lacks_interrupt() {
@@ -467,7 +532,16 @@ public struct ShellIntegration: Sendable {
 
         case $1 in
             start)
-                mkdir -p "$dir" && cat >"$file.$$" && mv -f "$file.$$" "$file"
+                mkdir -p "$dir" && cat >"$file.$$" || exit 0
+                # A Claude whose session moves to the background starts an empty
+                # one for itself. The two report at the same time, as a "fork" and
+                # a "startup" in either order, and the pane goes on with the first.
+                if [ -n "$(find "$file" -mtime -10s 2>/dev/null)" ] &&
+                    [ "$(jq -r .source "$file" "$file.$$" 2>/dev/null | tr '\n' ' ')" = "fork startup " ]; then
+                    rm -f "$file.$$"
+                else
+                    mv -f "$file.$$" "$file"
+                fi
                 ;;
             end)
                 cat >/dev/null

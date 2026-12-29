@@ -53,17 +53,23 @@ public struct SavedState: Equatable, Codable, Sendable {
         }
 
         /// What to type at the pane's prompt to get Claude back, or nil when
-        /// it was not running there. The session is resumed when Claude
-        /// still has its conversation on disk. A session nothing was said in
-        /// has none, and one may be gone: then Claude is started afresh. The
-        /// same when the id is not the UUID it should be, as it ends up on a
-        /// command line.
+        /// it was not running there. Our `claude` stand-in attaches to the
+        /// session when it runs in the background, and starts Claude afresh
+        /// for an `emptySession`. The same when the id is not the UUID it
+        /// should be, as it ends up on a command line.
         public var resumeCommand: String? {
             guard let claudeSession else { return nil }
-            guard UUID(uuidString: claudeSession) != nil, let claudeTranscript,
-                FileManager.default.fileExists(atPath: claudeTranscript)
-            else { return "claude" }
-            return "claude --resume \(claudeSession)"
+            return UUID(uuidString: claudeSession) == nil ? "claude" : "claude --resume \(claudeSession)"
+        }
+
+        /// The session, when Claude has no conversation of it on disk: nothing
+        /// was said in it, or it is gone. It can't be resumed, but one that was
+        /// moved to the background has none either until the next prompt, and
+        /// can still be running.
+        public var emptySession: String? {
+            guard let claudeSession, UUID(uuidString: claudeSession) != nil else { return nil }
+            if let claudeTranscript, FileManager.default.fileExists(atPath: claudeTranscript) { return nil }
+            return claudeSession
         }
     }
 
@@ -144,6 +150,12 @@ public struct ClaudeSession: Equatable, Sendable {
     /// The directory Claude was started in; a session is resumed from there.
     public var directory: String?
     public var transcript: String?
+
+    public init(id: String, directory: String?, transcript: String?) {
+        self.id = id
+        self.directory = directory
+        self.transcript = transcript
+    }
 
     /// Reads the hook's JSON. Nil unless it names a session.
     public init?(hookPayload data: Data) {

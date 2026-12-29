@@ -308,6 +308,34 @@ import TTYrantKit
         close(controller)
     }
 
+    /// The session was refused, or Claude is not there: the pane is a shell.
+    /// The test never waits, so nothing is typed before the shells are ended.
+    @Test func aSessionThatDoesNotComeBackIsNotForgotten() throws {
+        let id = "00000000-0000-4000-8000-0000000000aa"
+        let session = ClaudeSession(id: id, directory: "/tmp", transcript: "/made/up.jsonl")
+        let pane = SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session)
+        var layout = WindowLayout()
+        layout.insert(Tab(pane: pane.id))
+        let first = TerminalWindowController(app: app)
+        first.confirm = { _, _, _ in true }
+        #expect(first.restore(.init(frame: .init(x: 0, y: 0, width: 900, height: 600), layout: layout, panes: [pane])))
+        first.newTab(resuming: session)
+        #expect(first.resumingSessions.keys.contains(id))
+        first.resumeDeadline = .distantPast
+
+        #expect(first.snapshot(logging: false)?.panes.map(\.claudeSession) == [id, id])
+        #expect(first.snapshot(logging: false)?.panes.first == pane)
+        // No link leads to a pane that has only a shell.
+        #expect(first.resumingSessions.isEmpty)
+
+        // It goes with its tab to another window.
+        let second = TerminalWindowController(app: app)
+        let (tab, panes, pages, held) = try #require(first.detach(first.layout.allTabs[0].id))
+        second.adopt(tab, panes: panes, pages: pages, held: held)
+        #expect(second.snapshot(logging: false)?.panes.first == pane)
+        close(first, second)
+    }
+
     @Test func aSavedWindowComesBackWithItsLayoutAndDirectories() throws {
         var dock = try #require(TerminalWindowController.defaultDocks[.left])
         dock.length = 312

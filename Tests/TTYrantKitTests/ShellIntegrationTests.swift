@@ -164,15 +164,31 @@ import Testing
         // has the conversation.
         let saved = SavedState.Pane(id: PaneID(), directory: "/elsewhere", claudeSession: session)
         #expect(saved.directory == "/tmp/project")
-        // Nothing was said yet, so there is no conversation: a new Claude.
-        #expect(saved.resumeCommand == "claude")
+        // Nothing was said yet, so there is no conversation. It may still run
+        // in the background, which the stand-in finds out.
+        #expect(saved.resumeCommand == "claude --resume \(id)")
+        #expect(saved.emptySession == id)
         #expect(SavedState.Pane(id: PaneID(), directory: "/elsewhere").resumeCommand == nil)
         try "".write(toFile: transcript, atomically: true, encoding: .utf8)
         #expect(saved.resumeCommand == "claude --resume \(id)")
+        #expect(saved.emptySession == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: integration.sessionsDirectory.path) == ["pane-1.json"])
 
         try run(end, pane: "pane-1", input: "{}")
         #expect(integration.claudeSession(inPane: "pane-1") == nil)
+
+        // A session moved to the background, and the empty one its Claude
+        // starts for itself, in either order.
+        let moved = #"{"session_id":"moved","source":"fork"}"#, own = #"{"session_id":"own","source":"startup"}"#
+        for order in [[moved, own], [own, moved]] {
+            for payload in order { try run(start, pane: "pane-1", input: payload) }
+            #expect(integration.claudeSession(inPane: "pane-1")?.id == "moved")
+        }
+        // A Claude started later, after one that was killed.
+        let file = integration.sessionsDirectory.appendingPathComponent("pane-1.json").path
+        try FileManager.default.setAttributes([.modificationDate: Date() - 60], ofItemAtPath: file)
+        try run(start, pane: "pane-1", input: own)
+        #expect(integration.claudeSession(inPane: "pane-1")?.id == "own")
     }
 
     /// Panes were all terminals once and their saved form said nothing of
@@ -242,6 +258,114 @@ import Testing
             $0.replacingOccurrences(of: integration.claudeSettings.path, with: "@ours")
                 .replacingOccurrences(of: scratch.path, with: "@scratch")
         }
+    }
+
+    private static let session = "00000000-0000-4000-8000-0000000000aa"
+    private static let running = #"[{"kind":"interactive","sessionId":"\#(session)"},"#
+        + #"{"id":"0000beef","kind":"background","sessionId":"\#(session)","cwd":"/made/up"}]"#
+
+    /// Runs the stand-in in a terminal, in front of a fake `claude` that
+    /// answers `agents --json` with `agents`, a shell command. Returns what
+    /// else that `claude` was started with, without our settings, and the
+    /// session file of the pane as it was while an attached session ran.
+    private func opened(
+        _ arguments: [String], agents: String, attach: String = "exit 0", hasTranscript: Bool = true,
+        environment: [String: String] = [:]
+    ) throws -> (started: [String], session: ClaudeSession?, after: ClaudeSession?) {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let real = scratch.appendingPathComponent("real")
+        let project = scratch.appendingPathComponent("home/.claude/projects/-made-up")
+        for folder in [real, project] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        if hasTranscript { try "".write(to: project.appendingPathComponent("\(Self.session).jsonl"), atomically: true, encoding: .utf8) }
+        let file = integration.sessionsDirectory.appendingPathComponent("pane-1.json").path
+        let fake = real.appendingPathComponent("claude")
+        try """
+            #!/bin/sh
+            case $1 in
+                --version) echo 2.1.335; exit ;;
+                agents) \(agents); exit ;;
+            esac
+            [ "$1" != --settings ] || shift 2
+            echo "$*" >>'\(scratch.path)/started'
+            if [ "$1" = attach ]; then
+                seen() { cp '\(file)' '\(scratch.path)/seen'; }
+                \(attach)
+            fi
+
+            """.write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let shim = integration.shimDirectory.appendingPathComponent("claude").path
+        _ = try run(
+            "/usr/bin/script", ["-q", "/dev/null", shim] + arguments,
+            environment: environment.merging([
+                "PATH": "\(integration.shimDirectory.path):\(real.path):/usr/bin:/bin", "TTYRANT_PANE_ID": "pane-1",
+                "HOME": scratch.appendingPathComponent("home").path,
+            ]) { $1 })
+        let started = (try? String(contentsOf: scratch.appendingPathComponent("started"), encoding: .utf8)) ?? ""
+        let seen = try? Data(contentsOf: scratch.appendingPathComponent("seen"))
+        return (
+            started.split(separator: "\n").map(String.init), seen.flatMap(ClaudeSession.init(hookPayload:)),
+            integration.claudeSession(inPane: "pane-1"))
+    }
+
+    /// Claude refuses to resume a session that runs in the background when
+    /// it is given settings.
+    @Test(arguments: [[], ["--permission-mode", "default"]])
+    func shimAttachesToASessionThatRunsInTheBackground(options: [String]) throws {
+        let found = try opened(
+            options + ["--resume", Self.session], agents: "echo '\(Self.running)'", attach: "sleep 3; seen; exit 0")
+        #expect(found.started == ["attach 0000beef"])
+        // It runs no SessionStart hook, so the stand-in says what it is.
+        #expect(found.session?.id == Self.session)
+        #expect(found.session?.directory == "/made/up")
+        #expect(found.session?.transcript?.hasSuffix("/projects/-made-up/\(Self.session).jsonl") == true)
+        #expect(found.after == nil)
+    }
+
+    /// It ended, Claude is too old to say, or it ended between the look and
+    /// the attach.
+    @Test(arguments: [
+        ("echo '[]'", ["--resume \(session)"]),
+        ("echo '[{\"kind\":\"interactive\",\"sessionId\":\"\(session)\"}]'", ["--resume \(session)"]),
+        ("echo '[{\"kind\":\"background\",\"sessionId\":\"\(session)\"}]'", ["--resume \(session)"]),
+        ("echo 'unknown option' >&2; exit 1", ["--resume \(session)"]),
+        ("echo '\(running)'", ["attach 0000beef", "--resume \(session)"]),
+    ])
+    func shimResumesASessionThatDoesNotRunInTheBackground(agents: String, started: [String]) throws {
+        let found = try opened(["--resume", Self.session], agents: agents, attach: "exit 1")
+        #expect(found.started == started)
+        #expect(found.after == nil)
+    }
+
+    @Test func shimDoesNotWaitForAClaudeThatHangs() throws {
+        let start = Date()
+        let empty = ["TTYRANT_EMPTY_SESSION": Self.session]
+        // It may run in the background after all, so it is not given up.
+        let found = try opened(
+            ["--resume", Self.session], agents: "exec sleep 60", hasTranscript: false, environment: empty)
+        #expect(found.started == ["--resume \(Self.session)"])
+        #expect(Date().timeIntervalSince(start) < 40)
+    }
+
+    /// Nothing was said in the session of a restored pane.
+    @Test func shimStartsAfreshForAnEmptySessionUnlessItRunsInTheBackground() throws {
+        let empty = ["TTYRANT_EMPTY_SESSION": Self.session]
+        func started(_ agents: String, hasTranscript: Bool = false) throws -> [String] {
+            try opened(
+                ["--model", "opus", "--resume", Self.session], agents: agents, hasTranscript: hasTranscript,
+                environment: empty
+            ).started
+        }
+        #expect(try started("echo '[]'") == ["--model opus"])
+        #expect(try started("echo '\(Self.running)'") == ["attach 0000beef"])
+        #expect(try started("echo '[]'", hasTranscript: true) == ["--model opus --resume \(Self.session)"])
+    }
+
+    @Test(arguments: [["-p", "--resume", session], ["--fork-session", "--resume", session], ["--resume", session, "hi"], ["--resume", "name"]])
+    func shimLeavesOtherWaysToResumeAlone(arguments: [String]) throws {
+        let found = try opened(arguments, agents: "echo '\(Self.running)'")
+        #expect(found.started == [arguments.joined(separator: " ")])
     }
 
     private let merged = #"{"hooks":{"Stop":[{"id":"ours"},{"id":"theirs"}]},"model":"theirs"}"#
