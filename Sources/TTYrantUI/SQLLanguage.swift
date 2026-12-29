@@ -113,8 +113,9 @@ extension EditorLanguage {
     /// routine's code: anywhere else it starts a transaction. So do MySQL's
     /// `DO` of a `WHILE` and its `REPEAT`, which are a statement and a
     /// function elsewhere. `END` closes, and with it `END IF`, `END LOOP`
-    /// and the like, but only under a line that opened: the `END` of a
-    /// `CASE` in a list of values stays where it is. A branch's word closes
+    /// and the like: it goes under the line with the word that opened its
+    /// block, and stays where it is with none. So does `UNTIL`, for its
+    /// `REPEAT`. A branch's word closes
     /// only under a line that ends in `THEN`, so that the `ELSE` of a `CASE`
     /// written in one line each stays too.
     private static func sqlBlocks(_ dialect: SQLDialect) -> CodeBlocks {
@@ -126,11 +127,79 @@ extension EditorLanguage {
                 .init(text: "do", opens: true, counts: inRoutine), .init(text: "repeat", opens: true, counts: inRoutine),
                 .init(text: "then", opens: true), .init(text: "loop", opens: true), .init(text: "case", opens: true),
                 .init(text: "else", opens: true, closes: true, after: branch),
-                .init(text: "end", closes: true, after: ["begin", "do", "repeat", "then", "loop", "case", "else"]),
+                .init(text: "end", closes: true, closing: ["begin", "case", "if", "loop", "repeat", "while"]),
+                .init(text: "until", closes: true, closing: ["repeat"]),
                 .init(text: "elsif", closes: true, after: branch), .init(text: "elseif", closes: true, after: branch),
                 .init(text: "when", closes: true, after: branch),
             ],
-            ignoresCase: true)
+            ignoresCase: true, openers: { SQLOpeners() })
+    }
+}
+
+/// Finds what opened a block of SQL, by counting each `END` on the way back
+/// against the words that open one. An `IF` does only with its `THEN`, and a
+/// `WHILE` with its `DO`: they are a function, a part of `IF EXISTS`, and
+/// PostgreSQL's `WHILE` with a `LOOP` otherwise.
+struct SQLOpeners: CodeOpeners {
+    let longest = "elseif".utf16.count
+    /// Blocks closed further down whose opening word is still to come.
+    private var closed = 0
+    /// Each `THEN` and `DO` whose first word is still to come.
+    private var (thens, dos) = (0, 0)
+
+    mutating func isOpener(_ word: String, at range: NSRange, isKeyword: Bool, in text: NSString) -> Bool {
+        let word = word.lowercased()
+        // PostgreSQL's dialect does not have `IF` among its keywords.
+        guard isKeyword || word == "if" else { return false }
+        switch word {
+        case "end": closed += 1
+        case "then": thens += 1
+        case "do": dos += 1
+        case "when", "elsif", "elseif": thens = max(thens - 1, 0)
+        case "if":
+            guard thens > 0, !Self.followsEnd(range, in: text) else { return false }
+            thens -= 1
+            return opens()
+        case "while":
+            guard dos > 0, !Self.followsEnd(range, in: text) else { return false }
+            dos -= 1
+            return opens()
+        case "loop":
+            guard !Self.followsEnd(range, in: text) else { return false }
+            // The `DO` of an `ON CONFLICT` in the loop is no `WHILE`'s.
+            dos = 0
+            return opens()
+        case "repeat":
+            // The function has its bracket right after it.
+            let end = NSMaxRange(range)
+            guard end == text.length || text.character(at: end) != 40, !Self.followsEnd(range, in: text) else { return false }
+            return opens()
+        case "case":
+            return Self.followsEnd(range, in: text) ? false : opens()
+        case "begin":
+            // `BEGIN;` starts a transaction, which may have its `END` too.
+            let end = NSMaxRange(range)
+            return opens() && (end == text.length || text.character(at: end) != 59)
+        default: break
+        }
+        return false
+    }
+
+    private mutating func opens() -> Bool {
+        guard closed > 0 else { return true }
+        closed -= 1
+        return false
+    }
+
+    /// Whether the word is the second one of an `END IF` or the like.
+    private static func followsEnd(_ word: NSRange, in text: NSString) -> Bool {
+        var end = word.location
+        while end > 0, [32, 9, 10, 13].contains(text.character(at: end - 1)) { end -= 1 }
+        guard end < word.location, end >= 3,
+            text.substring(with: NSRange(location: end - 3, length: 3)).caseInsensitiveCompare("end") == .orderedSame
+        else { return false }
+        guard end > 3, let before = UnicodeScalar(text.character(at: end - 4)) else { return true }
+        return before != "_" && !CharacterSet.alphanumerics.contains(before)
     }
 }
 

@@ -328,6 +328,41 @@ public final class CodeDocument {
         return lines[line].tokens.last { NSLocationInRange(offset, $0.range) }?.kind == .keyword
     }
 
+    /// Gives the words of code in the lines above the one `location` is in,
+    /// from the last back, for as long as `next` asks for more: where each
+    /// is, and whether it is a keyword. Those longer than `longest` are left
+    /// out. Nothing is read for it: with a line still to be read there are none.
+    public func wordsAbove(_ location: Int, longest: Int, next: (_ word: String, _ range: NSRange, _ isKeyword: Bool) -> Bool) {
+        func isOfWord(_ unit: UInt16) -> Bool {
+            switch unit {
+            case 48...57, 65...90, 95, 97...122, 128...: true
+            default: false
+            }
+        }
+        var line = line(at: location) - 1
+        guard line >= 0, isRead(through: line) else { return }
+        while line >= 0 {
+            let start = lines[line].start
+            var end = NSMaxRange(range(of: line))
+            while end > start {
+                guard isOfWord(units[end - 1]) else {
+                    end -= 1
+                    continue
+                }
+                var first = end - 1
+                while first > start, isOfWord(units[first - 1]) { first -= 1 }
+                if end - first <= longest {
+                    let kind = lines[line].tokens.last { NSLocationInRange(first - start, $0.range) }?.kind
+                    if kind.map({ !Self.isText($0) }) ?? true,
+                        !next(text(first..<end), NSRange(location: first, length: end - first), kind == .keyword)
+                    { return }
+                }
+                end = first
+            }
+            line -= 1
+        }
+    }
+
     /// The last unit of code before `location` in its line: spaces, tabs and
     /// comments are passed over. A string is not, as it is no end of a
     /// line's code to leave out. Nothing is read for it.

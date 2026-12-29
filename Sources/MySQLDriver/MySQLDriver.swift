@@ -1042,7 +1042,7 @@ extension SQLDialect {
             after algorithm auto_increment begin charset commit committed deterministic do duplicate
             end engine events execute function handler isolation local logs no prepare privileges
             processlist returns rollback savepoint security session start temporary transaction truncate
-            uncommitted view
+            uncommitted until view
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         typeNames: Set(
             """

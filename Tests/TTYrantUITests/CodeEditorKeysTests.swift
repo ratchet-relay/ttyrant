@@ -1503,6 +1503,61 @@ import TTYrantKit
         #expect(editor.typed("end ") == "select case\n\(i)when a then 1\n\(i)else 2\nend ¦")
     }
 
+    /// Each is the text before the word, with a tab for each indent, and the
+    /// text once the word is typed after a Return.
+    @Test(arguments: indents)
+    func inSQLEndLandsUnderTheLineWithTheWordThatOpenedItsBlock(_ indent: CodeIndent) {
+        let routine = "create procedure p()\nbegin\n"
+        let body = "do $$\nbegin\n"
+        let both: [(before: String, typed: String, after: String)] = [
+            // A `CASE` with its branches at the level of its line, further in, and with a line of their own.
+            ("\tset y = case x\n\twhen 1 then 2", "end;", "\tend;"),
+            ("\tset y = case x\n\t\twhen 1 then 2", "end;", "\tend;"),
+            ("\tset y = case x\n\t\twhen 1 then\n\t\t\t2", "end;", "\tend;"),
+            ("\tcase x\n\twhen 1 then\n\t\ty;", "end case;", "\tend case;"),
+            ("\tset y = case\n\t\twhen a then case b\n\t\t\twhen 1 then 2\n\t\t\tend", "end;", "\tend;"),
+            // What was opened and closed in between is passed over.
+            ("\tset y = case x when 1 then 2 end;", "end;", "end;"),
+            ("\tif a then\n\t\tb;\n\telseif c then\n\t\td;\n\tend if;", "end;", "end;"),
+            ("\tif a then\n\t\tset y = case x\n\t\twhen 1 then 2\n\t\tend;", "end if;", "\tend if;"),
+            ("\tif a\n\t\tand b then\n\t\t\tc;", "END IF;", "\tEND IF;"),
+            ("\tloop\n\t\ta;\n\tend loop;", "end;", "end;"),
+            ("\tdrop table if exists t;", "end;", "end;"),
+            // Neither a string nor a comment opens or closes anything.
+            ("\tset y = 'case'; -- case", "end;", "end;"),
+            ("\tset y = 'end'; /* end */", "end;", "end;"),
+        ]
+        let mysqls: [(before: String, typed: String, after: String)] = [
+            ("\trepeat\n\t\tset n = n + 1;", "until ", "\tuntil "),
+            ("\trepeat\n\t\tset n = n + 1;", "UNTIL ", "\tUNTIL "),
+            ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3", "end repeat;", "\tend repeat;"),
+            ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3 end repeat;", "end;", "end;"),
+            ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3\n\tend repeat;", "end;", "end;"),
+            ("\twhile n < 3 do\n\t\tset n = 1;\n\tend while;", "end;", "end;"),
+            ("\tset y = repeat('a', 3);\n\tset z = if(a, 1, 2);", "end;", "end;"),
+            // `UNTIL` closes nothing but a `REPEAT`.
+            ("\tset y = 1,", "until ", "\tuntil "),
+        ]
+        let postgres: [(before: String, typed: String, after: String)] = [
+            ("\twhile a loop\n\t\tinsert into t values (1) on conflict do nothing;\n\tend loop;", "end ", "end "),
+            ("\tfor r in select 1 loop\n\t\tif a then\n\t\t\tb;\n\t\tend if;", "end loop;", "\tend loop;"),
+            ("\ta;\nexception\n\twhen others then\n\t\tb;", "end ", "end "),
+        ]
+        func check(_ editor: Shown, _ start: String, _ all: [(before: String, typed: String, after: String)]) {
+            for (before, typed, after) in all {
+                func text(_ tabs: String) -> String { tabs.replacingOccurrences(of: "\t", with: indent.text) }
+                _ = editor.pressed(Self.newline, in: text(start + before) + "¦")
+                #expect(editor.typed(typed) == text(start + before + "\n" + after) + "¦", "\(before)")
+            }
+        }
+        // The `BEGIN` of a transaction has no block for a column named `end`.
+        let column = [(before: "begin;\nselect\n\ta,", typed: "end ", after: "\tend ")]
+        check(mysql(indent).0, "", column)
+        check(shown(.sql, indent), "", column)
+        check(mysql(indent).0, routine, both + mysqls)
+        check(shown(.sql, indent), body, both + postgres)
+    }
+
     @Test func sqlWithNoDialectHasNoWords() {
         let editor = Shown(.sql, hasDialect: false)
         #expect(editor.pressed(Self.newline, in: "\tif x then¦") == "\tif x then\n\t¦")
