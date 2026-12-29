@@ -39,5 +39,21 @@ GHSA-cgh3-p57x-9q7q cmark-gfm fixed it in 0.29.0.gfm.6.
 GHSA-mc3g-88wq-6f4x cmark-gfm fixed it in 0.29.0.gfm.3.
 GHSA-7gc6-9qr5-hc85 cmark-gfm fixed it in 0.29.0.gfm.1.
 
-# Oniguruma
+# Oniguruma. Its repository is archived, so its CVEs are taken from Debian's tracker for
+# libonig, by their CVE IDs: each DEBIAN-CVE and DLA entry names the CVEs it is about.
+archived-kkos/oniguruma The project ended on 2025-04-24. Debian's tracker for libonig is watched for new CVEs instead (LIBRARIES in Tools/check-vendored.py).
 oniguruma-6.9.10 Stays at 6.9.8, the one VS Code uses (Vendor/shiki-swift/VENDORED.md). 6.9.9 and 6.9.10 have no CVE. Their memory fixes that were read (commits 25535521, 7860a7f0, 9ae7a363, e21e18fe) are in the pattern compiler, reached by a grammar's patterns and not by the text; 8a1bee61 needs the find-longest option.
+CVE-2017-9224 Fixed in Oniguruma 6.3.0.
+CVE-2017-9225 Fixed in Oniguruma 6.3.0.
+CVE-2017-9226 Fixed in Oniguruma 6.3.0.
+CVE-2017-9227 Fixed in Oniguruma 6.3.0.
+CVE-2017-9228 Fixed in Oniguruma 6.3.0.
+CVE-2017-9229 Fixed in Oniguruma 6.3.0.
+CVE-2019-13224 Fixed in Oniguruma 6.9.3.
+CVE-2019-13225 Fixed in Oniguruma 6.9.3.
+CVE-2019-16163 Fixed in Oniguruma 6.9.3.
+CVE-2019-19012 Fixed in Oniguruma 6.9.4.
+CVE-2019-19203 Fixed in Oniguruma 6.9.4.
+CVE-2019-19204 Fixed in Oniguruma 6.9.4.
+CVE-2019-19246 Fixed in Oniguruma 6.9.4.
+DLA-2431-2 Debian's repair of its own update of 6.1.3 (DLA-2431-1), which names no CVE.
