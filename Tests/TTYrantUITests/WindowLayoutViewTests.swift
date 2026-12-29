@@ -324,7 +324,13 @@ import TTYrantKit
         first.resumeDeadline = .distantPast
 
         #expect(first.snapshot(logging: false)?.panes.map(\.claudeSession) == [id, id])
-        #expect(first.snapshot(logging: false)?.panes.first == pane)
+        // The shell is used for something else meanwhile, in another folder.
+        let shell = try #require(first.panes[pane.id] as? TerminalPane)
+        shell.terminalEngine(shell.engine, didChangeDirectory: "/usr")
+        var moved = pane
+        moved.shellMoved(to: "/usr")
+        #expect(moved.directory == "/usr")
+        #expect(first.snapshot(logging: false)?.panes.first == moved)
         // No link leads to a pane that has only a shell.
         #expect(first.resumingSessions.isEmpty)
 
@@ -332,8 +338,48 @@ import TTYrantKit
         let second = TerminalWindowController(app: app)
         let (tab, panes, pages, held) = try #require(first.detach(first.layout.allTabs[0].id))
         second.adopt(tab, panes: panes, pages: pages, held: held)
-        #expect(second.snapshot(logging: false)?.panes.first == pane)
+        #expect(second.snapshot(logging: false)?.panes.first == moved)
         close(first, second)
+    }
+
+    /// Another pane can have the same session, and would not hear of it while
+    /// the file of the closed one is there.
+    @Test func aPaneThatClosesLeavesNoSessionFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tt-\(UUID().uuidString)")
+        let before = TerminalPane.integration
+        defer {
+            TerminalPane.integration = before
+            try? FileManager.default.removeItem(at: root)
+        }
+        TerminalPane.integration = ShellIntegration(root: root)
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        func files() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: sessions.path)) }
+
+        // One pane of a split, a tab, a workspace and the window.
+        let controller = makeWindow()
+        controller.split(.horizontal)
+        controller.newTab(directory: nil)
+        controller.newWorkspace(directory: nil)
+        controller.newWorkspace(directory: nil)
+        let panes = controller.layout.panes
+        #expect(panes.count == 5)
+        for id in panes {
+            try #"{"session_id":"s"}"#.write(
+                to: sessions.appendingPathComponent("\(id.rawValue.uuidString).json"), atomically: true, encoding: .utf8)
+        }
+        func left() throws -> Int {
+            #expect(try files() == Set(controller.layout.panes.map { "\($0.rawValue.uuidString).json" }))
+            return try files().count
+        }
+        controller.remove(panes[0])
+        #expect(try left() == 4)
+        controller.remove(panes[1], remember: true)
+        #expect(try left() == 3)
+        controller.closeWorkspace(controller.layout.workspaces[1].id)
+        #expect(try left() == 2)
+        close(controller)
+        #expect(try files().isEmpty)
     }
 
     @Test func aSavedWindowComesBackWithItsLayoutAndDirectories() throws {

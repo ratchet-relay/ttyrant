@@ -178,6 +178,12 @@ public struct ShellIntegration: Sendable {
         return (try? Data(contentsOf: file)).flatMap(ClaudeSession.init(hookPayload:))
     }
 
+    /// Drops the session file of a pane that closed. A session in the background
+    /// goes on, and another pane it is attached in can have it.
+    public func forgetClaudeSession(inPane paneID: String) {
+        try? FileManager.default.removeItem(at: sessionsDirectory.appendingPathComponent("\(paneID).json"))
+    }
+
     /// Drops every pane's session file: they name panes of an earlier run.
     public func forgetClaudeSessions() {
         try? FileManager.default.removeItem(at: sessionsDirectory)
@@ -378,11 +384,15 @@ public struct ShellIntegration: Sendable {
         }
 
         # Where Claude keeps the conversation with this id. Nothing when there is
-        # none: nothing was said yet, or it is gone.
+        # none: nothing was said yet, or it is gone. Two folders can have it, when a
+        # project was copied or moved. The one written last is where it went on.
         transcript_of() {
+            newest=
             for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl"; do
-                [ ! -f "$file" ] || printf '%s' "$file"
+                [ -f "$file" ] || continue
+                [ -n "$newest" ] && [ "$newest" -nt "$file" ] || newest=$file
             done
+            printf '%s' "$newest"
         }
 
         # The session that a conversation went on in, when it was moved to the
@@ -402,6 +412,9 @@ public struct ShellIntegration: Sendable {
             looked=$?
             saved=
             [ "$session" != "$TTYRANT_SAVED_SESSION" ] || saved=$session
+            # Claude goes on working in the folder it is started in, and the pane's
+            # shell can have been in another one than the session.
+            [ -z "$saved" ] || [ -z "$TTYRANT_SAVED_DIRECTORY" ] || cd "$TTYRANT_SAVED_DIRECTORY" 2>/dev/null
             past=
             [ "$session" != "$TTYRANT_PAST_SESSION" ] || past=$session
             running=$(background "$session")
@@ -432,12 +445,14 @@ public struct ShellIntegration: Sendable {
                     transcript=$(transcript_of "$session")
                 fi
                 # One that ended since the look fails at once, and is resumed below.
+                # After a longer time it was open, and its end is the end.
+                began=$(date +%s)
                 { sleep 1; report SessionStart start; } </dev/null >/dev/null 2>&1 &
                 reporter=$!
                 "$real" attach "$(printf '%s' "$running" | jq -r .id)"
                 status=$?
                 kill "$reporter" 2>/dev/null
-                if [ "$status" -ne 1 ]; then
+                if [ "$status" -ne 1 ] || [ $(($(date +%s) - began)) -gt 2 ]; then
                     report SessionEnd end >/dev/null 2>&1
                     exit "$status"
                 fi

@@ -1333,14 +1333,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // before Claude is back must not lose it.
         let held = heldTickets[name]
         let ticket = held?.ticket ?? savedTicket(of: name)
-        // Until a restored pane has a Claude again, it is saved as it was:
-        // neither a crash right after a launch nor a resume that failed must
-        // lose the session.
+        // Until a restored pane has a Claude again, it is saved with the
+        // session it had: neither a crash right after a launch nor a resume
+        // that failed must lose it.
         let ticketSession = held?.session ?? ticket.flatMap { _ in app?.agents.roster[name]?.sessionID }
         if var was = resuming[id] {
             if !hasClaudeAgain(id, after: was) {
-                // But for its ticket, which the user may have closed since.
+                // But its ticket may have been closed since, and its shell
+                // used for something else in another folder.
                 (was.ticket, was.ticketSession) = (ticket, ticketSession)
+                if let folder = pane?.currentDirectory { was.shellMoved(to: folder) }
                 return was
             }
             resuming[id] = nil
@@ -1519,7 +1521,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return TerminalPane(
             id: id, directory: was?.directory, appearance: appearance,
             startupCommand: was?.kind == nil ? was?.resumeCommand : nil,
-            extraEnvironment: was?.claudeSession.map { ["TTYRANT_SAVED_SESSION": $0] } ?? [:], replaying: transcript,
+            extraEnvironment: was?.resumeEnvironment ?? [:], replaying: transcript,
             history: transcript == nil && app?.historySetting.isOn == true ? app?.history.replay(id.rawValue.uuidString) : nil)
     }
 

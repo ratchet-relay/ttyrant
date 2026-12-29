@@ -23,6 +23,9 @@ public struct SavedState: Equatable, Codable, Sendable {
         public var claudeSession: String?
         /// Where Claude keeps that session's conversation.
         public var claudeTranscript: String?
+        /// The folder to resume that session from, when the pane's shell is in
+        /// another one. Nil when it is `directory`.
+        public var claudeDirectory: String?
         /// The kind of pane, nil for a terminal: files written before there
         /// were other kinds say nothing, and a terminal still writes nothing.
         public var kind: String?
@@ -50,6 +53,21 @@ public struct SavedState: Equatable, Codable, Sendable {
             self.directory = claudeSession?.directory ?? directory
             self.claudeSession = claudeSession?.id
             claudeTranscript = claudeSession?.transcript
+        }
+
+        /// Notes where the pane's shell is while its session is not back.
+        public mutating func shellMoved(to folder: String) {
+            let resumesFrom = claudeDirectory ?? directory
+            directory = folder
+            claudeDirectory = resumesFrom == folder ? nil : resumesFrom
+        }
+
+        /// What our `claude` stand-in is told about the session, for the pane's shell.
+        public var resumeEnvironment: [String: String] {
+            guard let claudeSession else { return [:] }
+            var environment = ["TTYRANT_SAVED_SESSION": claudeSession]
+            environment["TTYRANT_SAVED_DIRECTORY"] = claudeDirectory
+            return environment
         }
 
         /// What to type at the pane's prompt to get Claude back, or nil when

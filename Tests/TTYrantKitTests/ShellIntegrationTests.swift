@@ -320,6 +320,12 @@ import Testing
         #expect(heard.all == ["pane-2"])
         #expect(app.claudeSession(inPane: "pane-2")?.id == "cleared")
         #expect(app.claudeSession(inPane: "pane-1")?.id == "own")
+
+        // The pane it was attached in last closes, and the other still has it.
+        app.forgetClaudeSession(inPane: "pane-2")
+        try hook("ttyrant-session", "start", app, input: clear, job: moved)
+        #expect(app.claudeSession(inPane: "pane-2") == nil)
+        #expect(app.claudeSession(inPane: "pane-3")?.id == "cleared")
     }
 
     private final class Heard: @unchecked Sendable {
@@ -343,6 +349,24 @@ import Testing
         #expect(read.kind == "query")
         #expect(read.settings == ["driver": "postgres"])
         #expect(read == query)
+    }
+
+    /// Its session is kept apart from where the shell went, and a build that
+    /// does not know the one reads the other.
+    @Test func aPaneKeepsTheFolderOfItsShellAndThatOfItsSession() throws {
+        let session = ClaudeSession(id: Self.session, directory: "/project", transcript: nil)
+        var pane = SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session)
+        let before = pane
+        #expect(pane.resumeEnvironment == ["TTYRANT_SAVED_SESSION": Self.session])
+        pane.shellMoved(to: "/project")
+        #expect(pane == before)
+        for folder in ["/one", "/other"] { pane.shellMoved(to: folder) }
+        pane = try JSONDecoder().decode(SavedState.Pane.self, from: JSONEncoder().encode(pane))
+        #expect(pane.directory == "/other")
+        #expect(pane.claudeSession == Self.session)
+        #expect(pane.resumeEnvironment == ["TTYRANT_SAVED_SESSION": Self.session, "TTYRANT_SAVED_DIRECTORY": "/project"])
+        pane.shellMoved(to: "/project")
+        #expect(pane == before)
     }
 
     @Test func aSessionIdThatIsNotAUUIDIsNeverTyped() throws {
@@ -429,6 +453,7 @@ import Testing
             esac
             [ "$1" != --settings ] || shift 2
             echo "$*" >>'\(scratch.path)/started'
+            [ -z "$NOTES_FOLDER" ] || pwd >>'\(scratch.path)/started'
             if [ "$1" = attach ]; then
                 seen() { cp '\(file)' '\(scratch.path)/seen'; }
                 \(attach)
@@ -477,6 +502,46 @@ import Testing
         let found = try opened(["--resume", Self.session], agents: agents, attach: "exit 1")
         #expect(found.started == started)
         #expect(found.after == nil)
+    }
+
+    /// Its end then is no reason to open the session again.
+    @Test func shimDoesNotResumeASessionThatWasOpenForAWhile() throws {
+        let found = try opened(["--resume", Self.session], agents: "echo '\(Self.running)'", attach: "sleep 4; seen; exit 1")
+        #expect(found.started == ["attach 0000beef"])
+        #expect(found.session?.id == Self.session)
+        #expect(found.after == nil)
+    }
+
+    /// The pane's shell was in another folder than the session.
+    @Test func shimResumesASavedSessionFromItsOwnFolder() throws {
+        func started(_ known: String) throws -> [String] {
+            try opened(
+                ["--resume", Self.session], agents: "echo '[]'",
+                environment: [known: Self.session, "TTYRANT_SAVED_DIRECTORY": "/usr/share", "NOTES_FOLDER": "1"]).started
+        }
+        #expect(try started("TTYRANT_SAVED_SESSION") == ["--resume \(Self.session)", "/usr/share"])
+        #expect(try started("UNUSED").last != "/usr/share")
+    }
+
+    /// A project that was copied or moved has it twice.
+    @Test(arguments: ["-a", "-b"]) func shimTakesTheConversationWrittenLast(newest: String) throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        for folder in ["-a", "-b"] {
+            let project = scratch.appendingPathComponent("projects/\(folder)")
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            let file = project.appendingPathComponent("s.jsonl").path
+            FileManager.default.createFile(atPath: file, contents: nil)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date() - (folder == newest ? 0 : 60)], ofItemAtPath: file)
+        }
+        let shim = try String(contentsOf: integration.shimDirectory.appendingPathComponent("claude"), encoding: .utf8)
+        let start = try #require(shim.range(of: "transcript_of() {"))
+        let end = try #require(shim.range(of: "\n}\n", range: start.upperBound..<shim.endIndex))
+        let found = try run(
+            "/bin/sh", ["-c", shim[start.lowerBound..<end.upperBound] + "transcript_of s"],
+            environment: ["CLAUDE_CONFIG_DIR": scratch.path])
+        #expect(found == "\(scratch.path)/projects/\(newest)/s.jsonl")
     }
 
     @Test func shimDoesNotWaitForAClaudeThatHangs() throws {
