@@ -3086,6 +3086,86 @@ struct PostgresPlanTests {
         }
     }
 
+    @Test func aSchemasTablesAreListedAtOnce() async throws {
+        let tables = orders + """
+            create index on orders (customer); comment on table orders is 'What was bought';
+            create table empty (a int); create table uncounted (a int) with (autovacuum_enabled = off);
+            insert into uncounted select generate_series(1, 100);
+            create table parted (a int primary key) partition by range (a);
+            create table parted_1 partition of parted for values from (0) to (500);
+            create table parted_2 partition of parted for values from (500) to (5000) partition by range (a);
+            create table parted_2a partition of parted_2 for values from (500) to (5000);
+            insert into parted select generate_series(1, 3000); analyze parted;
+            create view seen as select * from orders;
+            create foreign data wrapper nowhere; create server far foreign data wrapper nowhere;
+            create foreign table distant (a int) server far;
+            """
+        try await looking(in: "listed", tables) { (writer, looker) async throws in
+            await #expect(throws: DatabaseError.self) { try await writer.tables(inSchema: "listed") }
+            let list = try await looker.tables(inSchema: "listed")
+            #expect(try await looker.tables(inSchema: nil) == list)
+            #expect(list.columns.map(\.name) == [
+                "Type", "Rows", "Total size", "Table size", "Index size", "Owner", "Partition of", "Comment",
+            ])
+            #expect(list.columns.map(\.kind) == [.text, .estimate, .bytes, .bytes, .bytes, .text, .text, .text])
+            func row(_ name: String) throws -> [String?] { try #require(list.rows.first { $0.table.name == name }).values }
+            #expect(list.rows.map(\.table.name) == [
+                "distant", "empty", "orders", "parted", "parted_1", "parted_2", "parted_2a", "uncounted",
+            ])
+            #expect(list.rows.map(\.table.kind) == [.foreignTable] + Array(repeating: .table, count: 7))
+            #expect(list.rows.allSatisfy { $0.table.schema == "listed" })
+
+            let bought = try row("orders")
+            #expect(bought[0] == "normal" && bought[1] == "20000" && bought[6] == nil && bought[7] == "What was bought")
+            for (place, function) in [(2, "pg_total_relation_size"), (3, "pg_table_size"), (4, "pg_indexes_size")] {
+                #expect(bought[place] == (try await value("select \(function)('orders')", writer)))
+            }
+            #expect(bought[5] == (try await value("select current_user", writer)))
+            #expect(try row("empty")[1...4] == ["0", "0", "0", "0"])
+            #expect(try row("uncounted")[1] == nil)
+            #expect(try row("distant")[0...4] == ["foreign", nil, nil, nil, nil])
+
+            // One with partitions has all that they have, at any depth.
+            #expect(try row("parted")[0...1] == ["partitioned", "3000"])
+            #expect(try row("parted_2")[6] == "parted")
+            #expect(try row("parted_2a")[6] == "parted_2")
+            let parts = try ["parted_1", "parted_2a"].map { try Int(row($0)[2] ?? "") ?? 0 }
+            #expect(parts.allSatisfy { $0 > 0 })
+            #expect(try row("parted")[2] == String(parts[0] + parts[1]))
+
+            #expect(try await looker.tables(inSchema: "nothing").rows.isEmpty)
+        }
+    }
+
+    /// Whoever has it locked, or waits to, would keep all the others from being listed.
+    @Test func aLockedTableIsListedWithoutItsSize() async throws {
+        let tables = orders + "create table free (a int); create table indexed (a int primary key);"
+        try await looking(in: "listed_locks", limits: ReadLimits(seconds: 15, lockSeconds: 1), tables) { (writer, looker) async throws in
+            _ = try await writer.run(
+                "begin; lock table orders in access exclusive mode; alter index indexed_pkey set (fillfactor = 70); drop table free", rowLimit: 1)
+            _ = try await writer.run("reindex index indexed_pkey", rowLimit: 1)
+            let list = try await looker.tables(inSchema: "listed_locks")
+            #expect(list.rows.map(\.table.name) == ["free", "indexed", "orders"])
+            #expect(list.rows.allSatisfy { $0.values[2...4] == [nil, nil, nil] })
+            #expect(list.rows[2].values[1] == "20000")
+            _ = try await writer.run("rollback", rowLimit: 1)
+            #expect(try await looker.tables(inSchema: "listed_locks").rows.allSatisfy { $0.values[2] != nil })
+        }
+    }
+
+    /// The lock is on the index of where its long values are, not on the table.
+    @Test func aTableWithItsLongValuesLockedIsListedWithoutItsSize() async throws {
+        let tables = "create table notes (body text); create table other (body text);"
+        try await looking(in: "listed_toast", limits: ReadLimits(seconds: 15, lockSeconds: 1), tables) { (writer, looker) async throws in
+            _ = try await writer.run("begin; reindex table notes", rowLimit: 1)
+            let list = try await looker.tables(inSchema: "listed_toast")
+            #expect(list.rows.map(\.table.name) == ["notes", "other"])
+            #expect(list.rows[0].values[2...4] == [nil, nil, nil])
+            #expect(list.rows[1].values[2...4].allSatisfy { $0 != nil })
+            _ = try await writer.run("rollback", rowLimit: 1)
+        }
+    }
+
     /// Behind a pooler the server's session outlives ours.
     @Test func nothingIsLeftInTheSession() async throws {
         let connection = try await driver.connect(try #require(TestServer.shared).settings)

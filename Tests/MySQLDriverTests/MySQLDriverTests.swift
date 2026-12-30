@@ -2579,6 +2579,53 @@ struct MySQLPlanTests {
             #expect(missing?.isMessageFreeOfValues == true)
         }
     }
+
+    @Test func aDatabasesTablesAreListedAtOnce() async throws {
+        let more = [
+            "create table bare (id int auto_increment primary key) auto_increment = 40 collate utf8mb4_bin",
+            "create table old (a int) engine = MyISAM", "create view seen as select * from orders",
+            "analyze table orders, bare, old",
+        ]
+        try await looking(in: "listed", more) { (writer, looker) async throws in
+            await #expect(throws: DatabaseError.self) { try await writer.tables(inSchema: nil) }
+            let list = try await looker.tables(inSchema: nil)
+            #expect(list.columns.map(\.name) == [
+                "Engine", "Rows", "Data size", "Index size", "Free space", "Collation", "Next auto-increment", "Created",
+            ])
+            #expect(list.columns.map(\.kind) == [.text, .estimate, .bytes, .bytes, .bytes, .text, .number, .text])
+            #expect(list.rows.map(\.table) == ["bare", "digits", "old", "orders"].map { CatalogObject(kind: .table, name: $0) })
+            let (bare, old, bought) = (list.rows[0].values, list.rows[2].values, list.rows[3].values)
+            #expect(bare[0] == "InnoDB" && bare[1] == "0" && bare[5] == "utf8mb4_bin" && bare[6] == "40")
+            #expect(old[0] == "MyISAM")
+            #expect((5000...20000).contains(Int(bought[1] ?? "") ?? 0) && (Int(bought[2] ?? "") ?? 0) > 500_000)
+            #expect(list.rows.allSatisfy { $0.values[7]?.contains(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/) == true })
+        }
+    }
+
+    /// Whoever has it locked would keep all the others from being listed.
+    @Test func aLockedTableIsListed() async throws {
+        try await looking(
+            in: "listed_locks", limits: ReadLimits(seconds: 15, lockSeconds: 1), ["create table free (a int)"]
+        ) { (writer, looker) async throws in
+            _ = try await writer.run("lock tables orders write", rowLimit: 1)
+            #expect(try await looker.tables(inSchema: nil).rows.map(\.table.name) == ["digits", "free", "orders"])
+            _ = try await writer.run("unlock tables", rowLimit: 1)
+
+            // One that waits to change it, behind a transaction that has read it.
+            _ = try await writer.run("start transaction; select * from orders limit 1", rowLimit: 1)
+            var settings = try #require(TestServer.shared).settings
+            settings["database"] = "listed_locks"
+            let changer = try await driver.connect(settings)
+            let change = Task { try await changer.run("alter table orders add more int", rowLimit: 1) }
+            let waiting = "select count(*) from information_schema.PROCESSLIST where STATE like 'Waiting for table metadata%' and DB = 'listed_locks'"
+            for _ in 0..<500 where try await value(waiting, writer) != "1" { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(try await value(waiting, writer) == "1")
+            #expect(try await looker.tables(inSchema: nil).rows.map(\.table.name) == ["digits", "free", "orders"])
+            _ = try await writer.run("rollback", rowLimit: 1)
+            _ = try await change.value
+            await changer.close()
+        }
+    }
 }
 
 @Suite struct MySQLTableNamesTests {

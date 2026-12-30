@@ -113,7 +113,7 @@ private struct MemoryDriver: DatabaseDriver {
     /// connection that could still change something.
     @Test func aDriverWithoutPlansSaysSo() async throws {
         let driver = MemoryDriver(tables: [:])
-        #expect(driver.capabilities.planning == nil && !driver.capabilities.hasTableStatistics)
+        #expect(driver.capabilities.planning == nil && !driver.capabilities.hasTableStatistics && !driver.capabilities.hasTableList)
         let connection = try await driver.connect(ConnectionSettings(["name": "pantry"]))
         let error = await #expect(throws: DatabaseError.self) { try await connection.restrict(to: ReadLimits()) }
         #expect(error?.isMessageFreeOfValues == true)
@@ -121,6 +121,7 @@ private struct MemoryDriver: DatabaseDriver {
         await #expect(throws: DatabaseError.self) {
             try await connection.statistics(of: CatalogObject(kind: .table, name: "fruit"))
         }
+        await #expect(throws: DatabaseError.self) { try await connection.tables(inSchema: nil) }
     }
 
     @Test func anErrorSaysWhereInTheQueryItIs() async throws {

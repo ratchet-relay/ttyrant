@@ -2231,8 +2231,9 @@ final class GridCell: NSView {
 
     override var isFlipped: Bool { true }
 
-    func show(_ string: String, font: NSFont, color: NSColor) {
+    func show(_ string: String, font: NSFont, color: NSColor, alignment: NSTextAlignment = .left) {
         let style = NSMutableParagraphStyle()
+        style.alignment = alignment
         style.lineBreakMode = .byTruncatingTail
         text = NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
         lineHeight = Self.lineHeight(for: font)
@@ -2251,6 +2252,7 @@ final class GridCell: NSView {
 }
 
 /// A column header of the result grid: its title inset like the cells below it, in the grid's font.
+/// Its `tag` says that the rows are sorted by it: 1 from the least up, -1 from the most down.
 /// It keeps its font and color in the cell's own `font` and `textColor`, never in Swift stored
 /// properties: AppKit copies cells with `NSCopyObject`, which does not retain those, and a
 /// copy drawn later (the header redraws when the app goes to the background) crashed.
@@ -2259,12 +2261,16 @@ final class GridHeaderCell: NSTableHeaderCell {
         NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
     }
 
+    /// What follows the title of a column with this `tag`.
+    static func arrow(_ tag: Int) -> String { tag == 0 ? "" : tag > 0 ? " ▲" : " ▼" }
+
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
         let style = NSMutableParagraphStyle()
+        style.alignment = alignment
         style.lineBreakMode = .byTruncatingTail
         let titleFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         let title = NSAttributedString(
-            string: stringValue,
+            string: stringValue + Self.arrow(tag),
             attributes: [.font: titleFont, .foregroundColor: textColor ?? .headerTextColor, .paragraphStyle: style])
         let lineHeight = GridCell.lineHeight(for: titleFont)
         let rect = NSRect(x: cellFrame.minX + GridCell.padding.width, y: (cellFrame.midY - lineHeight / 2).rounded(),
@@ -2292,7 +2298,7 @@ final class GridRowView: NSTableRowView {
 }
 
 /// Command-C copies the selected rows, whole, as tab-separated text.
-final class ResultTableView: NSTableView {
+class ResultTableView: NSTableView {
     var rows: ((IndexSet) -> [[String?]])?
 
     @objc func copy(_ sender: Any?) {

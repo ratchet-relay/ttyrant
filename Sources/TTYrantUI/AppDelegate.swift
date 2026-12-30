@@ -764,6 +764,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controllers.contains { $0.reveal(design: place) }
     }
 
+    /// The same, of a list of tables.
+    func reveal(tableList place: TableListPlace) -> Bool {
+        controllers.contains { $0.reveal(tableList: place) }
+    }
+
     /// The same, of a function or a procedure.
     func reveal(routine place: RoutinePlace) -> Bool {
         controllers.contains { $0.reveal(routine: place) }

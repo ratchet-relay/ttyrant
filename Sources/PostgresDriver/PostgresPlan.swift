@@ -103,6 +103,94 @@ extension PostgresConnection {
             rowCount: row.first.flatMap { $0 }.flatMap(Int.init), bytes: row.last.flatMap { $0 }.flatMap(Int.init))
     }
 
+    // MARK: The list of tables
+
+    /// The sizes of a table wait for whoever has it locked, or is waiting to,
+    /// and one table would then keep the whole list from being read. So one
+    /// locked that way is not measured. Its rows are those last counted.
+    func tables(inSchema schema: String?) async throws -> TableList {
+        let schema = schema.map(Self.literal) ?? "pg_catalog.current_schema()"
+        return try await reading {
+            try self.checkIsRestricted()
+            let found = try self.withFullNames(find: { try self.rows("select \(schema)").first?.first ?? nil }) { name in
+                try self.rows(Self.listOfTables(inSchema: name.map(Self.literal) ?? "null"))
+            }
+            return TableList(
+                columns: [
+                    .init("Type"), .init("Rows", .estimate), .init("Total size", .bytes), .init("Table size", .bytes),
+                    .init("Index size", .bytes), .init("Owner"), .init("Partition of"), .init("Comment"),
+                ],
+                rows: found.compactMap { row in
+                    guard let schema = row[0], let name = row[1] else { return nil }
+                    let kind: CatalogObject.Kind = row[2] == "foreign" ? .foreignTable : .table
+                    return .init(table: CatalogObject(kind: kind, schema: schema, name: name), values: Array(row[2...]))
+                })
+        }
+    }
+
+    /// Rows are counted as in `statistics(ofRelation:)`. A partitioned table
+    /// has the sum of its partitions, and no sum when one is not known.
+    private static func listOfTables(inSchema schema: String) -> String {
+        """
+        with recursive listed as (
+            select c.oid, c.relname, c.relkind, c.relowner, c.relispartition, n.nspname
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = \(schema) and c.relkind in ('r', 'p', 'f')
+        ), tree(root, oid) as (
+            select oid, oid from listed
+            union all
+            select tree.root, i.inhrelid from tree join pg_inherits i on i.inhparent = tree.oid
+                join pg_class c on c.oid = i.inhrelid where c.relispartition
+        ), locked as (
+            select l.relation as oid from pg_locks l
+            where l.locktype = 'relation' and l.mode = 'AccessExclusiveLock' and l.relation is not null
+                and l.database = (select oid from pg_database where datname = current_database())
+        ), closed as (
+            select oid from locked
+            union select i.indrelid from pg_index i join locked on locked.oid = i.indexrelid
+            union select c.oid from pg_class c join locked on locked.oid = c.reltoastrelid
+            union select c.oid from pg_class c join pg_index i on i.indrelid = c.reltoastrelid
+                join locked on locked.oid = i.indexrelid
+        ), part as (
+            select c.oid, c.relkind, c.reltuples::float8 as tuples, c.relpages,
+                   case when c.relkind = 'r' and closed.oid is null then pg_relation_size(c.oid) end as size,
+                   case when c.relkind = 'r' and closed.oid is null then pg_table_size(c.oid) end as data,
+                   case when c.relkind = 'r' and closed.oid is null then pg_indexes_size(c.oid) end as indexes
+            from (select distinct oid from tree) t join pg_class c on c.oid = t.oid
+                left join closed on closed.oid = c.oid
+            where c.relkind <> 'p'
+        ), counted as (
+            select oid, data, indexes,
+                   case when size = 0 then 0
+                        when tuples < 0 then null
+                        when relkind = 'f' then nullif(tuples, 0)
+                        when relpages > 0
+                            then case when size is null then tuples
+                                      else tuples / relpages * (size / current_setting('block_size')::float8) end
+                   end as count
+            from part
+        ), summed as (
+            select tree.root,
+                   case when count(c.oid) = count(c.count) then round(coalesce(sum(c.count), 0))::bigint end as count,
+                   case when count(c.oid) = count(c.data) then coalesce(sum(c.data), 0)::bigint end as data,
+                   case when count(c.oid) = count(c.indexes) then coalesce(sum(c.indexes), 0)::bigint end as indexes
+            from tree left join counted c on c.oid = tree.oid
+            group by tree.root
+        )
+        select l.nspname, l.relname,
+               case l.relkind when 'p' then 'partitioned' when 'f' then 'foreign' else 'normal' end,
+               s.count, s.data + s.indexes, s.data, s.indexes, pg_get_userbyid(l.relowner),
+               case when l.relispartition then (
+                   select case when n.nspname = l.nspname then p.relname::text else n.nspname || '.' || p.relname end
+                   from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_namespace n on n.oid = p.relnamespace
+                   where i.inhrelid = l.oid
+               ) end,
+               obj_description(l.oid, 'pg_class')
+        from listed l join summed s on s.root = l.oid
+        order by l.relname
+        """
+    }
+
     // MARK: Plans
 
     func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {

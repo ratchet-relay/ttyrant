@@ -86,6 +86,35 @@ extension MySQLConnection {
         }
     }
 
+    // MARK: The list of tables
+
+    /// The schema is the database here, so there is none to name.
+    func tables(inSchema schema: String?) async throws -> TableList {
+        try await reading {
+            try self.checkIsRestricted()
+            let schema = schema.map(Self.literal) ?? "DATABASE()"
+            let columns: [(column: TableList.Column, field: String)] = [
+                (.init("Engine"), "ENGINE"), (.init("Rows", .estimate), "TABLE_ROWS"),
+                (.init("Data size", .bytes), "DATA_LENGTH"), (.init("Index size", .bytes), "INDEX_LENGTH"),
+                (.init("Free space", .bytes), "DATA_FREE"), (.init("Collation"), "TABLE_COLLATION"),
+                (.init("Next auto-increment", .number), "AUTO_INCREMENT"), (.init("Created"), "CREATE_TIME"),
+            ]
+            // Views as the tree tells them: the server's own say `SYSTEM VIEW`.
+            let found = try self.records(
+                """
+                SELECT TABLE_NAME, \(columns.map(\.field).joined(separator: ", ")) FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA = \(schema) AND TABLE_TYPE NOT LIKE '%VIEW' ORDER BY TABLE_NAME
+                """)
+            return TableList(
+                columns: columns.map(\.column),
+                rows: found.compactMap { record in
+                    record["TABLE_NAME"].map { name in
+                        .init(table: CatalogObject(kind: .table, name: name), values: columns.map { record[$0.field] })
+                    }
+                })
+        }
+    }
+
     // MARK: Plans
 
     func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {

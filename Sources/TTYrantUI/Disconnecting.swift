@@ -2,7 +2,7 @@ import AppKit
 import TTYrantKit
 
 /// Turning off a saved connection, or one of its databases, or removing it:
-/// the query and designer tabs on it close first, in every window, and each is
+/// the query, designer and table list tabs on it close first, in every window, and each is
 /// asked about before any of them goes.
 @MainActor
 struct Disconnecting {
