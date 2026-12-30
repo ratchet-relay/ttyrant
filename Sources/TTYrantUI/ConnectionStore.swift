@@ -117,6 +117,8 @@ final class ConnectionStore {
         case loading
         case loaded([CatalogNode])
         case failed(String)
+        /// The driver has none to read, and why. Nothing went wrong.
+        case unavailable(String)
     }
 
     /// The catalog key for a driver without databases.
@@ -367,7 +369,7 @@ final class ConnectionStore {
             if case .failed = known {} else { return }
         }
         guard driver.capabilities.hasCatalog else {
-            catalogs[id, default: [:]][key] = .failed("\(driver.name) databases cannot be browsed yet.")
+            catalogs[id, default: [:]][key] = .unavailable("\(driver.name) databases cannot be browsed yet.")
             return
         }
         catalogs[id, default: [:]][key] = .loading

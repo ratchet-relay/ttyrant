@@ -322,7 +322,7 @@ final class ConnectionsPanelModel: HistoryPanel {
             then(nodes)
         case (.connected, nil):
             store.loadCatalog(id, database: database)
-        case (.disconnected, _), (.failed, _), (_, .failed?):
+        case (.disconnected, _), (.failed, _), (_, .failed?), (_, .unavailable?):
             waiting.isOver = true
         default:
             break
@@ -573,6 +573,12 @@ private struct TreeRowView: View {
             FailureRow(depth: row.depth, message: message) {
                 Button("Retry") { model.store.loadCatalog(row.connection, database: row.database) }
             }
+        case .notReadable(let message):
+            Text(message)
+                .foregroundStyle(Color.part(.faintText))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, indent(row.depth))
+                .padding(.vertical, 4)
         case .nothing:
             Text("Nothing here")
                 .foregroundStyle(Color.part(.faintText))
@@ -678,7 +684,7 @@ private struct DatabaseRow: View {
         case .loaded?: .on
         case .failed?: .failed
         case .loading?: .busy
-        case nil: model.store.isLive(connection, database: database) ? .on : .off
+        case .unavailable?, nil: model.store.isLive(connection, database: database) ? .on : .off
         }
     }
 

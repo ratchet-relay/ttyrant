@@ -724,7 +724,7 @@ final class QueryPane: NSObject, Pane {
         guard ownNames?.target != place, readFor.map({ $0.target != place || $0.connection != saved }) ?? true else { return }
         switch panelCatalog {
         case .loading, .loaded: return
-        case .failed, nil: break
+        case .failed, .unavailable, nil: break
         }
         readFor = (place, saved)
         // One the panel failed to read is left as it shows.
@@ -750,7 +750,7 @@ final class QueryPane: NSObject, Pane {
         guard driver.capabilities.hasCatalog else { return }
         switch panelCatalog {
         case .loading, .loaded: return
-        case .failed, nil: break
+        case .failed, .unavailable, nil: break
         }
         guard sql.assistance.usesNames, readingNames?.key != key else { return }
         if let ownNames, ownNames.key == key, ownNames.target == namesTarget, !ownNames.isStale { return }

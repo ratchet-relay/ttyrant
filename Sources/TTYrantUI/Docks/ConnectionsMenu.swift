@@ -90,7 +90,7 @@ extension ConnectionsPanelModel {
                     [copyName(row)] + queryInFinder(query),
                     [refresh(row)],
                 ]
-            case .connecting, .connectionFailed, .reading, .readingFailed, .nothing: []
+            case .connecting, .connectionFailed, .reading, .readingFailed, .notReadable, .nothing: []
             }
         return groups.filter { !$0.isEmpty }
     }
@@ -139,7 +139,7 @@ extension ConnectionsPanelModel {
             switch catalog {
             case .loaded?, .loading?: false
             case .failed?: true
-            case nil: !store.isLive(id, database: name)
+            case .unavailable?, nil: !store.isLive(id, database: name)
             }
         // With schemas, a table is created in one of those.
         let makesTables = !hasSchemas(id) && creatable(in: .tables, database: name, schema: nil, on: id).contains(.table)

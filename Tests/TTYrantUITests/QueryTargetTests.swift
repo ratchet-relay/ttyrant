@@ -297,8 +297,12 @@ private struct FakeServer: DatabaseDriver {
         await wait { if case .connected = store.state("b") { true } else { false } }
         let before = log.connections
         store.loadCatalog("b", database: "app")
-        #expect(store.catalog("b", database: "app") == .failed("bare databases cannot be browsed yet."))
+        #expect(store.catalog("b", database: "app") == .unavailable("bare databases cannot be browsed yet."))
         #expect(log.connections == before)
+        // As a note, not as something that failed and can be tried again.
+        panel.show("b/app", under: ["b", "b/app"])
+        #expect(panel.rows.contains { if case .notReadable = $0.content { true } else { false } })
+        #expect(!panel.rows.contains { if case .readingFailed = $0.content { true } else { false } })
     }
 
     @Test func aTabLeavesReadingToThePanelAndReadsForAURL() async throws {
