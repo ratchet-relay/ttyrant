@@ -160,9 +160,15 @@ import TTYrantKit
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
         #expect(QueryText.footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
 
-        var said = update
+        // Alone they are in the grid's place, and not here as well.
+        var only = update
+        only.messages = [ServerMessage(text: "one\ntwo")]
+        #expect(QueryText.footer(only, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+        let stops = DatabaseError(kind: .query, message: "oops", resultsBefore: [only, only])
+        #expect(QueryText.footer(stops, in: "x", after: "", shown: 1) == "oops\none\ntwo")
+        var said = rows
         said.messages = [ServerMessage(text: "one\ntwo")]
-        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s\none\ntwo")
+        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)) == "1 row · 1.50 s\none\ntwo")
         said.messages = (1...10).map { ServerMessage(text: "\($0)") }
         #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).hasSuffix("\n7\nand 3 more lines"))
         #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).split(separator: "\n").count == QueryText.footerLines)

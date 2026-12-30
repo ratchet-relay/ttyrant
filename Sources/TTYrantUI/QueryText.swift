@@ -111,7 +111,10 @@ enum QueryText {
             .map { errorMark($0, in: text) }
     }
 
-    /// The line under the grid for one result.
+    /// Whether what the server said is all a result has, so that it is shown where rows would be.
+    static func isOnlyMessages(_ result: QueryResult) -> Bool { result.columns.isEmpty && !result.messages.isEmpty }
+
+    /// The line under the grid for one result, and what the server said with its rows.
     static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration) -> String {
         var parts: [String] = []
         if !result.columns.isEmpty {
@@ -125,14 +128,16 @@ enum QueryText {
             parts.append(result.status.isEmpty ? "Done" : result.status)
         }
         parts.append(time(elapsed))
-        return ([parts.joined(separator: " · ")] + messageLines(result.messages, room: footerLines - 1)).joined(separator: "\n")
+        return ([parts.joined(separator: " · ")] + messageLines(isOnlyMessages(result) ? [] : result.messages, room: footerLines - 1)).joined(separator: "\n")
     }
 
     /// The same for an error, with what the server said besides it: the error stands where a result would show that.
-    static func footer(_ error: DatabaseError, in sql: String, after before: String) -> String {
+    /// `shown` is which of its results the grid shows, whose messages may be there.
+    static func footer(_ error: DatabaseError, in sql: String, after before: String, shown: Int? = nil) -> String {
         let text = describe(error, in: sql, after: before)
         let used = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-        let said = messageLines(error.resultsBefore.flatMap(\.messages), room: max(footerLines - used, 2))
+        let others = error.resultsBefore.enumerated().filter { $0.offset != shown || !isOnlyMessages($0.element) }.map(\.element)
+        let said = messageLines(others.flatMap(\.messages), room: max(footerLines - used, 2))
         return ([text] + said).joined(separator: "\n")
     }
 

@@ -76,6 +76,11 @@ private struct FakeServer: DatabaseDriver {
             switch words.first {
             case "schema": schema = words[1]
             case "use": now = words[1]
+            case "print":
+                var said = QueryResult(status: "Done")
+                said.messages = (1...12).map { ServerMessage(text: "step \($0)") } + [ServerMessage(level: .error, text: "bad")]
+                return [said]
+            case "rows": return [QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]])]
             // A table only `public` has.
             case "orders" where schema != "public":
                 throw DatabaseError(kind: .query, message: "no orders", position: 1)
@@ -173,6 +178,22 @@ private struct FakeServer: DatabaseDriver {
         model.choose(connection: "f")
         await wait { model.query.database != nil }
         #expect(model.query.schema == nil && model.place.problem == nil)
+    }
+
+    /// All that a script prints is there to read, where the rows would be.
+    @Test func whatIsPrintedTakesTheGridsPlace() async {
+        let pane = pane(["connection": "t"])
+        #expect(pane.messages.scrollView.isHidden)
+        await run("print", in: pane)
+        #expect(pane.messages.text == ((1...12).map { "step \($0)" } + ["bad"]).joined(separator: "\n"))
+        #expect(!pane.messages.scrollView.isHidden)
+        await run("rows", in: pane)
+        #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+        // An error with no results before it leaves none of the last run's.
+        await run("print", in: pane)
+        await run("schema sales", in: pane)
+        await run("orders", in: pane)
+        #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
     }
 
     /// Another login can have another schema, and one kept from before would fail every run.

@@ -158,6 +158,8 @@ final class QueryPane: NSObject, Pane {
     private let grid = ResultGrid()
     /// In the grid's place after Explain, until the next run.
     private let planOutline = PlanOutline()
+    /// The same for what the server said, when a result is only that.
+    let messages = MessageText()
     /// A plan is being made: Cancel stops its task, not the tab's session.
     private var isPlanning = false
     private var resultsTable: StackedView?
@@ -346,6 +348,7 @@ final class QueryPane: NSObject, Pane {
         viewStatement.apply(font: appearance.font, text: text, background: editor.backgroundColor)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         planOutline.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
+        messages.apply(font: appearance.appFont, text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
         exportButton.style(text: text)
@@ -601,8 +604,23 @@ final class QueryPane: NSObject, Pane {
     private func showPlan(_ plan: QueryPlan?) {
         planOutline.show(plan)
         planOutline.scrollView.isHidden = plan == nil
-        grid.scrollView.isHidden = plan != nil
-        toolbar?.isHidden = plan != nil
+        placeGrid(beside: plan == nil ? nil : planOutline.scrollView)
+    }
+
+    /// Shows a result: its rows, or in their place what the server said when that is all there is.
+    private func showInGrid(_ result: QueryResult?) {
+        grid.show(result?.columns.isEmpty == false ? result : nil)
+        let said = result.flatMap { QueryText.isOnlyMessages($0) ? $0.messages : nil }
+        messages.show(said ?? [])
+        placeGrid(beside: said == nil ? nil : messages.scrollView)
+    }
+
+    /// One at a time is shown: the grid with its buttons, or `other` in its place.
+    private func placeGrid(beside other: NSScrollView?) {
+        planOutline.scrollView.isHidden = other !== planOutline.scrollView
+        messages.scrollView.isHidden = other !== messages.scrollView
+        grid.scrollView.isHidden = other != nil
+        toolbar?.isHidden = other != nil
         resultsTable?.needsLayout = true
     }
 
@@ -927,12 +945,12 @@ final class QueryPane: NSObject, Pane {
     @objc private func showPickedResult() {
         let index = resultPicker.indexOfSelectedItem
         guard results.indices.contains(index) else {
-            grid.show(nil)
+            showInGrid(nil)
             say("Nothing came back · \(QueryText.time(elapsed))")
             return
         }
         let result = results[index]
-        grid.show(result.columns.isEmpty ? nil : result)
+        showInGrid(result)
         say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
     }
 
@@ -952,9 +970,9 @@ final class QueryPane: NSObject, Pane {
             results = []
             resultPicker.isHidden = true
             relayoutBottom()
-            grid.show(nil)
+            showInGrid(nil)
         }
-        say(QueryText.footer(error, in: sql, after: before))
+        say(QueryText.footer(error, in: sql, after: before, shown: error.resultsBefore.isEmpty ? nil : resultPicker.indexOfSelectedItem))
         if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
             dropConnection()
@@ -1582,7 +1600,8 @@ final class QueryPane: NSObject, Pane {
         let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [statusLabel], spacing: 10)
 
         planOutline.scrollView.isHidden = true
-        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView]))
+        messages.scrollView.isHidden = true
+        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView, messages.scrollView]))
         resultsTable = table
         // The grid runs to the pane's edges; the rows around it keep the padding.
         let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
@@ -1817,6 +1836,52 @@ final class LayeredView: NSView {
     override func layout() {
         super.layout()
         for view in subviews { view.frame = bounds }
+    }
+}
+
+/// What the server said, to scroll, select and copy: each message on a line of its own, errors in red.
+@MainActor
+final class MessageText {
+    let scrollView = NSTextView.scrollableTextView()
+    private var textColor = NSColor.textColor
+    private var font = NSFont.systemFont(ofSize: 12)
+    private var shown: [ServerMessage] = []
+
+    private var textView: NSTextView? { scrollView.documentView as? NSTextView }
+    var text: String { textView?.string ?? "" }
+
+    init() {
+        scrollView.borderType = .noBorder
+        textView?.isEditable = false
+        textView?.isRichText = false
+        textView?.usesFindBar = true
+        textView?.layoutManager?.allowsNonContiguousLayout = true
+        textView?.textContainerInset = NSSize(width: PaddedView.padding - 5, height: 6)
+        textView?.setAccessibilityLabel("Messages")
+    }
+
+    func apply(font: NSFont, text: NSColor, background: NSColor) {
+        (self.font, textColor) = (font, text)
+        scrollView.backgroundColor = background
+        textView?.backgroundColor = background
+        fill()
+    }
+
+    func show(_ messages: [ServerMessage]) {
+        guard messages != shown else { return }
+        shown = messages
+        fill()
+        textView?.scroll(.zero)
+    }
+
+    private func fill() {
+        let text = NSMutableAttributedString()
+        for (number, message) in shown.enumerated() {
+            text.append(NSAttributedString(string: (number == 0 ? "" : "\n") + message.text, attributes: [
+                .font: font, .foregroundColor: message.level == .error ? NSColor.systemRed : textColor,
+            ]))
+        }
+        textView?.textStorage?.setAttributedString(text)
     }
 }
 
