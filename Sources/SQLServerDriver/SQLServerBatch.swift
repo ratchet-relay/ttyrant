@@ -147,7 +147,9 @@ extension SQLServerBatch {
     private var queries: Int {
         let outer = words.filter { !$0.isNested }.map(\.text)
         return outer.indices.count { index in
-            outer[index] == "select" && !(index > 0 && ["union", "all", "except", "intersect"].contains(outer[index - 1]))
+            guard outer[index] == "select" else { return false }
+            let before = outer[..<index].suffix(2)
+            return !["union", "except", "intersect"].contains(before.last) && Array(before) != ["union", "all"]
         }
     }
 

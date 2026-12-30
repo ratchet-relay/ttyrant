@@ -166,7 +166,7 @@ import Testing
     @Test func aFileForSQLServerHasBatchesAndSetsIdentities() throws {
         let columns: [QueryResult.Column] = [.init(name: "id", typeName: "int", isIdentity: true), .init(name: "v", typeName: "int")]
         let some = try inserts(columns, [[["1", "2"], ["3", "4"]]], rows: 1, driver: SQLServerDriver())
-        let set = "IF OBJECTPROPERTY(OBJECT_ID(N't'), 'TableHasIdentity') = 1 SET IDENTITY_INSERT t"
+        let set = "IF COLUMNPROPERTY(OBJECT_ID(N't'), N'id', 'IsIdentity') = 1 SET IDENTITY_INSERT t"
         #expect(some == "BEFORE;\n\n\(set) ON;\n\nINSERT INTO t (id, v) VALUES\n(1, 2);\n\nINSERT INTO t (id, v) VALUES\n(3, 4);\n\n\(set) OFF;\n\nAFTER;\n")
         let rows = (0..<2500).map { ["\($0)", "1"] as [String?] }
         let many = try inserts(columns, [rows], rows: 300, driver: SQLServerDriver())
@@ -216,6 +216,10 @@ import Testing
         let columns: [QueryResult.Column] = [.init(name: "id", typeName: "int"), .init(name: "r", typeName: "rowversion", refusesValues: true)]
         #expect(try inserts(columns, [[["1", "0x01"]]], rows: 5, driver: SQLServerDriver()).contains("INSERT INTO t (id) VALUES\n(1);"))
         #expect(throws: ExportFailure.self) { try self.inserts([columns[1]], [[["0x01"]]], rows: 5, driver: SQLServerDriver()) }
+        // What is known of the table itself comes first.
+        var style = InsertStyle(table: "t", driver: SQLServerDriver())
+        style.refused = ["id"]
+        #expect(style.head(columns) == "INSERT INTO t (r) VALUES\n" && style.values(["1", "0x01"], columns: columns) == "(0x01)")
     }
 
     @Test func aNameOrAStringAtTheEndIsAPartOfTheQuery() {

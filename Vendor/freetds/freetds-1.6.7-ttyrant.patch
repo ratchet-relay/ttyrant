@@ -336,6 +336,21 @@
  	tds->out_flag = TDS7_LOGIN;
  
  	current_pos = packet_size = IS_TDS72_PLUS(tds->conn) ? 86 + 8 : 86;	/* ? */
+--- a/src/tds/mem.c
++++ b/src/tds/mem.c
+@@ -888,10 +888,8 @@
+ 			if (!tds_dstr_copy(&login->server_charset, locale->server_charset))
+ 				return NULL;
+ 	}
+-	if (tds_dstr_isempty(&login->language)) {
+-		if (!tds_dstr_copy(&login->language, TDS_DEF_LANG))
+-			return NULL;
+-	}
++	/* Changed for TTYrant, 2026-12-30: no language is asked for, so that the server uses the
++	 * login's own. This asked for us_english, and dates were read as month, day, year. */
+ 	memset(hostname, '\0', sizeof(hostname));
+ 	gethostname(hostname, sizeof(hostname));
+ 	hostname[sizeof(hostname) - 1] = '\0';	/* make sure it's terminated */
 --- a/src/tds/net.c
 +++ b/src/tds/net.c
 @@ -656,7 +656,9 @@

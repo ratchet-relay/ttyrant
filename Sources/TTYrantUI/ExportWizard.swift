@@ -285,6 +285,8 @@ final class ExportWizardModel {
             rows = "SELECT \(selected.joined(separator: ", ")) FROM "
                 + QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
         }
+        // A table's own query, above, has left them out already.
+        if table == nil { style.refused = try await connection.columnsRefusingValues(in: style.table).map { Set($0.map { $0.lowercased() }) } }
         writer?.inserts = style
         try writer?.write(script: session.opening)
         if let table, table.includesStructure {

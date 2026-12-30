@@ -133,6 +133,8 @@ import TTYrantKit
         "update statistics t\nset| nocount on", "grant select on t to u\nselect| 1", "dbcc checkident (t, reseed, 0)\nselect| 1", "select * into n from t\nselect| * from n",
         "sel|ect 1\nselect * into n from t", "sel|ect * from orders\n\nrollback", "sel|ect * from orders\ncommit tran", "rollback\nselect| 1", "commit\nselect| 1",
         "begin tran\nselect| 1", "sel|ect 1\nbegin transaction", "sel|ect 1\nsave tran a", "if @x = 1 rollback\nselect| 1",
+        "alter table t nocheck constraint all\nselect| * from t", "alter table t with check check constraint all\nselect| 1", "alter table t disable trigger all\nselect| 1",
+        "sel|ect * from t\nif @@rowcount = 0 print 'none' else delete from t", "sel|ect 1\nif @x = 1 print 'a' else begin delete t end",
     ])
     func aQueryDoesNotRunWithAChangeBesideIt(script: String) throws {
         #expect(try atCursor(script, .sqlServer) == .partOfBatch)
@@ -143,7 +145,7 @@ import TTYrantKit
         "with a as (select 1 x) update| a set x = 2", "update| t set a = 1 from t join u on t.i = u.i", "delete| t output deleted.i into @d where i = 1",
         "alter| database d set single_user with rollback immediate", "alter| table t set (lock_escalation = auto)", "alter| index i on t set (allow_page_locks = on)",
         "alter| table t add constraint c foreign key (a) references u (a) on delete set null on update cascade", "create| table t with (heap) as select * from u",
-        "if @@error <> 0 roll|back", "if @x = 1 com|mit else rollback", "if @x = 1 delete a else sel|ect 1", "if @x = 1 delete a else begin select| 1 end", "begin| tran", "comm|it tran a",
+        "if @@error <> 0 roll|back", "if @x = 1 com|mit else rollback", "if @x = 1 delete a else sel|ect 1", "if @x = 1 upd|ate t set a = 1 else insert t values (1)", "sel|ect all a from t", "if @x = 1 delete a else begin select| 1 end", "begin| tran", "comm|it tran a",
         "sel|ect * into n from t union all select * from u", "select| 1\nselect 2", "declare @x int\nset @x = 1\nselect| @x", "sp_help| 't'", "select| a from t order by a offset 0 rows fetch next 5 rows only",
         "merge| t using u on 1 = 1 when matched and a = 1 then update set a = 1 when matched then update set a = 2;",
     ])

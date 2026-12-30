@@ -86,9 +86,9 @@ public protocol DatabaseDriver: Sendable {
     /// whole table's rows, which may refer to each other in any order.
     func insertSession(copyingTable: Bool) -> InsertSession
 
-    /// What goes around the INSERTs into `table`, written as SQL, when they give values to an
-    /// identity column of a query's result; nil when nothing is needed.
-    func givingIdentities(to table: String) -> (before: String, after: String)?
+    /// What goes around the INSERTs into `table`, written as SQL, when they give values to `columns`, which are
+    /// identity columns of a query's result; nil when nothing is needed.
+    func givingIdentities(to table: String, columns: [String]) -> (before: String, after: String)?
 
     /// A value of a result as SQL, its type named as `QueryResult.Column`
     /// does; nil is NULL.
@@ -157,6 +157,10 @@ public protocol DatabaseConnection: Sendable {
     /// did before and does after stands. Where the statements after it could
     /// not run, the result says so in `skippedRest` or `mayHaveSkippedRest`.
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
+
+    /// The columns of `table`, written as SQL, that an INSERT has to leave out, as the server fills them in. Nil
+    /// when there is no such table here, or it is not known: then `QueryResult.Column.refusesValues` tells.
+    func columnsRefusingValues(in table: String) async throws -> Set<String>?
 
     /// Runs one maintenance statement, handing over what the server says as
     /// it says it, from any thread. One it reports on in rows can end without
@@ -290,6 +294,7 @@ extension DatabaseConnection {
     public func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
         _ = try await run(sql, rowLimit: 1)
     }
+    public func columnsRefusingValues(in table: String) async throws -> Set<String>? { nil }
     public var database: String? { nil }
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }

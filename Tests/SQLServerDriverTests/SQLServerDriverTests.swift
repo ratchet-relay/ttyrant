@@ -37,6 +37,11 @@ private final class SilencingProxy: Sendable {
     let port: UInt16
     private let listener: Int32
     private let isSilent = Mutex(false)
+    /// Whether it does not even read what is sent.
+    private let isBlocked = Mutex(false)
+    private let holds = Mutex(false)
+    /// Whether it has been sent something that it does not pass on.
+    var isHolding: Bool { holds.withLock { $0 } }
 
     init(to server: ConnectionSettings) throws {
         func address(_ port: UInt16) -> sockaddr_in {
@@ -64,6 +69,10 @@ private final class SilencingProxy: Sendable {
                 Thread.detachNewThread { [self] in
                     var buffer = [UInt8](repeating: 0, count: 65536)
                     while case let count = read(from, &buffer, buffer.count), count > 0 {
+                        while isBlocked.withLock({ $0 }) {
+                            holds.withLock { $0 = true }
+                            usleep(50_000)
+                        }
                         if isSilent.withLock({ $0 }) { continue }
                         guard write(to, buffer, count) == count else { break }
                     }
@@ -74,7 +83,11 @@ private final class SilencingProxy: Sendable {
     }
 
     func silence() { isSilent.withLock { $0 = true } }
-    func close() { Darwin.close(listener) }
+    func block() { isBlocked.withLock { $0 = true } }
+    func close() {
+        isBlocked.withLock { $0 = false }
+        Darwin.close(listener)
+    }
 }
 
 @Suite(.enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
@@ -426,6 +439,80 @@ struct SQLServerDriverTests {
         #expect(ContinuousClock.now - start < .seconds(15))
     }
 
+    /// One that takes nothing more either, while a batch is on its way.
+    @Test(arguments: Servers.all) func aStopWhileSendingEnds(_ server: String) async throws {
+        let proxy = try SilencingProxy(to: Servers.settings(server))
+        defer { proxy.close() }
+        let connection = try await connect(server) { $0["host"] = "127.0.0.1"; $0["port"] = String(proxy.port) }
+        proxy.block()
+        let running = Task { await failure(connection, "select 1 -- " + String(repeating: "x", count: 1_500_000)) }
+        while !proxy.isHolding { try await Task.sleep(for: .milliseconds(20)) }
+        let start = ContinuousClock.now
+        connection.cancel()
+        #expect(await running.value?.kind == .connection)
+        #expect(ContinuousClock.now - start < .seconds(15))
+    }
+
+    /// While the driver looks for where its batches end.
+    @Test(arguments: Servers.all) func aStopBeforeALargeScriptIsSentCounts(_ server: String) async throws {
+        let connection = try await connect(server)
+        let running = Task { await failure(connection, "waitfor delay '00:00:05' -- " + String(repeating: "x", count: 8_000_000)) }
+        try await Task.sleep(for: .milliseconds(500))
+        connection.cancel()
+        #expect(await running.value?.kind == .canceled)
+    }
+
+    @Test(arguments: Servers.all) func theLoginsLanguageIsKept(_ server: String) async throws {
+        let admin = try await connect(server)
+        let name = "ttyrant_l_\(UUID().uuidString.prefix(8))", password = Servers.settings(server)["password"] ?? ""
+        _ = try await admin.run("create login \(name) with password = N'\(password.replacingOccurrences(of: "'", with: "''"))', default_language = British, check_policy = off", rowLimit: 1)
+        let connection = try await connect(server) { $0["user"] = name }
+        #expect(try await connection.run("select @@language, @@datefirst, month(cast('06/05/2026' as datetime))", rowLimit: 1).first?.rows == [["British", "1", "5"]])
+        await connection.close()
+        _ = try await admin.run("drop login \(name)", rowLimit: 1)
+    }
+
+    /// Many errors in one batch: where each is, is looked for only when that is shown.
+    @Test(arguments: Servers.all) func manyFailuresAreSoonRead(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create table #t (i int primary key); insert #t values (1)", rowLimit: 1)
+        let start = ContinuousClock.now
+        let error = try #require(await failure(connection, String(repeating: "insert #t values (1) -- \(String(repeating: "x", count: 300))\n", count: 1200)))
+        #expect(error.code == "2627" && error.position == 1)
+        // With a look for each it would be minutes.
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test(arguments: Servers.all) func onlySoManyResultsAreKept(_ server: String) async throws {
+        let connection = try await connect(server)
+        let results = try await connection.run("declare @i int = 0; while @i < 3000 begin select @i as i; set @i += 1 end", rowLimit: 5)
+        #expect(results.count == 1000 && results.last?.rows == [["999"]])
+        #expect(results.last?.messages.map(\.text) == ["Only the first 1,000 results are kept. 2,000 more were left out."])
+        #expect(try await connection.run("select 7", rowLimit: 1).first?.rows == [["7"]])
+    }
+
+    @Test(arguments: Servers.all) func anInsertLeavesOutWhatTheServerFillsIn(_ server: String) async throws {
+        let connection = try await connect(server), driver = SQLServerDriver()
+        let name = "ttyrant_c_\(UUID().uuidString.prefix(8))"
+        _ = try await connection.run("""
+            use tempdb
+            GO
+            create table dbo.\(name) (Id int identity primary key, qty int, Total as qty * 2, r rowversion,
+                a datetime2 generated always as row start, b datetime2 generated always as row end, period for system_time (a, b))
+            create table \(name)_from (id int identity, v int); insert \(name)_from values (5)
+            """, rowLimit: 1)
+        #expect(try await connection.columnsRefusingValues(in: "dbo.[\(name)]") == ["Total", "r", "a", "b"])
+        #expect(try await connection.columnsRefusingValues(in: "\(name)_from") == [])
+        for none in ["nosuch", "master.dbo.\(name)", "not a 'name'"] { #expect(try await connection.columnsRefusingValues(in: none) == nil, "\(none)") }
+        // The identity of another table is a plain number here.
+        for (column, id) in [("qty", "1"), ("Id", "40")] {
+            let around = try #require(driver.givingIdentities(to: name, columns: [column]))
+            _ = try await connection.run("\(around.before)\nGO\ninsert into \(name) (\(column)) values (40);\nGO\n\(around.after)", rowLimit: 1)
+            #expect(try await connection.run("select max(Id) from \(name)", rowLimit: 1).first?.rows == [[id]], "\(column)")
+        }
+        _ = try await connection.run("drop table \(name), \(name)_from", rowLimit: 1)
+    }
+
     /// Where a count is checked before the commit.
     @Test(arguments: Servers.all) func theRowCountIsLeftInATransactionToo(_ server: String) async throws {
         let connection = try await connect(server)
@@ -671,7 +758,7 @@ struct SQLServerDriverTests {
         #expect(result.columns.map(\.isIdentity) == [true, false])
         #expect(try await connection.run("select Id + 0 as Id from \(name)", rowLimit: 5).first?.columns.first?.isIdentity == false)
         for (table, rows) in [("dbo.[\(name)]", 3), ("\(name)_plain", 1)] {
-            let around = try #require(driver.givingIdentities(to: table))
+            let around = try #require(driver.givingIdentities(to: table, columns: ["Id"]))
             // The session that goes on afterward numbers its rows again.
             _ = try await connection.run("\(around.before)\nGO\ninsert into \(table) (Id, v) values (40, 7);\nGO\n\(around.after)", rowLimit: 5)
             #expect(try await connection.run("select count(*) from \(table)", rowLimit: 1).first?.rows == [["\(rows)"]])

@@ -156,6 +156,13 @@ struct InsertStyle {
     /// Whether an identity column that refuses values has to take these.
     var overridesIdentity = false
     var driver: any DatabaseDriver
+    /// The table's columns that take no value, in lower case; nil when they are not known.
+    var refused: Set<String>?
+
+    /// Whether an INSERT gives this one a value. The result knows only of the table it came from, which can be another.
+    func writes(_ column: QueryResult.Column) -> Bool {
+        refused.map { !$0.contains(column.name.lowercased()) } ?? !column.refusesValues
+    }
 
     /// Where a statement ends whatever its rows: servers refuse one too long.
     static let sizeLimit = 1 << 20
@@ -167,12 +174,12 @@ struct InsertStyle {
     var batchEnd: String? { driver.dialect.batchSeparator.map { $0.uppercased() + "\n" } }
 
     func head(_ columns: [QueryResult.Column]) -> String {
-        let names = columns.filter { !$0.refusesValues }.map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
+        let names = columns.filter(writes).map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
         return "INSERT INTO \(table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
     }
 
     func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
-        "(" + zip(row, columns).filter { !$1.refusesValues }.map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
+        "(" + zip(row, columns).filter { writes($1) }.map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
     }
 }
 
@@ -244,7 +251,8 @@ final class ExportWriter {
                 }
             }
         }
-        if rowsWritten == 0, columns.contains(where: \.isIdentity), let around = style.driver.givingIdentities(to: style.table) {
+        let identities = rowsWritten == 0 ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
+        if !identities.isEmpty, let around = style.driver.givingIdentities(to: style.table, columns: identities) {
             text += (hasText ? "\n" : "") + around.before + "\n"
             hasText = true
             afterInserts = around.after
@@ -267,8 +275,8 @@ final class ExportWriter {
             case .json: text = "["
             case .excel: text = XLSX.sheetStart + ResultExport.xlsxRow(columns.map(\.name), columns: columns, isHeader: true)
             case .sql:
-                guard inserts != nil else { throw ExportFailure(message: "There is no table to write INSERT statements for.") }
-                let columns = columns.filter { !$0.refusesValues }
+                guard let inserts else { throw ExportFailure(message: "There is no table to write INSERT statements for.") }
+                let columns = columns.filter(inserts.writes)
                 guard !columns.isEmpty else { throw ExportFailure(message: "The query has no column an INSERT can give a value.") }
                 var seen: Set<String> = []
                 if let twice = columns.first(where: { !seen.insert($0.name.lowercased()).inserted }) {

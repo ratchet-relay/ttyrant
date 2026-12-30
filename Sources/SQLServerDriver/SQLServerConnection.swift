@@ -179,14 +179,15 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    /// With the lock held. Before the batch is sent there is nothing to stop: `dispatch` sees to it.
+    /// With the lock held. Until the batch is sent there is nothing to stop, and `dispatch` comes here again after that.
+    /// But the sending can hang as well, so the wait for the server begins at once.
     private func requestStop() {
-        guard let connection, let sentAt else { return }
-        let early = max(.zero, Self.grace - (ContinuousClock.now - sentAt))
-        if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else { dbrequestcancel(connection) }
+        guard let connection else { return }
+        let early = sentAt.map { max(.zero, Self.grace - (ContinuousClock.now - $0)) } ?? .zero
+        if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
         guard stoppedNumber != batchNumber else { return }
         stoppedNumber = batchNumber
-        // The read then ends, and the connection counts as lost.
+        // The read or the write then ends, and the connection counts as lost.
         whileThisRuns(after: early + (holdsState ? Self.patienceWithState : Self.patience)) { shutdown(dbiordesc($0), SHUT_RDWR) }
     }
 
@@ -196,7 +197,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay / .seconds(1)) { [weak self] in
             guard let self else { return }
             lock.withLock {
-                guard self.isRunning, self.sentAt != nil, self.batchNumber == number, let connection = self.connection else { return }
+                guard self.isRunning, self.batchNumber == number, let connection = self.connection else { return }
                 body(connection)
             }
         }
@@ -235,6 +236,17 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     func setSchema(_ name: String) async throws {
         guard let schema = await currentSchema(), schema != name else { return }
         throw DatabaseError(kind: .query, message: "SQL Server cannot change the schema of a session. Names without one are in \(schema).")
+    }
+
+    /// Computed columns, those of a temporal table's period and a rowversion.
+    func columnsRefusingValues(in table: String) async throws -> Set<String>? {
+        let name = SQLServerDriver.quoted(table, prefix: "N")
+        let rows = try await run("""
+            select name, case when is_computed = 1 or system_type_id = 189
+                or isnull(columnproperty(object_id, name, 'GeneratedAlwaysType'), 0) <> 0 then 1 else 0 end
+            from sys.columns where object_id = object_id(\(name)) and isnull(parsename(\(name), 3), db_name()) = db_name()
+            """, rowLimit: .max).first?.rows ?? []
+        return rows.isEmpty ? nil : Set(rows.filter { $0[1] == "1" }.compactMap { $0[0] })
     }
 
     func isInTransaction() async -> Bool {
@@ -311,6 +323,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private func start(_ stop: StopRequest) {
         lock.withLock {
             isRunning = true
+            // So that what waits for the last batch does not take this for it.
+            batchNumber += 1
             userCanceled = stop.isMade
             sentAt = nil
             holdsState = false
@@ -342,6 +356,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         let connection = try open()
         // The library would send only what is before it.
         guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
+        // Before the splitting, which takes a while for a large script: a stop meanwhile counts.
+        start(stop)
         let batches = SQLServerBatch.batches(in: sql)
         let before = session
         var gathered = Gathered()
@@ -353,7 +369,6 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         var mayAbort = session.endsTransactionWhenStopped
         var mayBeInTransaction = session.transactions > 0 || session.opensTransactions
 
-        start(stop)
         script: for (index, batch) in batches.enumerated() {
             ran.append(batch)
             mayLeave = mayLeave || batch.mayLeaveSomething
@@ -383,6 +398,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             }
         }
         finish(connection)
+        gathered.sayWhatIsLeftOut()
         var results = gathered.results
 
         leftSomething = mayLeave
@@ -421,6 +437,12 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// the first of them, counts that follow each other are put together.
     struct Gathered {
         static let mostCounts = 100
+        /// The most results it keeps. A loop without an end can give a million in a second, and the app
+        /// shows a list of them.
+        static let mostResults = 1000
+
+        private var leftOut = 0
+        var isFull: Bool { results.count >= Self.mostResults }
 
         private(set) var counts = 0
         /// How many statements the last result is for, when that is several.
@@ -430,7 +452,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         mutating func add(_ result: QueryResult) {
             guard result.columns.isEmpty, let count = result.rowsAffected else {
                 together = 0
-                results.append(result)
+                keep(result)
                 return
             }
             counts += 1
@@ -441,7 +463,21 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 return
             }
             together = 0
-            results.append(result)
+            keep(result)
+        }
+
+        /// What the server said with one that is left out goes to the last.
+        private mutating func keep(_ result: QueryResult) {
+            guard isFull else { return results.append(result) }
+            leftOut += 1
+            results[results.count - 1].messages += result.messages
+        }
+
+        /// With the last one that has rows, which is shown first.
+        mutating func sayWhatIsLeftOut() {
+            guard leftOut > 0, let last = results.lastIndex(where: { !$0.columns.isEmpty }) ?? results.indices.last else { return }
+            results[last].messages.append(ServerMessage(
+                level: .warning, text: "Only the first \(Self.mostResults.formatted()) results are kept. \(leftOut.formatted()) more were left out."))
         }
 
         static func affected(_ count: Int) -> String { "\(count) \(count == 1 ? "row" : "rows") affected" }
@@ -484,8 +520,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         var hasResult = false
         /// Whether a statement of it has come to its end.
         var isPastFirst = false
-        /// Why the connection was lost, if it was.
-        var lastError: DatabaseError?
+        /// Why the connection was lost, if it was. Where it is in the batch is only looked for then, as there can be thousands.
+        var lastError: Said.Message?
         /// Messages from before the first result.
         var early: [ServerMessage] = []
 
@@ -495,7 +531,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             for message in said.takeMessages() {
                 let isError = message.severity > 10
                 hasFailed = hasFailed || isError
-                if isError { lastError = Self.error(message, in: batch) }
+                if isError { lastError = message }
                 if isError, outcome.error == nil {
                     outcome.error = Self.error(message, in: batch)
                     continue
@@ -556,7 +592,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 status = dbnextrow(connection)
             }
             if !result.isCutShort { result.status = "\(result.rows.count) \(result.rows.count == 1 ? "row" : "rows")" }
-            if result.columns.contains(where: { $0.typeName == "sql_variant" }), !result.rows.isEmpty {
+            if result.columns.contains(where: { $0.typeName == "sql_variant" }), !result.rows.isEmpty, !gathered.isFull {
                 result.messages.append(ServerMessage(level: .warning, text: Self.variantProblem))
             }
             // One that failed before its first row did not get here: `dbresults` says so.
@@ -575,7 +611,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if isCanceled {
             outcome.error = dbdead(connection) != 0 ? Self.stoppedAndLost : canceled([])
         } else if dbdead(connection) != 0 {
-            outcome.error = Self.lost(lastError)
+            outcome.error = Self.lost(lastError.map { Self.error($0, in: batch) })
         } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) && !Self.isReplaced($0.number) }) {
             outcome.error = DatabaseError(kind: .query, message: failed.text, code: String(failed.number))
         } else if outcome.error == nil, hasFailedUnsaid {

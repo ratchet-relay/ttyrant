@@ -52,11 +52,12 @@ public struct SQLServerDriver: DatabaseDriver {
 
     public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(maxRows: 1000) }
 
-    /// Only where the table has such a column: the server refuses this for any other, which the rows can be for as well.
-    public func givingIdentities(to table: String) -> (before: String, after: String)? {
-        func set(_ value: String) -> String {
-            "IF OBJECTPROPERTY(OBJECT_ID(\(Self.quoted(table, prefix: "N"))), 'TableHasIdentity') = 1 SET IDENTITY_INSERT \(table) \(value);"
-        }
+    /// Only where one of them is the table's own identity: the server refuses this for a table without one, and then wants
+    /// a value for it. A query can give the identity of another table.
+    public func givingIdentities(to table: String, columns: [String]) -> (before: String, after: String)? {
+        let object = "OBJECT_ID(\(Self.quoted(table, prefix: "N")))"
+        let isOne = columns.map { "COLUMNPROPERTY(\(object), \(Self.quoted($0, prefix: "N")), 'IsIdentity') = 1" }.joined(separator: " OR ")
+        func set(_ value: String) -> String { "IF \(isOne) SET IDENTITY_INSERT \(table) \(value);" }
         return (set("ON"), set("OFF"))
     }
 
@@ -86,7 +87,7 @@ public struct SQLServerDriver: DatabaseDriver {
 
     /// A backslash at the end of a line joins it to the next, even in a string, so
     /// the string is broken there. As pieces it would be cut at 8,000 bytes, but for the cast.
-    private static func quoted(_ value: String, prefix: String = "") -> String {
+    static func quoted(_ value: String, prefix: String = "") -> String {
         var pieces: [[UInt8]] = [[]]
         var isAfterBackslash = false
         for byte in value.escaping(["'": "''"]).utf8 {

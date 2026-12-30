@@ -274,7 +274,8 @@ enum QueryText {
             let isChange = changing.contains(this) || beginsTransaction(index)
             guard isChange || others.contains(this) else { continue }
             switch this {
-            case "select" where ["union", "all", "except", "intersect"].contains(before) || isDefinition && before == "as": continue
+            // `union all`, but not an `all` that ends a statement: `nocheck constraint all`.
+            case "select" where ["union", "except", "intersect"].contains(before) || before == "all" && word(index - 2) == "union" || isDefinition && before == "as": continue
             case "select" where needsRows, "exec" where needsRows, "execute" where needsRows:
                 needsRows = false
                 continue
@@ -299,7 +300,9 @@ enum QueryText {
             case "execute" where before == "with" && next == "as": continue
             default: break
             }
-            if !isOpen, before != "else", !(before == "begin" && word(index - 2) == "else") {
+            // What follows an `else` is a part of its `if`, which may itself come after another statement.
+            let isBranch = before == "else" || before == "begin" && word(index - 2) == "else"
+            if !isOpen, !isBranch || isLater {
                 if isChange || changes { return true }
                 isLater = true
             }
