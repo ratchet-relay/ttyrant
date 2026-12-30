@@ -6,7 +6,7 @@ license, and all of them are compatible with the GPL-3.0.
 | Component | Version | License | Where | License text |
 |---|---|---|---|---|
 | [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) | 1.99.6, patched | MIT | `Vendor/SwiftTerm`, compiled into the app | [`Vendor/SwiftTerm/LICENSE`](Vendor/SwiftTerm/LICENSE) |
-| [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.11.1 | MIT, with notices for its bundled parts | Swift package, embedded as `Sparkle.framework` | [LICENSE at 2.11.1](https://github.com/sparkle-project/Sparkle/blob/2.11.1/LICENSE) |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.11.2 | MIT, with notices for its bundled parts | Swift package, embedded as `Sparkle.framework` | [LICENSE at 2.11.2](https://github.com/sparkle-project/Sparkle/blob/2.11.2/LICENSE) |
 | [PostgreSQL](https://www.postgresql.org) (libpq) | 18.7 | PostgreSQL License | `Vendor/libpq`, linked statically | [`Vendor/libpq/LICENSE-PostgreSQL.txt`](Vendor/libpq/LICENSE-PostgreSQL.txt) |
 | [MariaDB Connector/C](https://mariadb.com/docs/connectors/mariadb-connector-c) | 3.4.12 | LGPL-2.1-or-later, with one file under a 2-clause BSD license | `Vendor/mariadb`, linked statically | [`Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt`](Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt) |
 | [FreeTDS](https://www.freetds.org) (db-lib) | 1.6.7, patched | LGPL-2.0-or-later, with one file under the MIT license | `Vendor/freetds`, linked statically | [`Vendor/freetds/LICENSE-FreeTDS.txt`](Vendor/freetds/LICENSE-FreeTDS.txt) |
