@@ -140,6 +140,28 @@ import Testing
         #expect(rows.columns.map { $0.map { $0.readOnlyReason == nil } } == [false, false, true, false, nil])
         #expect(rows.missingFromNewRows == ["must"])
     }
+
+    @Test func onlyAShownKeyToTheTableItselfOrdersItsRows() {
+        func places(_ key: TableDescription.ForeignKey, _ names: [String?], folds: Bool = false) -> [EditableRows.OwnReference]? {
+            let description = TableDescription(
+                columns: ["id", "a", "b"].map { .init(name: $0, type: "integer", isNullable: false) },
+                primaryKey: .init(name: "pk", columns: ["id"]), foreignKeys: [key])
+            let table = CatalogObject(kind: .table, schema: "s", name: "users")
+            let made = EditableRows.editability(of: table, description, names: names, foldsNames: folds, keyProblem: { _ in nil })
+            return if case .editable(let rows) = made { rows.ownReferences } else { nil }
+        }
+        func key(_ schema: String?, _ table: String) -> TableDescription.ForeignKey {
+            .init(name: "f", columns: ["a", "b"], referencedSchema: schema, referencedTable: table, referencedColumns: ["b", "id"])
+        }
+        let all = ["b", nil, "id", "a"]
+        #expect(places(key("s", "users"), all) == [.init(columns: [3, 0], referenced: [0, 2])])
+        #expect(places(key(nil, "users"), all)?.count == 1)
+        #expect(places(key("s", "users"), ["id", "a"]) == [])
+        #expect(places(key("other", "users"), all) == [])
+        #expect(places(key("s", "others"), all) == [])
+        #expect(places(key("S", "Users"), all) == [])
+        #expect(places(key("S", "Users"), all, folds: true)?.count == 1)
+    }
 }
 
 /// The statements, and the order they are saved in, with no server.
@@ -201,6 +223,38 @@ import Testing
             let error = #expect(throws: RowSaveError.self) { try syntax.script(for: changes, in: rows, session: []) }
             #expect(error?.change == 1)
         }
+    }
+
+    /// The ids of `rows`, each an id and what its two columns refer to, in
+    /// the order they are deleted in.
+    private func order(_ rows: [[String?]]) throws -> [String?] {
+        var table = EditableRows(
+            table: CatalogObject(kind: .table, name: "t"),
+            columns: ["id", "a", "b"].map { .init(name: $0, type: "text") }, key: [0])
+        table.ownReferences = [.init(columns: [1], referenced: [0]), .init(columns: [2], referenced: [0])]
+        return try syntax.script(for: rows.map { .delete(row: $0) }, in: table, session: []).statements.map { rows[$0.change][0] }
+    }
+
+    @Test func childrenAreDeletedBeforeTheirParents() throws {
+        #expect(try order([["1", nil, nil], ["2", "1", nil], ["3", "2", nil]]) == ["3", "2", "1"])
+        #expect(try order([["1", nil, nil], ["2", nil, nil], ["3", "1", "2"]]) == ["3", "1", "2"])
+        // By either column, the children in the order they were staged in.
+        #expect(try order([["1", nil, nil], ["2", nil, "1"], ["3", "1", nil]]) == ["2", "3", "1"])
+        // Nothing is moved that need not be.
+        #expect(try order([["9", nil, nil], ["3", "1", nil], ["7", "8", nil], ["1", nil, nil]]) == ["9", "3", "7", "1"])
+    }
+
+    @Test func rowsInACircleStayAsTheyAre() throws {
+        #expect(try order([["1", "1", nil], ["2", nil, nil]]) == ["1", "2"])
+        #expect(try order([["1", "2", nil], ["5", nil, nil], ["2", "1", nil]]) == ["1", "5", "2"])
+        // Those around the circle still have an order: 3 refers to it, and it to 4.
+        #expect(try order([["4", nil, nil], ["1", "2", "4"], ["2", "1", nil], ["3", "2", nil]]) == ["1", "4", "3", "2"])
+    }
+
+    @Test func aLongChainIsPutInOrder() throws {
+        let count = 50_000
+        let rows = (0..<count).map { [String($0), $0 == 0 ? nil : String($0 - 1), nil] }
+        #expect(try order(rows) == rows.reversed().map { $0[0] })
     }
 
     @Test func anotherSessionsRowsAreRefused() {

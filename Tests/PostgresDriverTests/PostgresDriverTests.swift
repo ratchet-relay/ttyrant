@@ -3626,6 +3626,67 @@ struct PostgresRowEditingTests {
         await connection.close()
     }
 
+    @Test func childrenAreDeletedBeforeTheirParents() async throws {
+        let connection = try await connect(
+            "edit_order_rules",
+            """
+            create table plain (id int primary key, parent int, foreign key (parent) references plain (id));
+            insert into plain values (1, null), (2, 1), (3, 2);
+            create table nulls (id int primary key, parent int, foreign key (parent) references nulls (id) on delete set null);
+            insert into nulls values (1, null), (2, 1), (3, 2);
+            create table falls (id int primary key, parent int, foreign key (parent) references falls (id) on delete cascade);
+            insert into falls values (1, null), (2, 1), (3, 2);
+            """)
+        for name in ["plain", "nulls", "falls"] {
+            let (rows, table) = try await editable("select * from \(name) order by id", on: connection)
+            let script = try await connection.script(for: rows.map { .delete(row: $0) }, in: table)
+            #expect(script.statements.map(\.change) == [2, 1, 0])
+            #expect(try await connection.save(script).keys == [nil, nil, nil])
+            #expect(try await query("select * from \(name)", on: connection).rows.isEmpty)
+        }
+        await connection.close()
+    }
+
+    @Test func childrenAreFoundByAnyKeyOfTheTable() async throws {
+        let connection = try await connect(
+            "edit_order_keys",
+            """
+            create table pair (a int, b int, up_a int, up_b int, primary key (a, b),
+              foreign key (up_a, up_b) references pair (a, b));
+            insert into pair values (1, 1, null, null), (1, 2, 1, 1), (2, 1, 1, 2);
+            create table code (id int primary key, code text unique, up text, foreign key (up) references code (code));
+            insert into code values (1, 'x', null), (2, 'y', 'x'), (3, null, 'y')
+            """)
+        for name in ["pair", "code"] {
+            let (rows, table) = try await editable("select * from \(name) order by 1, 2", on: connection)
+            _ = try await save(rows.map { .delete(row: $0) }, table, on: connection)
+            #expect(try await query("select * from \(name)", on: connection).rows.isEmpty)
+        }
+        await connection.close()
+    }
+
+    @Test func rowsWithNoRightOrderAreLeftToTheServer() async throws {
+        let connection = try await connect(
+            "edit_order_none",
+            """
+            create table ring (id int primary key, parent int, foreign key (parent) references ring (id));
+            insert into ring values (1, null), (2, 1), (3, 3); update ring set parent = 2 where id = 1;
+            create table part (id int primary key, parent int, foreign key (parent) references part (id));
+            insert into part values (1, null), (2, 1)
+            """)
+        let (ring, table) = try await editable("select * from ring order by id", on: connection)
+        // One that refers to itself can go.
+        _ = try await save([.delete(row: ring[2])], table, on: connection)
+        #expect(try await failure(ring[..<2].map { .delete(row: $0) }, table, on: connection).change == 0)
+        #expect(try await query("select * from ring order by id", on: connection).rows == Array(ring[..<2]))
+
+        // Without the column that refers, nothing tells which is the child.
+        let (part, shown) = try await editable("select id from part order by id", on: connection)
+        #expect(try await failure(part.map { .delete(row: $0) }, shown, on: connection).change == 0)
+        #expect(try await query("select id from part order by id", on: connection).rows == part)
+        await connection.close()
+    }
+
     /// Where a comma groups digits, the server reads `12,50` as 1250.
     @Test func anAmountOfMoneyIsAPlainNumber() async throws {
         let connection = try await connect(

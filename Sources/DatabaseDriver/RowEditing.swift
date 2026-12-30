@@ -52,6 +52,8 @@ public struct EditableRows: Equatable, Sendable {
     /// How the session wrote the rows: they are found and changed only in one
     /// that reads them so too.
     package var session: [String] = []
+    /// What tells which rows have to be deleted before which.
+    package var ownReferences: [OwnReference] = []
 
     public init(table: CatalogObject, columns: [Column?], key: [Int], missingFromNewRows: [String] = []) {
         self.table = table
@@ -109,7 +111,8 @@ public struct RowScript: Equatable, Sendable {
     public let rows: EditableRows
     public let changes: [RowChange]
     /// In the order they run: deletes first, so that a value can go from a
-    /// deleted row to another, and new rows last.
+    /// deleted row to another, and new rows last. A row is deleted after the
+    /// ones that refer to it.
     public let statements: [Statement]
     package let locks: [Lock]
 }
@@ -175,9 +178,10 @@ extension EditableRows {
     /// made of. `names` has the table's column behind each one of the result.
     /// `keyProblem` says why a value of a type may not be found again by what
     /// the server prints of it, to go after `the key of “users” `.
+    /// `foldsNames`: to the server, the case of a table's name says nothing.
     package static func editability(
         of table: CatalogObject, _ description: TableDescription, names: [String?],
-        keyProblem: (_ type: String) -> String?
+        foldsNames: Bool = false, keyProblem: (_ type: String) -> String?
     ) -> RowEditability {
         let made = Dictionary(description.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var seen: Set<String> = []
@@ -220,13 +224,14 @@ extension EditableRows {
             let problem = first.compactMap { keyProblem(made[$0]?.type ?? "") }.first
             return .readOnly("the key of “\(table.name)” \(problem ?? "cannot be compared")")
         }
-        return .editable(
-            EditableRows(
-                table: table, columns: columns,
-                key: key.compactMap { name in columns.firstIndex { $0?.name == name } },
-                missingFromNewRows: description.columns.filter {
-                    !$0.isNullable && $0.defaultValue == nil && $0.generation == nil && !seen.contains($0.name)
-                }.map(\.name)))
+        var rows = EditableRows(
+            table: table, columns: columns,
+            key: key.compactMap { name in columns.firstIndex { $0?.name == name } },
+            missingFromNewRows: description.columns.filter {
+                !$0.isNullable && $0.defaultValue == nil && $0.generation == nil && !seen.contains($0.name)
+            }.map(\.name))
+        rows.ownReferences = ownReferences(of: table, description.foreignKeys, in: columns, foldsNames: foldsNames)
+        return .editable(rows)
     }
 }
 
@@ -334,6 +339,7 @@ package struct RowSyntax: Sendable {
 
         var locks: [RowScript.Lock] = []
         var deletes: [RowScript.Statement] = []
+        var deleted: [[String?]] = []
         var updates: [RowScript.Statement] = []
         var inserts: [RowScript.Statement] = []
         let returning = returnsRows ? " RETURNING " + keyNames.joined(separator: ", ") : ""
@@ -353,6 +359,7 @@ package struct RowSyntax: Sendable {
             case .delete(let row):
                 let key = try key(of: row, place)
                 try checkIsFirst(row, place)
+                deleted.append(row)
                 let sql = "DELETE FROM \(table) WHERE \(condition(key))"
                 if returnsRows {
                     locks.append(
@@ -392,6 +399,7 @@ package struct RowSyntax: Sendable {
                         key: rows.key.map { key in set.first { $0.place == key }.flatMap { $0.value == "NULL" ? nil : $0.value } }))
             }
         }
+        deletes = rows.childrenFirst(deleted).map { deletes[$0] }
         return RowScript(rows: rows, changes: changes, statements: deletes + updates + inserts, locks: locks)
     }
 }

@@ -27,7 +27,7 @@ extension MySQLConnection {
         }
 
         let place = Self.qualified(first.schema, first.table)
-        let (created, about, session, version, serverZone) = try await reading {
+        let (created, about, session, version, server) = try await reading {
             (
                 try self.records("SHOW CREATE TABLE \(place)").first?["CREATE TABLE"],
                 try self.records(
@@ -37,7 +37,7 @@ extension MySQLConnection {
                     WHERE t.TABLE_SCHEMA = \(Self.literal(first.schema)) AND t.TABLE_NAME = \(Self.literal(first.table))
                     """).first,
                 try self.readSession(), String(self.settingsVersion),
-                try self.runBlocking("SELECT @@system_time_zone", rowLimit: 1).first?.rows.first?.first ?? nil
+                try self.runBlocking("SELECT @@system_time_zone, @@lower_case_table_names", rowLimit: 1).first?.rows.first ?? []
             )
         }
         guard let created else { return .readOnly("“\(name)” is a view") }
@@ -57,9 +57,11 @@ extension MySQLConnection {
         let table = CatalogObject(kind: .table, schema: first.schema, name: first.table)
         // Elsewhere an hour comes twice in autumn, and is printed the same both times.
         let zone = session.count > 3 ? session[3] : ""
-        let hasEvenTime = zone.wholeMatch(of: /[+-][0-9]{2}:[0-9]{2}/) != nil || (zone == "SYSTEM" ? serverZone : zone) == "UTC"
+        let hasEvenTime = zone.wholeMatch(of: /[+-][0-9]{2}:[0-9]{2}/) != nil || (zone == "SYSTEM" ? server.first ?? nil : zone) == "UTC"
         let editability = EditableRows.editability(
             of: table, try await describe(table), names: source.columns.map { $0?.name },
+            // A foreign key has the name as it was typed.
+            foldsNames: server.last != "0",
             keyProblem: { type in
                 if type.hasPrefix("float") || type.hasPrefix("double") { return "has a type whose values are rounded" }
                 if type.hasPrefix("timestamp"), !hasEvenTime {
