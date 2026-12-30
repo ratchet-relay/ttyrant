@@ -262,8 +262,7 @@ import Testing
             process.standardOutput = output
             process.standardError = output
             try process.run()
-            stdin.fileHandleForWriting.write(Data(input.utf8))
-            try stdin.fileHandleForWriting.close()
+            try stdin.giveInput(input)
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             #expect(process.terminationStatus == 0)
@@ -305,8 +304,7 @@ import Testing
             process.standardOutput = output
             try process.run()
             let request = #"{"hook_event_name":"PermissionRequest","tool_name":"\#(tool)","tool_input":{"command":"ls"}}"#
-            stdin.fileHandleForWriting.write(Data(request.utf8))
-            try stdin.fileHandleForWriting.close()
+            try stdin.giveInput(request)
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             return String(decoding: data, as: UTF8.self)
@@ -342,8 +340,7 @@ import Testing
             process.standardInput = stdin
             process.standardError = errors
             try process.run()
-            if !headless { stdin.fileHandleForWriting.write(Data(#"{"hook_event_name":"Stop","session_id":"\#(session)"}"#.utf8)) }
-            try stdin.fileHandleForWriting.close()
+            try stdin.giveInput(headless ? "" : #"{"hook_event_name":"Stop","session_id":"\#(session)"}"#)
             let data = errors.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             return (process.terminationStatus, String(decoding: data, as: UTF8.self))

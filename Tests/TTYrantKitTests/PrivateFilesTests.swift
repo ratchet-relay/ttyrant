@@ -55,8 +55,7 @@ import Testing
         hook.environment = ["PATH": "/usr/bin:/bin", "TTYRANT_PANE_ID": "pane"]
         hook.standardInput = input
         try hook.run()
-        try input.fileHandleForWriting.write(contentsOf: Data("{}".utf8))
-        try input.fileHandleForWriting.close()
+        try input.giveInput("{}")
         hook.waitUntilExit()
 
         #expect(files.fileExists(atPath: root.appendingPathComponent("sessions/pane.json").path))

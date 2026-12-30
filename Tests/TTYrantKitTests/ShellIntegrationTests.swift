@@ -144,8 +144,7 @@ import Testing
             let pipe = Pipe()
             process.standardInput = pipe
             try process.run()
-            pipe.fileHandleForWriting.write(Data(input.utf8))
-            try pipe.fileHandleForWriting.close()
+            try pipe.giveInput(input)
             process.waitUntilExit()
             #expect(process.terminationStatus == 0)
         }
@@ -189,8 +188,7 @@ import Testing
         let pipe = Pipe()
         process.standardInput = pipe
         try process.run()
-        pipe.fileHandleForWriting.write(Data(input.utf8))
-        try pipe.fileHandleForWriting.close()
+        try pipe.giveInput(input)
         process.waitUntilExit()
         #expect(process.terminationStatus == 0)
     }
