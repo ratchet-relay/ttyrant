@@ -37,20 +37,23 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        for old in subviews {
-            dismantle(old)
-            old.removeFromSuperview()
-        }
+        let old = subviews
         paths = [:]
         splits = []
-        let root = build(node, path: [], view: view)
+        // A view that leaves the window loses the keyboard, and a name being
+        // typed in it is taken as it is. So the new tree goes in first, and
+        // each pane moves straight from its place in the old one.
+        let root = build(node, path: [], view: view) { addSubview($0) }
+        for view in old where view !== root && view.superview === self {
+            dismantle(view)
+            view.removeFromSuperview()
+        }
 
         // A view that has been inside a split view comes back with this
         // turned off, and would then be laid out with no size at all.
         root.translatesAutoresizingMaskIntoConstraints = true
         root.frame = bounds
         root.autoresizingMask = [.width, .height]
-        addSubview(root)
         applyRatios()
     }
 
@@ -97,11 +100,14 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
         return Self.ratio(in: step == 0 ? first : second, at: Array(path.dropFirst()))
     }
 
-    private func build(_ node: SplitNode, path: [Int], view: (PaneID) -> NSView?) -> NSView {
+    /// Makes the views of `node`, each put in its parent by `place` before
+    /// it gets children of its own.
+    @discardableResult
+    private func build(_ node: SplitNode, path: [Int], view: (PaneID) -> NSView?, place: (NSView) -> Void) -> NSView {
         switch node {
         case .pane(let id):
             let paneView = view(id) ?? NSView()
-            paneView.removeFromSuperview()
+            place(paneView)
             return paneView
         case .split(let axis, _, let first, let second):
             let split = PaneSplitView(frame: bounds)
@@ -111,8 +117,9 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
             split.delegate = self
             paths[ObjectIdentifier(split)] = path
             splits.append((split, path))
-            split.addArrangedSubview(build(first, path: path + [0], view: view))
-            split.addArrangedSubview(build(second, path: path + [1], view: view))
+            place(split)
+            build(first, path: path + [0], view: view) { split.addArrangedSubview($0) }
+            build(second, path: path + [1], view: view) { split.addArrangedSubview($0) }
             return split
         }
     }
@@ -121,7 +128,7 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
     /// that is gone from the layout is not left inside one.
     private func dismantle(_ view: NSView) {
         guard let split = view as? NSSplitView else { return }
-        for child in split.arrangedSubviews {
+        for child in split.arrangedSubviews where child.superview === split {
             dismantle(child)
             child.removeFromSuperview()
         }

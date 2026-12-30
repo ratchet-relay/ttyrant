@@ -30,6 +30,116 @@ import Testing
         tree.layoutSubtreeIfNeeded()
         #expect(views[first]!.frame.size == NSSize(width: 600, height: 300))
     }
+
+    /// Terminals, as their scrollers have constraints, which plain views do
+    /// not: in split views nested deep enough, those can move the dividers.
+    @Test(arguments: [[1], [0], [4], [1, 2], [2, 1, 3], [3, 0, 4, 1]])
+    func thePanesThatStayAreNotTakenOutOfTheWindow(_ order: [Int]) throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 901, height: 601), styleMask: [.borderless], backing: .buffered,
+            defer: false)
+        let ids = (0..<5).map { _ in PaneID() }, added = PaneID()
+        func pane(_ place: Int) -> SplitNode { .pane(ids[place]) }
+        func split(_ axis: SplitAxis, _ ratio: Double, _ first: SplitNode, _ second: SplitNode) -> SplitNode {
+            .split(axis: axis, ratio: ratio, first: first, second: second)
+        }
+        func row(_ axis: SplitAxis) -> SplitNode {
+            split(.horizontal, 0.5, pane(0), split(axis, 0.5, pane(1), split(.horizontal, 0.5, pane(2), split(axis, 0.5, pane(3), pane(4)))))
+        }
+        let grid = split(
+            .horizontal, 0.25, split(.vertical, 0.25, pane(0), pane(1)),
+            split(.vertical, 0.75, pane(2), split(.horizontal, 0.5, pane(3), pane(4))))
+        for start in [row(.horizontal), row(.vertical), grid] {
+            let shown = Drawn(ids + [added], in: window)
+            var reported: [[Int]] = []
+            shown.tree.onRatioChange = { path, _ in reported.append(path) }
+            var node = start
+            shown.render(node)
+            shown.watchers.values.forEach { $0.departures = 0 }
+
+            func check() {
+                // As a tree drawn from nothing has them, and after a resize too.
+                let fresh = Drawn(node.panes, in: window)
+                fresh.render(node)
+                #expect(shown.rects(node) == fresh.rects(node))
+                for size in [NSSize(width: 601, height: 401), NSSize(width: 901, height: 601)] {
+                    shown.tree.setFrameSize(size)
+                    fresh.tree.setFrameSize(size)
+                    #expect(shown.rects(node) == fresh.rects(node))
+                }
+                fresh.tree.removeFromSuperview()
+            }
+            for closed in order {
+                node = try #require(node.removing(ids[closed]))
+                shown.render(node)
+                #expect(shown.views[ids[closed]]?.superview == nil)
+                check()
+            }
+            let last = try #require(node.panes.last)
+            let stayed = node.panes
+            node = node.splitting(last, along: .horizontal, adding: added)
+            shown.render(node)
+            check()
+            #expect(stayed.allSatisfy { shown.watchers[$0]?.departures == 0 })
+            #expect(reported.isEmpty)
+            shown.tree.removeFromSuperview()
+        }
+    }
+
+    /// A tree of terminals, each with a view that counts how often it left the window.
+    @MainActor private final class Drawn {
+        let tree = SplitTreeView(frame: NSRect(x: 0, y: 0, width: 901, height: 601))
+        private(set) var views: [PaneID: PaddedView] = [:]
+        private(set) var watchers: [PaneID: StayingView] = [:]
+        private var engines: [SwiftTermEngine] = []
+
+        init(_ ids: [PaneID], in window: NSWindow) {
+            window.contentView?.addSubview(tree)
+            for id in ids {
+                let engine = SwiftTermEngine(), view = PaddedView(), watcher = StayingView()
+                view.content = engine.view
+                view.addSubview(watcher)
+                engines.append(engine)
+                views[id] = view
+                watchers[id] = watcher
+            }
+        }
+
+        func render(_ node: SplitNode) { tree.render(node) { self.views[$0] } }
+
+        func rects(_ node: SplitNode) -> [NSRect] {
+            node.panes.compactMap { views[$0].map { $0.convert($0.bounds, to: tree) } }
+        }
+    }
+
+    /// The divider that is left names its split as the layout has it now.
+    @Test func aDividerDraggedAfterAPaneClosesIsReportedAtItsNewPlace() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 801, height: 401), styleMask: [.borderless], backing: .buffered,
+            defer: false)
+        let tree = SplitTreeView(frame: NSRect(x: 0, y: 0, width: 801, height: 401))
+        window.contentView?.addSubview(tree)
+        var reported: [(path: [Int], ratio: Double)] = []
+        tree.onRatioChange = { reported.append(($0, $1)) }
+        let ids = (0..<3).map { _ in PaneID() }
+        let views = Dictionary(uniqueKeysWithValues: ids.map { ($0, NSView()) })
+        let inner = SplitNode.split(axis: .vertical, ratio: 0.5, first: .pane(ids[1]), second: .pane(ids[2]))
+        tree.render(.split(axis: .horizontal, ratio: 0.5, first: .pane(ids[0]), second: inner)) { views[$0] }
+        tree.render(inner) { views[$0] }
+        let split = try #require(views[ids[1]]?.superview as? NSSplitView)
+        split.setPosition(100, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        let last = try #require(reported.last)
+        #expect(last.path == [] && abs(last.ratio - 0.25) < 0.01)
+    }
+
+    private final class StayingView: NSView {
+        var departures = 0
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil { departures += 1 }
+        }
+    }
 }
 
 @MainActor @Suite struct SplitTreeRestoreTests {
