@@ -38,6 +38,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     let viewer = PanelPages()
     /// To know when the viewer has the keyboard.
     private let viewerView: NSView
+    private let agentDetailView: NSView
     /// Whether the viewer is on show.
     private(set) var isViewing = false
     /// Held while the viewer goes and a panel comes in its place, so that
@@ -129,9 +130,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             Self.connectionsPanel: connectionsView, Self.macrosPanel: macrosView,
         ]
         viewerView = ViewerView.hosted(viewer)
+        agentDetailView = AgentDetailView.hosted(agentsModel)
         let views: [String: NSView] = [
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
-            Self.connectionsPanel: connectionsView, Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
+            Self.connectionsPanel: connectionsView, Self.agentDetailPanel: agentDetailView,
             Self.macrosPanel: macrosView,
         ]
         area = DockAreaView(
@@ -1228,14 +1230,40 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// keyboard where it is.
     func remove(_ id: PaneID, remember: Bool = false) {
         guard let tab = layout.tab(containing: id) else { return }
+        let ended = remember ? nil : EndedPane(
+            tabOnShow: layout.selectedTab, activePane: layout.selected?.activePane,
+            hadDetail: agentsModel.detailed?.paneID == id.rawValue.uuidString)
         guard tab.panes.count > 1 else {
-            removeTab(tab.id, remember: remember)
+            removeTab(tab.id, remember: remember, ended: ended)
             return
         }
         layout.update(tab.id) { $0.close(id) }
         panes.removeValue(forKey: id)?.terminate()
         unseenCommands[id] = nil
-        refresh(leavingKeyboard: !remember)
+        refresh(after: ended)
+    }
+
+    /// What was on show when a pane ended by itself.
+    private struct EndedPane {
+        let tabOnShow: TabID?
+        let activePane: PaneID?
+        /// Whether the agent's details were about it.
+        let hadDetail: Bool
+    }
+
+    /// The panels that show the same whichever pane is the active one.
+    private static let steadyPanels = [workspacesPanel, agentsPanel, connectionsPanel, macrosPanel]
+
+    /// Whether what has the keyboard still is about the same after a pane ended
+    /// by itself. What is typed in a view that has turned to another tab or
+    /// pane would go there, and its field may go as the view is drawn again.
+    private func keepsKeyboard(after ended: EndedPane) -> Bool {
+        // The window itself has it when the view that had it is gone.
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        if responder.isDescendant(of: broadcastBar) { return layout.selectedTab == ended.tabOnShow }
+        if ended.hadDetail, responder.isDescendant(of: agentDetailView) { return false }
+        return layout.selected?.activePane == ended.activePane
+            || Self.steadyPanels.contains { keyboardPanels[$0]?.hasKeyboard == true }
     }
 
     func focusNeighbor(offset: Int) {
@@ -1315,8 +1343,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         removeTab(id, remember: true)
     }
 
-    private func removeTab(_ id: TabID, remember: Bool = false) {
+    private func removeTab(_ id: TabID, remember: Bool = false, ended: EndedPane? = nil) {
         if remember, let closed = closedTab(id) { app?.remember(closed) }
+        // The next tab may have its bar open too, and it is the same one.
+        if id == layout.selectedTab, broadcasts[id]?.isOpen == true { broadcastBar.clearLine() }
         guard let tab = layout.remove(id, toLastUsed: closingReturnsToLastTab) else { return }
         broadcasts[id] = nil
         tab.panes.forEach {
@@ -1327,7 +1357,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if layout.allTabs.isEmpty {
             window?.close()
         } else {
-            refresh(leavingKeyboard: !remember)
+            refresh(after: ended)
         }
     }
 
@@ -2355,9 +2385,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Makes the window match the layout model. The active pane gets the
-    /// keyboard, unless it is to be left with what has it: taking it from a
-    /// name being typed in a panel would send the name.
-    private func refresh(leavingKeyboard: Bool = false) {
+    /// keyboard, unless a pane `ended` by itself: taking it from a name being
+    /// typed in a panel would send the name.
+    private func refresh(after ended: EndedPane? = nil) {
         guard let tab = layout.selected else { return }
         layout.noteShown()
         let there = Set(layout.panes)
@@ -2373,8 +2403,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
         placeInCenter(tree, bar: broadcasts[tab.id]?.isOpen == true)
         tab.panes.forEach { panes[$0]?.viewDidAttach() }
-        // The window itself has it when the view that had it is gone.
-        if !(leavingKeyboard && window?.firstResponder is NSView) { focusActivePane() }
+        if ended.map(keepsKeyboard) != true { focusActivePane() }
         updateTitles()
     }
 
