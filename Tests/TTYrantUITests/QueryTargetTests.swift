@@ -22,6 +22,12 @@ private final class ServerLog: @unchecked Sendable {
         get { lock.withLock { why } }
         set { lock.withLock { why = newValue } }
     }
+    /// What listing the databases fails with.
+    private var listing: DatabaseError?
+    var listingError: DatabaseError? {
+        get { lock.withLock { listing } }
+        set { lock.withLock { listing = newValue } }
+    }
     func add(_ line: String) { lock.withLock { entries.append(line) } }
     /// Apart from the lines: tabs read catalogs when they like.
     private var catalogs = 0
@@ -89,7 +95,10 @@ private struct FakeServer: DatabaseDriver {
             return []
         }
         nonisolated func cancel() {}
-        func databases() async throws -> [String] { ["app", "other"] }
+        func databases() async throws -> [String] {
+            if let error = log.listingError { throw error }
+            return ["app", "other"]
+        }
         func schemas() async throws -> [String] { hasSchemas ? ["public", "sales", "sys"] : [] }
         func currentSchema() async -> String? { hasSchemas ? schema : nil }
         func currentDatabase() async -> String? { now }
@@ -590,6 +599,30 @@ private struct FakeServer: DatabaseDriver {
         pane.databasePicker.onOpen?()
         await wait { pane.databasePicker.itemTitles == ["app", "other"] }
         #expect(pane.databasePicker.titleOfSelectedItem == "app")
+    }
+
+    /// A list that could not be read is not a list of one.
+    @Test func aListThatCannotBeReadIsKeptAndSaysWhy() async {
+        let pane = pane(["connection": "t"])
+        pane.databasePicker.onOpen?()
+        await wait { pane.databasePicker.itemTitles == ["app", "other"] }
+        log.listingError = DatabaseError(kind: .connection, message: "no answer")
+        pane.databasePicker.onOpen?()
+        await wait { pane.databasePicker.itemTitles.last == "no answer" }
+        #expect(pane.databasePicker.itemTitles.starts(with: ["app", "other"]))
+        store.connect("t")
+        await wait { store.state("t") == .failed("no answer") }
+        let model = MacroEditorModel(id: nil, kind: .query, store: nil, connections: store)
+        model.choose(connection: "t")
+        await wait { model.places.problem == "no answer" }
+        #expect(model.places.databases == nil)
+        // Not allowed to list them: the one it is on is still there.
+        log.listingError = DatabaseError(kind: .query, message: "denied")
+        pane.databasePicker.onOpen?()
+        await wait { pane.databasePicker.itemTitles == ["app"] }
+        store.connect("t")
+        await wait { store.state("t") == .connected(summary: "me@fake/app, Fake", databases: ["app"], current: "app") }
+        pane.terminate()
     }
 
     @Test func aNewQueryTabStartsWhereTheUserIs() throws {

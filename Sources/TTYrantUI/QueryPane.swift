@@ -1170,11 +1170,10 @@ final class QueryPane: NSObject, Pane {
             do {
                 guard let settings = try await self?.connectionSettings(driver, target) else { return }
                 let opened = try await ConnectionStore.connectToBrowse(driver, settings)
-                let names = try? await opened.databases()
+                let names = try await ConnectionStore.listDatabases(opened)
                 await opened.close()
                 guard let self, self.listing == listing else { return }
-                // Not allowed to list them: the one it is on is still there.
-                databaseNames = names ?? [opened.database].compactMap { $0 }
+                databaseNames = names
                 databaseProblem = nil
             } catch {
                 guard let self, self.listing == listing else { return }

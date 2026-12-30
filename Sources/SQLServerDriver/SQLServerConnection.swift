@@ -137,6 +137,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     let summary: String
     let database: String?
+    /// Azure SQL Database, where each database is much like a server of its own. Not Managed Instance.
+    private let isAzureDatabase: Bool
 
     /// The library sets up its own state once, before the first connection.
     static let libraryReady: Void = {
@@ -168,6 +170,15 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         select cast(serverproperty('ProductVersion') as varchar(40)), cast(serverproperty('EngineEdition') as int), db_name(), @@options, schema_name()
         """
 
+    static func connect(_ endpoint: SQLServerEndpoint) async throws -> SQLServerConnection {
+        try await withCheckedThrowingContinuation { continuation in
+            // Connecting blocks, on the network and on name lookup.
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try SQLServerConnection(endpoint) })
+            }
+        }
+    }
+
     init(_ endpoint: SQLServerEndpoint) throws {
         self.endpoint = endpoint
         let opened = try endpoint.open()
@@ -188,6 +199,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         session.options = row[3].flatMap(Int.init) ?? 0
         session.schema = row[4]
         database = row[2]
+        isAzureDatabase = row[1] == "5"
         summary = "\(endpoint.user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
     }
 
@@ -259,9 +271,32 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    /// On Azure SQL Database only `master` has them all, and `has_dbaccess` is NULL for any but the one the session is on.
+    /// So one that the login may not open can be among them.
     func databases() async throws -> [String] {
-        try await run("select name from sys.databases where has_dbaccess(name) = 1 order by name", rowLimit: .max)
-            .first?.rows.compactMap { $0[0] } ?? []
+        guard isAzureDatabase else { return try await names("where has_dbaccess(name) = 1") }
+        if database == Self.master { return try await names() }
+        var endpoint = endpoint
+        endpoint.database = Self.master
+        let master: SQLServerConnection
+        do {
+            master = try await Self.connect(endpoint)
+        } catch let error as DatabaseError where Self.isRefusal(error) {
+            return [database].compactMap { $0 }
+        }
+        let listed = try await master.names()
+        await master.close()
+        return listed
+    }
+
+    private static let master = "master"
+
+    /// Whether the server does not let the login into `master`, and will not the next time either: it has no user there,
+    /// is a user of its own database only, or comes from an address that only its database lets in.
+    static func isRefusal(_ error: DatabaseError) -> Bool { ["4060", "916", "18456", "40615"].contains(error.code) }
+
+    private func names(_ condition: String = "") async throws -> [String] {
+        try await run("select name from sys.databases \(condition) order by name", rowLimit: .max).first?.rows.compactMap { $0[0] } ?? []
     }
 
     func currentDatabase() async -> String? {
@@ -703,9 +738,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private static let variantProblem = "sql_variant values cannot be shown. Use CAST to give them a type."
 
-    private static func error(_ message: Said.Message, in batch: SQLServerBatch) -> DatabaseError {
+    /// What Azure SQL Database says to a `USE` of another database.
+    private static let cannotUse = 40508
+
+    static func error(_ message: Said.Message, in batch: SQLServerBatch) -> DatabaseError {
         // The server ends the session after one of severity 20 or more.
         var error = DatabaseError(kind: message.severity >= 20 ? .connection : .query, message: message.text, code: String(message.number))
+        if message.number == cannotUse { error.hint = "Choose the database in the tab's menu." }
         // One in a routine that the batch makes has its line in the batch, and the routine's name.
         if message.procedure.isEmpty, batch.runsText, !batch.makesModule {
             error.detail = "At line \(message.line) of the batch, or of the text it runs with EXEC."

@@ -151,8 +151,7 @@ final class MacroPlaces {
                 let settings = try await store.settings(for: id)
             else { return nil }
             let opened = try await ConnectionStore.connectToBrowse(driver, settings)
-            // Not allowed to list them: the one it is on is still there.
-            let names = (try? await opened.databases()) ?? [opened.database].compactMap { $0 }
+            let names = try await ConnectionStore.listDatabases(opened)
             let current = opened.database
             await opened.close()
             return { places in

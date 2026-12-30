@@ -329,10 +329,7 @@ final class ConnectionStore {
             do {
                 guard let settings = try await self?.settings(for: id), self?.attempts[id] == attempt else { return }
                 let opened = try await Self.connectToBrowse(driver, settings)
-                // Not allowed to list them: the one it is on is still there.
-                let databases: [String]? =
-                    driver.databaseField == nil
-                    ? nil : ((try? await opened.databases()) ?? [opened.database].compactMap { $0 })
+                let databases = driver.databaseField == nil ? nil : try await Self.listDatabases(opened)
                 let current = driver.databaseField == nil ? nil : opened.database
                 let key = current ?? Self.onlyDatabase
                 guard let self, self.attempts[id] == attempt else { return await opened.close() }
@@ -975,6 +972,19 @@ final class ConnectionStore {
             settings[field] = fallback
             guard let opened = try? await driver.open(settings) else { throw error }
             return opened
+        }
+    }
+
+    /// The server's databases. One that does not let the user list them still has the one it is on. But
+    /// a list can take a connection of its own, and when that fails nothing is known of the others: then it closes `opened` and throws.
+    static func listDatabases(_ opened: any DatabaseConnection) async throws -> [String] {
+        do {
+            return try await opened.databases()
+        } catch let error as DatabaseError where error.kind == .connection {
+            await opened.close()
+            throw error
+        } catch {
+            return [opened.database].compactMap { $0 }
         }
     }
 
