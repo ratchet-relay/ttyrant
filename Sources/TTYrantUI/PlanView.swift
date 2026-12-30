@@ -12,7 +12,7 @@ final class PlanLine {
     let content: Content
     /// A step's details first, then the steps it takes its rows from.
     let lines: [PlanLine]
-    /// A step's cost as a part of the whole plan's, 0 to 1; nil where the
+    /// A step's cost against the largest in its plan, 0 to 1; nil where the
     /// server gives no cost.
     let share: Double?
 
@@ -24,9 +24,14 @@ final class PlanLine {
 
     /// The lines of a plan, outermost steps first.
     static func lines(of plan: QueryPlan) -> [PlanLine] {
-        // A step's cost has those of the steps inside it, so the outermost have the most.
-        let whole = plan.steps.compactMap(\.cost).max() ?? 0
+        // Not the outermost step's: one that stops early, as a limit does,
+        // costs less than the steps inside it.
+        let whole = largestCost(in: plan.steps)
         return plan.steps.map { line($0, whole: whole) }
+    }
+
+    private static func largestCost(in steps: [QueryPlan.Step]) -> Double {
+        steps.reduce(0) { max($0, $1.cost ?? 0, largestCost(in: $1.steps)) }
     }
 
     private static func line(_ step: QueryPlan.Step, whole: Double) -> PlanLine {
@@ -72,11 +77,13 @@ enum PlanText {
     static func footer(_ plan: QueryPlan, unseen: String?) -> String {
         var parts = ["Estimated by the server, not run", "Costs compare within this plan only"]
         if plan.dependsOnValues { parts.append("Other values could get another plan") }
-        var text = parts.joined(separator: " · ")
-        if let unseen {
-            text += "\nThis tab \(unseen.hasPrefix("in ") ? "is " : "")\(unseen). The plan was made on a connection of its own, which does not see that."
-        }
-        return text
+        return parts.joined(separator: " · ") + (unseen.map { "\n" + unseenNote($0) } ?? "")
+    }
+
+    /// Why a plan may not be the tab's own, or why none could be made of
+    /// what runs in the tab.
+    static func unseenNote(_ unseen: String) -> String {
+        "This tab \(unseen.hasPrefix("in ") ? "is " : "")\(unseen). Plans are made on a connection of their own, which does not see that."
     }
 }
 
@@ -101,7 +108,8 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
             switch self {
             case .step, .place: nil
             case .rows: "About how many rows the step gives each time it runs"
-            case .cost: "With the steps inside it, in the server's own unit. Compare costs within one plan only."
+            case .cost:
+                "With the steps inside it, in the server's own unit. A step that runs many times, as inside a loop, may give the cost of one run. Compare costs within one plan only."
             }
         }
     }
@@ -284,7 +292,7 @@ final class PlanCostCell: NSView {
         self.share = share
         self.color = color
         lineHeight = GridCell.lineHeight(for: font)
-        toolTip = share.map { "\(string), \(($0 * 100).rounded().formatted()) % of this plan's cost" } ?? string
+        toolTip = share == nil ? string : "\(string). The bar is against the largest cost in this plan."
         setAccessibilityLabel(string)
         needsDisplay = true
     }

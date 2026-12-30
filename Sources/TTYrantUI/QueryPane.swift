@@ -157,8 +157,8 @@ final class QueryPane: NSObject, Pane {
     private let grid = ResultGrid()
     /// In the grid's place after Explain, until the next run.
     private let planOutline = PlanOutline()
-    /// The connection a plan is being made on, to stop it.
-    private var planning: (any DatabaseConnection)?
+    /// A plan is being made: Cancel stops its task, not the tab's session.
+    private var isPlanning = false
     private var resultsTable: StackedView?
     private let resultPicker = NSPopUpButton()
     private let footer = NSTextField(wrappingLabelWithString: "")
@@ -478,7 +478,7 @@ final class QueryPane: NSObject, Pane {
     // MARK: Explaining
 
     /// Whether the tab's database makes plans, as far as its driver says.
-    var canExplain: Bool { driver?.capabilities.planning != nil }
+    var canExplain: Bool { lineDriver()?.capabilities.planning != nil }
 
     /// Shows how the server would run the selection, or the statement at the
     /// cursor when there is none, without running it.
@@ -488,10 +488,12 @@ final class QueryPane: NSObject, Pane {
             say(Self.choosing)
             return NSSound.beep()
         }
-        followConnectionLine()
-        guard let driver, let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain") else {
-            return
-        }
+        // The driver of what the connection line says now, without making
+        // the tab follow it: that would close a session Explain does not need.
+        guard let driver = lineDriver(),
+            let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain")
+        else { return }
+        isPlanning = true
         running = Task { [weak self] in
             await self?.explain(sql, after: before, on: driver)
         }
@@ -504,8 +506,7 @@ final class QueryPane: NSObject, Pane {
         idleClose?.cancel()
         defer {
             running = nil
-            querying = false
-            planning = nil
+            isPlanning = false
             showRunning(false)
             scheduleIdleClose()
         }
@@ -513,8 +514,6 @@ final class QueryPane: NSObject, Pane {
         let target = target
         do {
             let opened = try await driver.open(try await connectionSettings(driver, target))
-            planning = opened
-            querying = true
             let plan: QueryPlan
             do {
                 try await opened.restrict(to: ReadLimits())
@@ -525,14 +524,47 @@ final class QueryPane: NSObject, Pane {
                 throw error
             }
             await opened.close()
-            guard !Task.isCancelled else { return }
-            show(plan, unseen: await connection?.reasonToStayOpen())
+            try Task.checkCancellation()
+            // The ticker would say `Planning…` over it.
+            waiting = nil
+            show(plan, unseen: nil)
+            // Asked after, and not for long: a session that is gone does not answer.
+            if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
+                say(PlanText.footer(plan, unseen: unseen))
+            }
         } catch {
+            waiting = nil
             showPlan(nil)
-            guard let error = error as? DatabaseError else { return say(String(describing: error)) }
-            say(QueryText.describe(error, in: sql, after: before))
+            guard !Task.isCancelled, let error = error as? DatabaseError, error.kind != .canceled else {
+                return say(error is DatabaseError || error is CancellationError ? "Canceled." : String(describing: error))
+            }
+            let text = QueryText.describe(error, in: sql, after: before)
+            say(text)
             mark(error, in: sql, after: before)
+            // What the tab's session has and the plan's connection lacks may be why.
+            if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
+                say(text + "\n" + PlanText.unseenNote(unseen))
+            }
         }
+    }
+
+    /// Why the tab's session is not as good as a new one, or nil when it is,
+    /// there is none, or it does not answer in time.
+    private func reasonToStayOpen(within limit: Duration) async -> String? {
+        guard let connection else { return nil }
+        let answers = AsyncStream<String?> { answers in
+            Task {
+                answers.yield(await connection.reasonToStayOpen())
+                answers.finish()
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                answers.finish()
+            }
+        }
+        var reason: String?
+        for await answer in answers { reason = answer }
+        return reason
     }
 
     private func show(_ plan: QueryPlan, unseen: String?) {
@@ -805,8 +837,11 @@ final class QueryPane: NSObject, Pane {
     }
 
     func cancel() {
+        // A plan's connection takes a stop only while a statement runs on
+        // it; its task takes one at any time.
+        if isPlanning { return running?.cancel() ?? () }
         guard querying else { return NSSound.beep() }
-        (planning ?? connection)?.cancel()
+        connection?.cancel()
     }
 
     /// The open connection, or a new one when there is none or the
@@ -1248,20 +1283,7 @@ final class QueryPane: NSObject, Pane {
     /// that does not answer in time is taken to hold nothing.
     func whatClosingLoses() async -> String? {
         if isBusy { return "“\(title)” is running a query." }
-        guard let connection else { return nil }
-        let answers = AsyncStream<String?> { answers in
-            Task {
-                answers.yield(await connection.reasonToStayOpen())
-                answers.finish()
-            }
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                answers.finish()
-            }
-        }
-        var reason: String?
-        for await answer in answers { reason = answer }
-        return reason.map { "“\(title)” \($0.hasPrefix("in ") ? "is " : "")\($0)." }
+        return await reasonToStayOpen(within: .seconds(2)).map { "“\(title)” \($0.hasPrefix("in ") ? "is " : "")\($0)." }
     }
 
     /// Its file has another name now.
@@ -1605,6 +1627,7 @@ extension QueryPane: NSTextFieldDelegate {
     /// What was chosen was on the server the URL named before.
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === connectionField else { return }
+        explainButton.isHidden = !canExplain
         clearChoices()
         showTarget()
     }

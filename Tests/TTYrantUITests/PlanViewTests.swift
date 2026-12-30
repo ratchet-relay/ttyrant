@@ -39,6 +39,18 @@ import Testing
         #expect(free[0].share == 0)
     }
 
+    /// A limit has only the part of the cost inside it that it expects to use.
+    @Test func aStepThatStopsEarlyDoesNotFillEveryBar() {
+        let lines = PlanLine.lines(of: QueryPlan(steps: [
+            .init(.other, name: "Limit", cost: 0.71, steps: [
+                .init(.join, name: "Nested Loop", cost: 9000, steps: [.init(.scan, name: "Seq Scan", cost: 10)])
+            ])
+        ]))
+        #expect(lines[0].share == 0.71 / 9000)
+        #expect(lines[0].lines[0].share == 1)
+        #expect(lines[0].lines[0].lines[0].share == 10.0 / 9000)
+    }
+
     @Test func rowCountsAreMarkedAsEstimates() {
         #expect(PlanText.rows(48000) == "~48,000")
         #expect(PlanText.rows(300.4) == "~300")
@@ -62,8 +74,10 @@ import Testing
         let plain = PlanText.footer(Self.plan, unseen: nil)
         #expect(plain == "Estimated by the server, not run · Costs compare within this plan only")
         #expect(PlanText.footer(QueryPlan(steps: [], dependsOnValues: true), unseen: nil).hasSuffix("Other values could get another plan"))
-        #expect(PlanText.footer(Self.plan, unseen: "in a transaction").contains("\nThis tab is in a transaction. The plan was made"))
+        #expect(PlanText.footer(Self.plan, unseen: "in a transaction").contains("\nThis tab is in a transaction. Plans are made"))
         #expect(PlanText.footer(Self.plan, unseen: "holds temporary tables").contains("\nThis tab holds temporary tables. "))
+        #expect(PlanText.unseenNote("in a transaction")
+            == "This tab is in a transaction. Plans are made on a connection of their own, which does not see that.")
     }
 
     @Test func thePlanOpensWithEveryStepShowing() throws {
