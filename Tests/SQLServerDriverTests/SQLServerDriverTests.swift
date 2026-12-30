@@ -11,7 +11,7 @@ import Testing
 /// tests on Linux. `TTYRANT_TEST_SQLSERVER` names them, as `127.0.0.1:14322,127.0.0.1:14325`,
 /// and `TTYRANT_TEST_SQLSERVER_PASSWORD` is the password of `sa`. Without them these tests are skipped,
 /// unless `TTYRANT_TEST_SQLSERVER_REQUIRED` is set. CONTRIBUTING.md says how to start them.
-private enum Servers {
+enum Servers {
     static let environment = ProcessInfo.processInfo.environment
     static let all = (environment["TTYRANT_TEST_SQLSERVER"] ?? "").split(separator: ",").map(String.init)
     /// One whose certificate is for `localhost` and `sql.example.test`, and the file of its authority.

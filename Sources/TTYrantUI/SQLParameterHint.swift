@@ -13,7 +13,7 @@ struct SQLParameterHint: Equatable {
         var fits: Bool
     }
 
-    /// Where the call's opening parenthesis is, in UTF-16 units.
+    /// Where the call's opening parenthesis is, in UTF-16 units, or where its name ends when it has none.
     var open: Int
     /// Those that fit first.
     var overloads: [Overload]
@@ -30,8 +30,11 @@ struct SQLParameterHint: Equatable {
         var named: [String] = []
 
         /// The name when the argument being written is `name => value`, or
-        /// the older `name := value`.
+        /// the older `name := value`; `@name = value` where a procedure is called without parentheses.
         var currentName: String? {
+            if !isParenthesis, argument.count > 1, case .variable(let name) = argument[0].kind, argument[1].isMark("=") {
+                return name.lowercased()
+            }
             guard argument.count > 2, let name = argument[0].name,
                 (argument[1].isMark("=") && argument[2].isMark(">")) || (argument[1].isMark(":") && argument[2].isMark("="))
             else { return nil }
@@ -73,12 +76,49 @@ struct SQLParameterHint: Equatable {
             return SQLParameterHint(
                 open: words[frame.index].range.location, overloads: overloads.filter(\.fits) + overloads.filter { !$0.fits })
         }
-        return nil
+        return dialect.callsHaveParentheses ? nil : bareCall(before: cursor, words, dialect: dialect, names: names)
     }
+
+    /// The last `exec name 1, @b = 2` before the cursor, unless something else has begun after it.
+    private static func bareCall(before cursor: Int, _ words: [SQLWord], dialect: SQLDialect, names: SQLCompletion.Names) -> SQLParameterHint? {
+        guard let call = words.indices.last(where: { index in
+            words[index].word.map(dialect.callWords.contains) == true && (index == 0 || !words[index - 1].isMark("."))
+        }) else { return nil }
+        var index = call + 1
+        func isMark(_ mark: Character, at index: Int) -> Bool { index < words.count && words[index].isMark(mark) }
+        // `exec @result = name`.
+        if index < words.count, case .variable = words[index].kind, isMark("=", at: index + 1) { index += 2 }
+        guard index < words.count, words[index].name != nil else { return nil }
+        while isMark(".", at: index + 1), index + 2 < words.count, words[index + 2].name != nil { index += 2 }
+        let end = NSMaxRange(words[index].range)
+        // Until there is a space, it is the name that is written.
+        guard end < cursor else { return nil }
+        var frame = Frame(isParenthesis: false, index: index)
+        for place in words.indices.dropFirst(index + 1) {
+            let word = words[place]
+            // Such as `select`, which needs no semicolon before it. A variable can have any name.
+            if word.isMark(";") || word.isMark("(") { return nil }
+            if let bare = word.word, !valueWords.contains(bare), dialect.keywords.contains(bare) || bare == dialect.batchSeparator {
+                return nil
+            }
+            if word.isMark(",") {
+                if let name = frame.currentName { frame.named.append(name) }
+                frame.commas += 1
+                frame.argument = []
+            } else {
+                frame.argument.append(word)
+            }
+        }
+        let overloads = routines(calledBefore: index + 1, in: words, dialect: dialect, names: names, kind: .procedure).map { overload($0, frame) }
+        return overloads.isEmpty ? nil : SQLParameterHint(open: end, overloads: overloads.filter(\.fits) + overloads.filter { !$0.fits })
+    }
+
+    /// The reserved words that an argument without parentheses can be.
+    private static let valueWords: Set<String> = ["null", "default"]
 
     /// The routines with the name written before a parenthesis.
     private static func routines(
-        calledBefore index: Int, in words: [SQLWord], dialect: SQLDialect, names: SQLCompletion.Names
+        calledBefore index: Int, in words: [SQLWord], dialect: SQLDialect, names: SQLCompletion.Names, kind asked: CatalogObject.Kind? = nil
     ) -> [CatalogNode] {
         guard index > 0, let name = words[index - 1].name else { return [] }
         if let word = words[index - 1].word, dialect.keywords.contains(word) { return [] }
@@ -91,7 +131,7 @@ struct SQLParameterHint: Equatable {
         let before = start > 0 ? words[start - 1].word : nil
         // `create function f(`, `insert into f (`: nothing is called.
         if ["function", "procedure", "routine", "into", "table", "view", "exists"].contains(before) { return [] }
-        let kind: CatalogObject.Kind = before == "call" ? .procedure : .function
+        let kind = asked ?? (before == "call" ? .procedure : .function)
         func same(_ one: String, _ other: String) -> Bool { one.caseInsensitiveCompare(other) == .orderedSame }
         func find(_ nodes: [CatalogNode]) -> [CatalogNode] {
             nodes.filter { $0.kind == kind.rawValue && $0.parameters != nil && same($0.name, name) }

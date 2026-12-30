@@ -561,7 +561,7 @@ public struct RoutineParameter: Equatable, Sendable {
     /// Nil for one that has only a type.
     public var name: String?
     public var type: String
-    /// `OUT` or `INOUT`; nil for one that is only read.
+    /// `OUT` or `INOUT`, or `OUTPUT` as SQL Server has it; nil for one that is only read.
     public var mode: String?
     /// The value it has when a call leaves it out, as SQL; nil when a call
     /// has to pass it.
@@ -638,6 +638,13 @@ public struct SQLDialect: Equatable, Sendable {
     public var batchSeparator: String?
     /// True where a query says how many rows it wants with `TOP` or `FETCH NEXT`, and has no `LIMIT`.
     public var limitsWithTop: Bool
+    /// The words, in lower case, that come before the name of a procedure to run it.
+    public var callWords: Set<String>
+    /// Whether what a procedure is given is in parentheses, as in `call p(1, 2)`; not in `exec p 1, 2`.
+    public var callsHaveParentheses: Bool
+    /// True where a function of the user's own is found only with its schema before it, `dbo.f(1)`, but for one that gives rows.
+    /// That one stands only where a table does, and the others only where a value does.
+    public var functionsNeedSchema: Bool
     /// The characters that start a name and can be in one besides letters: `@` of a variable and `#` of a temporary
     /// table. A name that starts with `@` is a variable's.
     public var nameMarks: Set<Character>
@@ -682,7 +689,8 @@ public struct SQLDialect: Equatable, Sendable {
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
         lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false, batchSeparator: String? = nil,
-        limitsWithTop: Bool = false, nameMarks: Set<Character> = [], globalVariables: Set<String> = [],
+        limitsWithTop: Bool = false, callWords: Set<String> = ["call"], callsHaveParentheses: Bool = true,
+        functionsNeedSchema: Bool = false, nameMarks: Set<Character> = [], globalVariables: Set<String> = [],
         stringPrefixes: Set<Character> = [], bareNamesKeepCase: Bool = false, transactionStart: String = "BEGIN",
         statementsWithBegin: Set<String>? = nil
     ) {
@@ -704,6 +712,9 @@ public struct SQLDialect: Equatable, Sendable {
         self.foldsBareNames = foldsBareNames
         self.batchSeparator = batchSeparator
         self.limitsWithTop = limitsWithTop
+        self.callWords = callWords
+        self.callsHaveParentheses = callsHaveParentheses
+        self.functionsNeedSchema = functionsNeedSchema
         self.nameMarks = nameMarks
         self.globalVariables = globalVariables
         self.stringPrefixes = stringPrefixes

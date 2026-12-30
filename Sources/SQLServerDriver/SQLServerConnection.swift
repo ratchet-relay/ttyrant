@@ -390,13 +390,49 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private static func notYet(_ what: String) -> DatabaseError {
         DatabaseError(kind: .query, message: "\(what) not available for SQL Server yet.")
     }
-    func catalog() async throws -> [CatalogNode] { throw Self.notYet("Browsing a database is") }
-    func describe(_ table: CatalogObject) async throws -> TableDescription { throw Self.notYet("Table details are") }
-    func ddl(for object: CatalogObject) async throws -> String { throw Self.notYet("DDL is") }
-    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows { throw Self.notYet("DDL is") }
-    func counters(of table: CatalogObject) async throws -> String { throw Self.notYet("Exporting a table is") }
+    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
+        throw Self.notYet("Exporting a table's structure with its rows is")
+    }
     func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
         throw Self.notYet("Duplicating a table is")
+    }
+
+    /// Runs one batch of the driver's own, which only reads, and gives its results that have columns. It runs in a scope of its own, so
+    /// that what it sets ends with it.
+    func read(_ sql: String) async throws -> [QueryResult] {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue { try self.readBatch(sql, stop) }
+        } onCancel: {
+            stop.make()
+            self.cancel()
+        }
+    }
+
+    /// Whoever changes a table holds a lock on its part of the catalog until the change is committed, and that can be long.
+    private static let lockTimeout = 5_000, lockTimedOut = "1222"
+
+    private func readBatch(_ sql: String, _ stop: StopRequest) throws -> [QueryResult] {
+        let connection = try open()
+        start(stop)
+        lock.withLock { holdsState = leftSomething || session.transactions > 0 }
+        said.forget()
+        // An error ends only its statement, and each of the next ones would wait for the lock as long again.
+        let text = "set nocount on; set lock_timeout \(Self.lockTimeout);\nbegin try\n\(sql)\nend try begin catch throw; end catch"
+        let batch = SQLServerBatch(text: "exec sys.sp_executesql \(SQLServerDriver.quoted(text, prefix: "N"))", offset: 0, count: 1, words: [])
+        var gathered = Gathered()
+        let outcome = send(batch, connection, rowLimit: .max, readsToEnd: true, into: &gathered)
+        finish(connection)
+        if var error = outcome.error {
+            // They are about the text above.
+            (error.position, error.detail) = (nil, error.kind == .query ? nil : error.detail)
+            if error.code == Self.lockTimedOut {
+                error.message = "Another session is changing it, and has not committed that yet."
+                error.hint = "Try again once it is done."
+            }
+            throw error
+        }
+        return gathered.results.filter { !$0.columns.isEmpty }
     }
 
     /// SQL Server has no read-only transaction, so it runs in one that is rolled back whatever

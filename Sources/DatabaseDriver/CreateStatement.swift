@@ -103,6 +103,15 @@ extension SQLDialect {
         return String(written.dropFirst().dropLast()).replacingOccurrences(of: close + close, with: close)
     }
 
+    /// Where a `CREATE` statement of one of these kinds, in upper case, has the name of what it makes, and the name's parts as the
+    /// database has them; nil where it says none.
+    package func nameCreated(by statement: String, kinds: Set<String>) -> (parts: [String], range: Range<String.Index>)? {
+        guard let names = created(by: statement, kinds: kinds)?.names, let first = names.first, let last = names.last else { return nil }
+        return (
+            names.map { plainName(String(statement[$0.range]), isQuoted: $0.isQuoted) },
+            first.range.lowerBound..<last.range.upperBound)
+    }
+
     /// The function or procedure a `CREATE` statement makes, its schema only
     /// where it is written; nil where it says none.
     public func routineCreated(by statement: String) -> CatalogObject? {

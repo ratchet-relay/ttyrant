@@ -52,6 +52,22 @@ import TTYrantKit
         #expect(!changes("select 1 create database x", PostgresDriver()).listOfDatabases)
     }
 
+    /// Also what changes a database, which `USE` can move away from.
+    @Test func aBatchTellsWhichDatabaseItChanged() {
+        let driver = SQLServerDriver()
+        for sql in [
+            "create table t (id int)", "set nocount on\nalter table t add x int", "select 1\nGO\ndrop view v", "exec sp_rename 'dbo.t', 'u'",
+            "select id into copy from t", "if 1 = 1 begin create table [t] (id int) end",
+        ] { expect(sql, driver, ["app"]) }
+        expect("use Shop\nGO\ncreate table t (id int)", driver, ["shop"])
+        expect("create table t (id int) use [My Shop] drop table t", driver, ["app", "My Shop"])
+        for sql in [
+            "", "use shop", "insert into t select 1", "fetch next from c into @id", "select 1 as a into #t", "create table #t (id int)",
+            "select 'create table t' -- drop table t", "select [drop], created from t", "update t set a = 1",
+        ] { #expect(changes(sql, driver).isEmpty, "\(sql)") }
+        expect("create table t (id int)", on: nil, driver, [])
+    }
+
     /// Every schema is in the tab's own database, so names before a dot say
     /// nothing about another.
     @Test func postgresChangesOnlyItsOwnDatabase() {

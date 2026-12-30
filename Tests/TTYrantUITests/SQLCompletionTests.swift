@@ -206,6 +206,21 @@ private func texts(
         #expect(SQLDialect.postgres.identifier("call") == "call")
     }
 
+    /// T-SQL finds a function that gives a value only with its schema, and runs a procedure without parentheses.
+    @Test func sqlServerCallsAreWrittenAsItTakesThem() {
+        func routine(_ name: String, _ kind: String, _ detail: String?) -> CatalogNode {
+            CatalogNode(name: name, kind: kind, detail: detail, signature: "@id int", parameters: [.init(name: "@id", type: "int")])
+        }
+        let nodes = [routine("ship", "procedure", nil), routine("ship_cost", "function", "int"), routine("ship_lines", "function", "table")]
+        let known = SQLCompletion.Names(
+            catalog: [CatalogNode(name: "dbo", kind: "schema", children: nodes)], schema: "dbo", isSystemSchema: { _ in false })
+        #expect(texts("exec sh|", .sqlServer, names: known) == ["ship"])
+        #expect(texts("execute dbo.sh|", .sqlServer, names: known) == ["ship"])
+        #expect(texts("select * from ship|", .sqlServer, names: known) == ["ship_lines()"])
+        #expect(texts("select 1 where ship|", .sqlServer, names: known) == ["dbo.ship_cost()"])
+        #expect(texts("select 1 where dbo.ship|", .sqlServer, names: known) == ["ship_cost()"])
+    }
+
     @Test func aReservedWordIsQuotedAsANameButNotAsAFunction() {
         let names = SQLCompletion.Names(
             catalog: [
@@ -519,6 +534,27 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         #expect(current("select get_users(f(1, 2), |") == ["_limit"])
         #expect(current("select join_all(|") == ["text"])
         #expect(current("call tidy(|") == ["days"])
+    }
+
+    /// T-SQL runs a procedure without parentheses, and needs no semicolon after it.
+    @Test func aProcedureCalledWithoutParenthesesHasOne() {
+        let ship = CatalogNode(
+            name: "ship", kind: "procedure", signature: "@id int, @note varchar(20)",
+            parameters: [.init(name: "@id", type: "int"), .init(name: "@note", type: "varchar(20)")])
+        let total = CatalogNode(name: "total", kind: "function", detail: "int", signature: "@id int", parameters: [.init(name: "@id", type: "int")])
+        let names = SQLCompletion.Names(
+            catalog: [CatalogNode(name: "dbo", kind: "schema", children: [ship, total])], schema: "dbo", isSystemSchema: { _ in false })
+        func current(_ marked: String) -> String? { hint(marked, names: names, .sqlServer)?.current.parameter }
+        #expect(current("exec ship |") == "@id int")
+        #expect(current("select 1\nEXECUTE dbo.ship 1, |") == "@note varchar(20)")
+        #expect(current("exec @result = [dbo].[ship] 1, 'a|") == "@note varchar(20)")
+        #expect(current("exec ship @note = |") == "@note varchar(20)")
+        #expect(current("exec ship @note = null, @id = |") == "@id int")
+        #expect(current("exec ship null, @select|") == "@note varchar(20)")
+        #expect(current("select dbo.total(|") == "@id int")
+        for marked in ["exec |", "exec ship|", "exec ship 1; |", "exec ship 1\nselect |", "exec ship 1\ngo\n|", "exec ('ship') |", "exec total |", "ship |"] {
+            #expect(hint(marked, names: names, .sqlServer) == nil, "\(marked)")
+        }
     }
 
     @Test func outsideOfACallThereIsNone() {
