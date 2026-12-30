@@ -229,14 +229,18 @@ public actor TicketDesk {
     }
 
     private func schedule() {
-        let planned = alarmDate
-        alarm?.cancel()
-        (alarm, alarmDate) = (nil, nil)
-        guard !isReading, var next = shown.compactMap(turn).min() else { return }
+        guard !isReading, var next = shown.compactMap(turn).min() else {
+            alarm?.cancel()
+            (alarm, alarmDate) = (nil, nil)
+            return
+        }
         let now = Date()
         // More that comes to be due does not put off what was planned.
-        next = max(next, min(now + pace.gathering, planned ?? .distantFuture))
+        next = max(next, min(now + pace.gathering, alarmDate ?? .distantFuture))
         if let pause { next = max(next, pause.until) }
+        // A new one each time might never get its turn while the app has much to tell.
+        guard next != alarmDate else { return }
+        alarm?.cancel()
         alarmDate = next
         alarm = Task { [weak self] in
             // Also runs on while the Mac sleeps.

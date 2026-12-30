@@ -226,20 +226,26 @@ import Testing
         #expect(asked.count == 1)
     }
 
-    /// What happens in the app just as a reading begins does not cancel it.
+    /// What happens in the app just as a reading begins does not cancel it,
+    /// and however much happens, there are readings.
     @Test func aReadingIsNotCutShortByWhatHappensMeanwhile() async throws {
         let desk = desk { ($0.shown, $0.gathering) = (0.001, 0.001) }
         platform.state.withLock { $0.delay = .milliseconds(1) }
-        let (shown, end) = (context(shown: ["a", "b"]), Date() + 2)
-        await withTaskGroup { group in
+        let shown = context(shown: ["a", "b"])
+        try await withThrowingTaskGroup { group in
             for _ in 0..<4 {
                 group.addTask {
-                    while Date() < end { await desk.take(shown) }
+                    while !Task.isCancelled {
+                        await desk.take(shown)
+                        // Or these four could keep every thread there is to themselves.
+                        await Task.yield()
+                    }
                 }
             }
+            defer { group.cancelAll() }
+            try await wait { readings.count > 20 }
         }
         await desk.take(context(shown: []))
-        #expect(readings.count > 20)
         #expect(readings.filter { $0.answer.ticket == nil }.isEmpty)
     }
 
