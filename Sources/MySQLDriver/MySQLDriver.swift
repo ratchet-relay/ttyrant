@@ -450,6 +450,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// Why a new connection would not serve as well, once something the
     /// server tracks for the session has changed; it does not change back.
     private var sessionChange: String?
+    /// Goes up when a statement sets something in the session.
+    private(set) var settingsVersion = 0
     /// The database the session is on, which `USE` changes.
     private var sessionDatabase: String?
     /// The result an export is reading, between `startFetch` and `endFetch`.
@@ -720,13 +722,15 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         return try send(sql, mysql, rowLimit: rowLimit)
     }
 
-    private func send(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>, rowLimit: Int) throws -> [QueryResult] {
+    func send(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>, rowLimit: Int) throws -> [QueryResult] {
         var results: [QueryResult] = []
         let bytes = Array(sql.utf8)
         guard mysql_real_query(mysql, bytes, UInt(bytes.count)) == 0 else { throw failure(mysql, sql, results) }
         while true {
             if let result = mysql_use_result(mysql) {
-                let read = read(result, rowLimit: rowLimit)
+                var read = read(result, rowLimit: rowLimit)
+                read.result.source = .init(sql: sql, columns: Self.sources(of: result))
+                read.result.source?.session = [String(settingsVersion)]
                 if read.isCutShort {
                     // Stop the server sending what will not be shown. Any
                     // statements sent along with it do not run.
@@ -741,10 +745,13 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
                 results.append(read.result)
             } else if mysql_field_count(mysql) == 0 {
                 results.append(done(mysql))
+                // Only here: after an answer with rows, the library still has
+                // what it was told before, as by a statement of our own.
+                countSettings(mysql)
+                noteSessionChange(mysql)
             } else {
                 throw failure(mysql, sql, results)
             }
-            noteSessionChange(mysql)
             let next = mysql_next_result(mysql)
             if next > 0 { throw failure(mysql, sql, results) }
             if next < 0 {
@@ -756,6 +763,34 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
                 return results
             }
         }
+    }
+
+    private static func sources(of result: UnsafeMutablePointer<MYSQL_RES>) -> [QueryResult.Source.Column?] {
+        (0..<mysql_num_fields(result)).map { index in
+            let field = mysql_fetch_field_direct(result, index).pointee
+            let (table, name) = (text(field.org_table), text(field.org_name))
+            return table.isEmpty || name.isEmpty ? nil : .init(schema: text(field.db), table: table, name: name)
+        }
+    }
+
+    /// Runs several statements as one thing to stop: a stop that comes
+    /// between two of them is seen by `checkCanceled`.
+    func inOneRun<T>(_ body: () throws -> T) rethrows -> T {
+        startRunning()
+        defer { lock.withLock { isRunning = false } }
+        return try body()
+    }
+
+    /// In `inOneRun`, what is not to be stopped once it is sent.
+    func withoutStopping(_ body: () throws -> Void) rethrows {
+        lock.withLock { isRunning = false }
+        defer { lock.withLock { isRunning = true } }
+        try body()
+    }
+
+    func checkCanceled() throws {
+        try stopRequest?.check()
+        if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
     }
 
     /// Up to `rowLimit` rows, marked cut short when there were more.
@@ -791,6 +826,16 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         while mysql_more_results(mysql) != 0, mysql_next_result(mysql) == 0 {
             mysql_free_result(mysql_use_result(mysql))
         }
+    }
+
+    /// Counts a statement that set something in the session.
+    private func countSettings(_ mysql: UnsafeMutablePointer<MYSQL>) {
+        var data: UnsafePointer<CChar>?
+        var length = 0
+        let isSet = [SESSION_TRACK_SYSTEM_VARIABLES, SESSION_TRACK_STATE_CHANGE].contains {
+            mysql_session_track_get_first(mysql, $0, &data, &length) == 0
+        }
+        if isSet { settingsVersion += 1 }
     }
 
     /// What the server says the last statement left in the session. `USE`
@@ -854,7 +899,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         try? execute("ROLLBACK", mysql)
     }
 
-    private func execute(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>) throws {
+    func execute(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>) throws {
         guard mysql_query(mysql, sql) == 0 else { throw failure(mysql, sql, []) }
         mysql_free_result(mysql_store_result(mysql))
     }

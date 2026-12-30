@@ -124,6 +124,15 @@ private struct MemoryDriver: DatabaseDriver {
         await #expect(throws: DatabaseError.self) { try await connection.tables(inSchema: nil) }
     }
 
+    /// A driver that says nothing of editing rows is read-only.
+    @Test func aDriverWithoutRowEditingIsReadOnly() async throws {
+        let connection = try await MemoryDriver(tables: ["fruit": [["apple"]]]).connect(ConnectionSettings(["name": "pantry"]))
+        let result = try #require(try await connection.run("select from fruit", rowLimit: 1).first)
+        #expect(try await connection.editability(of: result) == .readOnly("rows cannot be edited here"))
+        let rows = EditableRows(table: CatalogObject(kind: .table, name: "fruit"), columns: [nil], key: [])
+        await #expect(throws: RowSaveError.self) { try await connection.script(for: [], in: rows) }
+    }
+
     @Test func anErrorSaysWhereInTheQueryItIs() async throws {
         let connection = try await MemoryDriver(tables: [:]).connect(ConnectionSettings(["name": "empty"]))
         let error = await #expect(throws: DatabaseError.self) {

@@ -2687,3 +2687,423 @@ struct MySQLPlanTests {
         #expect(names("with c0 as (select 1 from orders o), \(many) select 1 from c60", ["o", "o"]) == ["orders", "orders"])
     }
 }
+
+/// Changing the rows of a result, against a real server.
+@Suite(.enabled(if: TestServer.shared != nil, "no MySQL server: it is not installed, or aMySQLServerStarts says why"))
+struct MySQLRowEditingTests {
+    private func connect(_ setup: String = "") async throws -> any DatabaseConnection {
+        let connection = try await MySQLDriver().connect(try #require(TestServer.shared).settings)
+        if !setup.isEmpty { _ = try await connection.run(setup, rowLimit: 1) }
+        return connection
+    }
+
+    private func query(_ sql: String, on connection: any DatabaseConnection) async throws -> QueryResult {
+        try #require(try await connection.run(sql, rowLimit: 100).last)
+    }
+
+    private func editable(_ sql: String, on connection: any DatabaseConnection) async throws -> (rows: [[String?]], in: EditableRows) {
+        let result = try await query(sql, on: connection)
+        guard case .editable(let rows) = try await connection.editability(of: result) else {
+            throw DatabaseError(kind: .query, message: "\(try await connection.editability(of: result))")
+        }
+        return (result.rows, rows)
+    }
+
+    private func reason(_ sql: String, on connection: any DatabaseConnection) async throws -> String? {
+        if case .readOnly(let reason) = try await connection.editability(of: try await query(sql, on: connection)) { reason } else { nil }
+    }
+
+    private func save(_ changes: [RowChange], _ rows: EditableRows, on connection: any DatabaseConnection) async throws -> SavedRows {
+        try await connection.save(try await connection.script(for: changes, in: rows))
+    }
+
+    private func failure(_ changes: [RowChange], _ rows: EditableRows, on connection: any DatabaseConnection) async throws -> RowSaveError {
+        try #require(await #expect(throws: RowSaveError.self) { _ = try await save(changes, rows, on: connection) })
+    }
+
+    @Test func saysWhichRowsCanBeEditedAndWhyNot() async throws {
+        let connection = try await connect(
+            """
+            create table edit_which (id int primary key, name text); create view edit_view as select * from edit_which;
+            create table edit_bare (a int); create table edit_isam (id int primary key) engine = myisam;
+            create table edit_float (x float primary key); create temporary table edit_temp (id int primary key)
+            """)
+        let rows = try await editable("select upper(name), name as id, id as k from edit_which x where id > 0", on: connection).in
+        #expect(rows.table == CatalogObject(kind: .table, schema: "ttyrant_test", name: "edit_which"))
+        #expect(rows.columns.map { $0?.name } == [nil, "name", "id"])
+        #expect(rows.key == [2])
+
+        #expect(try await reason("select x.id, y.name from edit_which x join edit_which y", on: connection) == "the query joins tables")
+        #expect(try await reason("select name from edit_which", on: connection) == "add “id” to the query to edit these rows")
+        #expect(try await reason("select * from edit_bare", on: connection)?.contains("no primary key") == true)
+        #expect(try await reason("select * from edit_view", on: connection) != nil)
+        #expect(try await reason("select * from edit_view edit_which", on: connection) != nil)
+        // A view named as its table is, in another database.
+        _ = try await connection.run(
+            "create database edit_views; create view edit_views.edit_which as select * from ttyrant_test.edit_which", rowLimit: 1)
+        #expect(try await reason("select * from edit_views.edit_which", on: connection) != nil)
+        #expect(try await editable("select * from ttyrant_test.edit_which", on: connection).in.key == [0])
+        #expect(try await reason("select * from edit_isam", on: connection)?.contains("cannot undo") == true)
+        #expect(try await reason("select * from edit_float", on: connection)?.contains("rounded") == true)
+        #expect(try await reason("select * from edit_temp", on: connection)?.contains("temporary") == true)
+        #expect(try await reason("select * from mysql.user", on: connection)?.contains("the server's own") == true)
+        #expect(await connection.reasonToStayOpen() == "holds session state (SET, variables or temporary tables)")
+        _ = try await connection.run("set names latin1", rowLimit: 1)
+        #expect(try await reason("select * from edit_which", on: connection)?.contains("character set") == true)
+        await connection.close()
+    }
+
+    @Test func savesUpdatesDeletesAndNewRowsTogether() async throws {
+        let connection = try await connect(
+            """
+            create table edit_all (id int auto_increment primary key, `Name` varchar(40) unique, n int default 7);
+            insert into edit_all (`Name`, n) values ('a', 1), ('b', 2), ('c', 3)
+            """)
+        let (rows, table) = try await editable("select * from edit_all order by id", on: connection)
+        let script = try await connection.script(
+            for: [
+                .insert(values: [.init(1, "it's \\ 'new'")]), .insert(values: []),
+                .update(row: rows[0], values: [.init(1, "b"), .init(2, "1")]), .delete(row: rows[1]),
+                .update(row: rows[2], values: [.init(0, "030"), .init(2, nil)]),
+            ], in: table)
+        #expect(
+            script.statements.map(\.sql) == [
+                "DELETE FROM `ttyrant_test`.`edit_all` WHERE `id` = 2",
+                "UPDATE `ttyrant_test`.`edit_all` SET `Name` = 'b' WHERE `id` = 1",
+                "UPDATE `ttyrant_test`.`edit_all` SET `id` = 030, `n` = NULL WHERE `id` = 3",
+                "INSERT INTO `ttyrant_test`.`edit_all` (`Name`) VALUES ('it''s \\\\ ''new''')",
+                "INSERT INTO `ttyrant_test`.`edit_all` () VALUES ()",
+            ])
+        let keys = try await connection.save(script).keys
+        // As the server writes them: 30, and not 030.
+        #expect(keys[2] == ["1"] && keys[3] == nil && keys[4] == ["30"])
+        let now = try await query("select * from edit_all order by id", on: connection).rows
+        #expect(now.first { $0[0] == keys[0]?[0] }.map { Array($0[1...]) } == ["it's \\ 'new'", "7"])
+        #expect(now.first { $0[0] == keys[1]?[0] }.map { Array($0[1...]) } == [nil, "7"])
+        #expect(now.contains(["1", "b", "1"]) && now.contains(["30", "c", nil]) && now.count == 4)
+        #expect(await !connection.isInTransaction())
+        await connection.close()
+    }
+
+    @Test func oneBadChangeUndoesThemAll() async throws {
+        let connection = try await connect(
+            """
+            create table edit_bad (id int primary key, n tinyint, s varchar(3)); insert into edit_bad values (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c')
+            """)
+        var (rows, table) = try await editable("select * from edit_bad order by id", on: connection)
+        func changes(_ last: RowChange.Value) -> [RowChange] {
+            [.update(row: rows[0], values: [.init(1, "5")]), .delete(row: rows[1]), .update(row: rows[2], values: [last])]
+        }
+        #expect(try await failure(changes(.init(1, "500")), table, on: connection).change == 2)
+        #expect(try await failure(changes(.init(1, "1.5")), table, on: connection).description.contains("whole number"))
+        // Without strict mode the server would cut these to fit, and say so in a warning.
+        _ = try await connection.run("set sql_mode = ''", rowLimit: 1)
+        (rows, table) = try await editable("select * from edit_bad order by id", on: connection)
+        #expect(try await failure(changes(.init(1, "500")), table, on: connection).change == 2)
+        #expect(try await failure(changes(.init(2, "long")), table, on: connection).change == 2)
+        #expect(try await query("select * from edit_bad order by id", on: connection).rows == rows)
+        #expect(await !connection.isInTransaction())
+        await connection.close()
+    }
+
+    @Test func aRowThatIsGoneOrChangedIsNotTouched() async throws {
+        let connection = try await connect(
+            "create table edit_other (id int primary key, a text, b text); insert into edit_other values (1, 'a', 'b'), (2, 'a', 'b')")
+        let other = try await connect()
+        let (rows, table) = try await editable("select * from edit_other order by id", on: connection)
+        _ = try await other.run("update edit_other set b = 'theirs' where id = 1; delete from edit_other where id = 2", rowLimit: 1)
+        let good = RowChange.insert(values: [.init(0, "9")])
+        let changed = try await failure([good, .update(row: rows[0], values: [.init(1, "mine")])], table, on: connection)
+        #expect(changed.change == 1 && changed.description.hasPrefix("The row has changed"))
+        #expect(try await failure([good, .delete(row: rows[1])], table, on: connection).description.contains("no longer there"))
+        #expect(try await query("select * from edit_other", on: connection).rows == [["1", "a", "theirs"]])
+        await other.close()
+        await connection.close()
+    }
+
+    @Test(arguments: ["start transaction", "set autocommit = 0"])
+    func theUsersTransactionStaysTheirs(_ start: String) async throws {
+        let name = start.hasPrefix("set") ? "edit_auto" : "edit_open"
+        let connection = try await connect("create table \(name) (id int primary key, a text); insert into \(name) values (1, 'a')")
+        let (rows, table) = try await editable("select * from \(name) order by id", on: connection)
+        _ = try await connection.run(start, rowLimit: 1)
+        let error = try await failure(
+            [.update(row: rows[0], values: [.init(1, "x")]), .insert(values: [.init(0, "1")])], table, on: connection)
+        #expect(error.change == 1 && !error.endedTransaction)
+        _ = try await save([.update(row: rows[0], values: [.init(1, "b")])], table, on: connection)
+        #expect(await connection.isInTransaction())
+        #expect(try await query("select a from \(name)", on: connection).rows == [["b"]])
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(try await query("select a from \(name)", on: connection).rows == [["a"]])
+        await connection.close()
+    }
+
+    /// The server ends the whole transaction of the one it picks.
+    @Test func aDeadlockThatTakesTheUsersTransactionIsTold() async throws {
+        let connection = try await connect(
+            "create table edit_dead (id int primary key, a int); insert into edit_dead values (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)")
+        let other = try await connect()
+        let (rows, table) = try await editable("select * from edit_dead order by id", on: connection)
+        _ = try await connection.run("start transaction; update edit_dead set a = 1 where id = 1", rowLimit: 1)
+        // It has written more, so it is not the one picked.
+        _ = try await other.run("start transaction; update edit_dead set a = 2 where id > 1", rowLimit: 1)
+        let waiting = Task { try await other.run("update edit_dead set a = 2 where id = 1", rowLimit: 1) }
+        try await Task.sleep(for: .milliseconds(300))
+        let error = try await failure([.delete(row: rows[1])], table, on: connection)
+        #expect(error.error.code == "1213" && error.endedTransaction)
+        _ = try await waiting.value
+        await other.close()
+        await connection.close()
+    }
+
+    @Test func aStopWhileWaitingForARowSavesNothing() async throws {
+        let connection = try await connect("create table edit_stop (id int primary key, a text); insert into edit_stop values (1, 'a')")
+        let other = try await connect()
+        let (rows, table) = try await editable("select * from edit_stop", on: connection)
+        _ = try await other.run("start transaction; update edit_stop set a = 'x'", rowLimit: 1)
+        let script = try await connection.script(for: [.insert(values: [.init(0, "2")]), .delete(row: rows[0])], in: table)
+        let saving = Task { try await connection.save(script) }
+        try await Task.sleep(for: .milliseconds(300))
+        connection.cancel()
+        let error = await #expect(throws: RowSaveError.self) { try await saving.value }
+        #expect(error?.error.kind == .canceled)
+        _ = try await other.run("rollback", rowLimit: 1)
+        #expect(try await query("select * from edit_stop", on: connection).rows == rows)
+        #expect(await !connection.isInTransaction())
+        await other.close()
+        await connection.close()
+    }
+
+    @Test(arguments: ["", "NO_BACKSLASH_ESCAPES"])
+    func whatIsTypedIsAValueWhateverItSays(_ mode: String) async throws {
+        let name = mode.isEmpty ? "edit_typed" : "edit_typed_bare"
+        let connection = try await connect(
+            """
+            set sql_mode = 'STRICT_ALL_TABLES,\(mode)';
+            create table \(name) (id int primary key, bytes varbinary(40), flags bit(8), num decimal(9, 2), doc json, words text);
+            insert into \(name) (id) values (1)
+            """)
+        let words = "\\'); drop table \(name); -- é😀"
+        let (rows, table) = try await editable("select * from \(name)", on: connection)
+        _ = try await save(
+            [.update(row: rows[0], values: [.init(1, "0x00FF"), .init(2, "5"), .init(3, "1.50"), .init(4, "{\"a\": \"'\"}"), .init(5, words)])],
+            table, on: connection)
+        let now = try await query("select * from \(name)", on: connection).rows[0]
+        #expect(now == ["1", "0x00FF", "0x05", "1.50", "{\"a\": \"'\"}", words])
+        for (column, text) in [(1, "0x00 or 1=1"), (1, "0xF"), (2, "x"), (3, "1--"), (0, "2 or 1=1"), (0, "0x10")] {
+            #expect(try await failure([.update(row: now, values: [.init(column, text)])], table, on: connection).change == 0)
+        }
+        _ = try await save([.insert(values: [.init(0, "2"), .init(1, "0x"), .init(5, "")])], table, on: connection)
+        #expect(try await query("select bytes = '' and words = '' from \(name) where id = 2", on: connection).rows == [["1"]])
+        await connection.close()
+    }
+
+    @Test func aDeleteThatTakesAnotherChangedRowAlongFailsTheSave() async throws {
+        let connection = try await connect(
+            """
+            create table edit_cascade (id int primary key, parent int, name text, foreign key (parent) references edit_cascade (id) on delete cascade);
+            insert into edit_cascade values (1, null, 'a'), (2, 1, 'b'), (3, null, 'c')
+            """)
+        let (rows, table) = try await editable("select * from edit_cascade order by id", on: connection)
+        let error = try await failure([.delete(row: rows[0]), .update(row: rows[1], values: [.init(2, "x")])], table, on: connection)
+        #expect(error.change == 1)
+        #expect(try await query("select * from edit_cascade order by id", on: connection).rows == rows)
+        // One that finds its row and leaves it as it was is fine.
+        #expect(try await save([.update(row: rows[2], values: [.init(0, "03")])], table, on: connection).keys == [["3"]])
+        await connection.close()
+    }
+
+    @Test func namesThatAreReservedWordsAreQuoted() async throws {
+        let connection = try await connect(
+            "create table `rows` (`rank` int primary key, `groups` text, `system` int); insert into `rows` values (1, 'a', 1), (2, 'b', 2)")
+        let (rows, table) = try await editable("select * from `rows` order by 1", on: connection)
+        _ = try await save(
+            [.update(row: rows[0], values: [.init(1, "x")]), .delete(row: rows[1]), .insert(values: [.init(0, "3"), .init(2, "3")])],
+            table, on: connection)
+        #expect(try await query("select * from `rows` order by 1", on: connection).rows == [["1", "x", "1"], ["3", nil, "3"]])
+        await connection.close()
+    }
+
+    @Test(arguments: ["set names latin1", "set time_zone = '+05:00'", "set sql_mode = 'NO_BACKSLASH_ESCAPES'"])
+    func aSessionThatReadsValuesOtherwiseSavesNothing(_ setting: String) async throws {
+        let name = "edit_session_\(abs(setting.hashValue))"
+        let connection = try await connect(
+            "create table \(name) (id int primary key, at timestamp null, a text); insert into \(name) values (1, null, 'a')")
+        let start = "set names utf8mb4; set time_zone = '+00:00'; set sql_mode = 'STRICT_ALL_TABLES'"
+        _ = try await connection.run(start, rowLimit: 1)
+        let (rows, table) = try await editable("select * from \(name)", on: connection)
+        let change = [RowChange.update(row: rows[0], values: [.init(1, "2026-01-02 10:00:00"), .init(2, "é")])]
+        let script = try await connection.script(for: change, in: table)
+        _ = try await connection.run(setting, rowLimit: 1)
+        await #expect(throws: RowSaveError.self) { try await connection.save(script) }
+        await #expect(throws: RowSaveError.self) { try await connection.script(for: change, in: table) }
+        _ = try await connection.run(start, rowLimit: 1)
+        // Set by the same script, after the rows came.
+        let result = try #require(try await connection.run("select * from \(name); \(setting)", rowLimit: 10).first)
+        guard case .readOnly = try await connection.editability(of: result) else {
+            Issue.record("editable")
+            return
+        }
+        _ = try await connection.run(start, rowLimit: 1)
+        #expect(try await query("select * from \(name)", on: connection).rows == rows)
+        _ = try await connection.save(script)
+        #expect(try await query("select * from \(name)", on: connection).rows == [["1", "2026-01-02 10:00:00", "é"]])
+        await connection.close()
+    }
+
+    @Test func aSaveCanceledBeforeItStartsSavesNothing() async throws {
+        let connection = try await connect("create table edit_early (id int primary key); insert into edit_early values (1)")
+        let (rows, table) = try await editable("select * from edit_early", on: connection)
+        let script = try await connection.script(for: [.delete(row: rows[0])], in: table)
+        let slow = Task { try await connection.run("select sleep(0.5)", rowLimit: 1) }
+        try await Task.sleep(for: .milliseconds(100))
+        // It waits its turn behind the other.
+        let saving = Task { try await connection.save(script) }
+        saving.cancel()
+        let error = await #expect(throws: RowSaveError.self) { try await saving.value }
+        #expect(error?.error.kind == .canceled)
+        _ = try? await slow.value
+        #expect(try await query("select * from edit_early", on: connection).rows == rows)
+        await connection.close()
+    }
+
+    @Test func whatTheServerWouldTakeForAnotherValueIsRefused() async throws {
+        let connection = try await connect(
+            """
+            create table edit_other_value (id int auto_increment primary key, e enum('small', 'it''s', '7'), s set('a', 'b', '9'));
+            insert into edit_other_value values (1, 'small', 'a')
+            """)
+        let (rows, table) = try await editable("select * from edit_other_value", on: connection)
+        for (column, text) in [(1, "3"), (1, " 3"), (1, "+2"), (2, "5"), (2, "a,2")] {
+            #expect(try await failure([.update(row: rows[0], values: [.init(column, text)])], table, on: connection).change == 0)
+        }
+        for zero in ["0", "00", "-0"] {
+            #expect(try await failure([.insert(values: [.init(0, zero)])], table, on: connection).change == 0)
+        }
+        _ = try await save([.update(row: rows[0], values: [.init(1, "7"), .init(2, "9,b")])], table, on: connection)
+        #expect(try await query("select * from edit_other_value", on: connection).rows == [["1", "7", "b,9"]])
+        _ = try await save([.update(row: ["1", "7", "b,9"], values: [.init(0, "0"), .init(1, "it's")])], table, on: connection)
+        // A row that has the key 0 is found by it.
+        _ = try await save([.delete(row: ["0", "it's", "b,9"])], table, on: connection)
+
+        _ = try await connection.run("set sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'", rowLimit: 1)
+        let zero = try await editable("select * from edit_other_value", on: connection).in
+        #expect(try await save([.insert(values: [.init(0, "0")])], zero, on: connection).keys == [["0"]])
+        await connection.close()
+    }
+
+    /// Without strict mode it is stored as three o'clock, with a warning.
+    @Test func aTimeThatTheClockSkipsIsRefused() async throws {
+        let connection = try await connect("create table edit_skipped (id int primary key, at timestamp null); insert into edit_skipped values (1, null)")
+        // 1299 stands for a time that is not there; a zone by name needs tables this server lacks.
+        let hasZones = (try? await connection.run("set time_zone = 'America/New_York'", rowLimit: 1)) != nil
+        let zone = hasZones ? "America/New_York" : "SYSTEM"
+        _ = try await connection.run("set sql_mode = ''; set time_zone = '\(zone)'", rowLimit: 1)
+        let (rows, table) = try await editable("select * from edit_skipped", on: connection)
+        let change = [RowChange.update(row: rows[0], values: [.init(1, "2026-03-08 02:30:00")])]
+        _ = try await connection.run("start transaction", rowLimit: 1)
+        let warning = try await connection.run("update edit_skipped set at = '2026-03-08 02:30:00'; show warnings", rowLimit: 5).last?.rows.first
+        _ = try await connection.run("rollback", rowLimit: 1)
+        if warning?[1] == "1299" {
+            #expect(try await failure(change, table, on: connection).error.code == "1299")
+        } else {
+            // This Mac's zone has no such gap then.
+            _ = try await save(change, table, on: connection)
+        }
+        await connection.close()
+    }
+
+    @Test func aSpatialValueIsSavedAsItIsShown() async throws {
+        let connection = try await connect(
+            """
+            create table edit_shapes (id int primary key, p point, g geometry, l linestring, c geometrycollection);
+            insert into edit_shapes values
+              (1, point(1, 2), point(3, 4), st_geomfromtext('linestring(0 0, 1 1)'), st_geomfromtext('geometrycollection(point(5 6))')), (2, null, null, null, null)
+            """)
+        let (rows, table) = try await editable("select * from edit_shapes order by id", on: connection)
+        _ = try await save([.update(row: rows[1], values: (1...4).map { .init($0, rows[0][$0]) })], table, on: connection)
+        #expect(
+            try await query("select st_astext(p), st_astext(g), st_astext(l), st_astext(c) from edit_shapes where id = 2", on: connection).rows
+                == [["POINT(1 2)", "POINT(3 4)", "LINESTRING(0 0,1 1)", "GEOMETRYCOLLECTION(POINT(5 6))"]])
+        await connection.close()
+    }
+
+    @Test func locksOnTablesOutliveASave() async throws {
+        let connection = try await connect(
+            "create table edit_locked (id int primary key); create table edit_unlocked (id int); insert into edit_locked values (1), (2)")
+        let (rows, table) = try await editable("select * from edit_locked order by id", on: connection)
+        _ = try await connection.run("lock tables edit_locked write", rowLimit: 1)
+        _ = try await failure([.delete(row: rows[1]), .insert(values: [.init(0, "1")])], table, on: connection)
+        _ = try await save([.delete(row: rows[1])], table, on: connection)
+        let error = await #expect(throws: DatabaseError.self) { try await connection.run("select * from edit_unlocked", rowLimit: 1) }
+        #expect(error?.code == "1100")
+        #expect(try await query("select id, @@autocommit from edit_locked", on: connection).rows == [["1", "1"]])
+        _ = try await connection.run("unlock tables", rowLimit: 1)
+        await connection.close()
+    }
+
+    /// Else the tab would never close its connection when it is idle.
+    @Test func aSaveLeavesNothingToStayOpenFor() async throws {
+        let connection = try await connect("create table edit_idle (id int primary key, a text)")
+        _ = try await connection.run("insert into edit_idle values (1, 'a'), (2, 'b')", rowLimit: 1)
+        let (rows, table) = try await editable("select * from edit_idle order by id", on: connection)
+        _ = try await save([.update(row: rows[0], values: [.init(1, "x")])], table, on: connection)
+        _ = try await query("select * from edit_idle", on: connection)
+        _ = try await failure([.insert(values: [.init(0, "1")])], table, on: connection)
+        _ = try await query("select * from edit_idle", on: connection)
+        #expect(await connection.reasonToStayOpen() == nil)
+        // What the user sets is still noticed.
+        _ = try await connection.run("set @a = 1; select 1", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() != nil)
+        await connection.close()
+    }
+
+    @Test func aTimeThatCanComeTwiceIsNoKey() async throws {
+        let connection = try await connect("create table edit_twice (device int, at timestamp, note text, primary key (device, at))")
+        let zone = try await query("select @@system_time_zone", on: connection).rows[0][0]
+        _ = try await connection.run("set time_zone = 'SYSTEM'", rowLimit: 1)
+        let reason = try await reason("select * from edit_twice", on: connection)
+        #expect(zone == "UTC" ? reason == nil : reason?.contains("can come twice") == true)
+
+        _ = try await connection.run(
+            "set time_zone = '+00:00'; insert into edit_twice values (1, '2026-11-01 05:30:00', ''), (1, '2026-11-01 06:30:00', '')", rowLimit: 1)
+        let (rows, table) = try await editable("select * from edit_twice order by at", on: connection)
+        _ = try await save([.delete(row: rows[0])], table, on: connection)
+        #expect(try await query("select * from edit_twice", on: connection).rows == [rows[1]])
+        await connection.close()
+    }
+
+    /// Without strict mode the server takes what is before the comma.
+    @Test func aDecimalHasToBeANumber() async throws {
+        let connection = try await connect(
+            "set sql_mode = ''; create table edit_decimal (id int primary key, d decimal(9, 2)); insert into edit_decimal values (1, 1)")
+        var (rows, table) = try await editable("select * from edit_decimal", on: connection)
+        for text in ["12,50", "1,000.00", "5 apples", "", ".", "1e", "--1"] {
+            #expect(try await failure([.update(row: rows[0], values: [.init(1, text)])], table, on: connection).change == 0)
+        }
+        for (text, stored) in [("+1.5", "1.50"), (".5", "0.50"), ("7.", "7.00"), ("1e2", "100.00"), ("-3", "-3.00")] {
+            _ = try await save([.update(row: rows[0], values: [.init(1, text)])], table, on: connection)
+            rows = try await query("select * from edit_decimal", on: connection).rows
+            #expect(rows == [["1", stored]])
+        }
+        await connection.close()
+    }
+
+    @Test func aRowAndItsChildAreDeletedTogether() async throws {
+        let connection = try await connect(
+            """
+            create table edit_family (id int primary key, parent int, foreign key (parent) references edit_family (id) on delete cascade);
+            insert into edit_family values (1, null), (2, 1), (3, 2), (4, null)
+            """)
+        let other = try await connect()
+        let (rows, table) = try await editable("select * from edit_family order by id", on: connection)
+        // One that someone else took is still missed, though it comes after a delete.
+        _ = try await other.run("delete from edit_family where id = 4", rowLimit: 1)
+        #expect(try await failure(rows.map { .delete(row: $0) }, table, on: connection).change == 3)
+        #expect(try await query("select * from edit_family order by id", on: connection).rows == Array(rows[..<3]))
+        #expect(try await save(rows[..<3].map { .delete(row: $0) }, table, on: connection).keys == [nil, nil, nil])
+        #expect(try await query("select * from edit_family", on: connection).rows.isEmpty)
+        await other.close()
+        await connection.close()
+    }
+}

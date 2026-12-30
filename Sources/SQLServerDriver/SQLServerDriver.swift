@@ -126,13 +126,7 @@ public struct SQLServerDriver: DatabaseDriver {
     }
 
     public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        let endpoint = try SQLServerEndpoint(settings)
-        return try await withCheckedThrowingContinuation { continuation in
-            // Connecting blocks, on the network and on name lookup.
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try SQLServerConnection(endpoint) as any DatabaseConnection })
-            }
-        }
+        try await SQLServerConnection.connect(try SQLServerEndpoint(settings))
     }
 }
 
@@ -278,8 +272,11 @@ struct SQLServerEndpoint: Sendable {
         return opened
     }
 
+    /// What Azure says of a database that is paused, and wakes it. It can be down for another reason, too.
+    private static let notAvailable = 40613
+
     /// Why there is no connection.
-    private func failure(_ said: Said) -> DatabaseError {
+    func failure(_ said: Said) -> DatabaseError {
         let errors = said.messages.filter { $0.severity > 10 }
         // Cannot open the database. A failed login is reported after it.
         if let refused = errors.first(where: { $0.number == 4060 }) {
@@ -287,7 +284,11 @@ struct SQLServerEndpoint: Sendable {
             error.refusesOnlyDatabase = true
             return error
         }
-        if let refused = errors.first { return DatabaseError(kind: .connection, message: refused.text, code: String(refused.number)) }
+        if let refused = errors.first {
+            var error = DatabaseError(kind: .connection, message: refused.text, code: String(refused.number))
+            if refused.number == Self.notAvailable { error.hint = "It may be waking up. Try again in a minute." }
+            return error
+        }
         let place = "\(host):\(port)"
         let numbers = Set(said.libraryErrors.map(\.number))
         if numbers.contains(Int32(SYBEUHST)) { return Self.problem("The host \(host) was not found.") }
@@ -299,7 +300,12 @@ struct SQLServerEndpoint: Sendable {
         if let unreachable = said.libraryErrors.first(where: { $0.number == Int32(SYBECONN) }), unreachable.reason > 0 {
             return Self.problem("\(place) could not be reached: \(String(cString: strerror(unreachable.reason))).")
         }
-        if numbers.contains(Int32(SYBETIME)) { return Self.problem("\(place) did not answer in time.") }
+        if numbers.contains(Int32(SYBETIME)) {
+            var error = Self.problem("\(place) did not answer in time.")
+            // Azure can also hold the sign-in to a paused database until it is awake, which takes longer than we wait.
+            if host.lowercased().hasSuffix(".database.windows.net") { error.hint = "The database may be waking up. Try again in a minute." }
+            return error
+        }
         var error = Self.problem("The server at \(place) did not complete the sign-in.")
         if encryption == .strict { error.hint = "It may not support strict encryption." }
         return error

@@ -60,6 +60,20 @@ import TTYrantKit
         try await press("\u{1B}", code: 53, in: sheet) { parent.attachedSheet == nil }
     }
 
+    /// A dialog that asked for more than its width lost the edges of its outer cards.
+    @Test(arguments: 2...4) func theCardsFitTheDialog(count: Int) {
+        let titles = ["PostgreSQL", "SQL Server", "MySQL", "PostgreSQL"]
+        let chooser = DialogChooser(
+            title: "New", question: "Which?", choices: titles.prefix(count).enumerated().map { .init(id: "\($0)", title: $1, icon: .server, color: .red) },
+            choose: { _ in }, cancel: {})
+        #expect(NSHostingView(rootView: chooser).fittingSize.width == DialogChooser.width)
+        let cards = DialogChooser.Cards(count: count)
+        for title in titles {
+            let width = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: cards.title, weight: .semibold)]).width
+            #expect(width <= cards.width - 2 * cards.padding, "\(title)")
+        }
+    }
+
     @Test func aSecondDialogDoesNotGoOnTheSameWindow() throws {
         let parent = window()
         let first = try #require(DialogSheet.show(Text("1"), titled: "1", on: parent))

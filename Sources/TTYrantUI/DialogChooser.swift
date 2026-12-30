@@ -19,16 +19,38 @@ struct DialogChooser: View {
     let choose: (String) -> Void
     let cancel: () -> Void
 
+    nonisolated static let width: CGFloat = 640
+    nonisolated private static let margin: CGFloat = 40
+
+    /// How large the cards are. Two have all the room they want, and more share the width between them.
+    struct Cards: Equatable {
+        var width: CGFloat = 240
+        var gap: CGFloat = 24
+        var icon: CGFloat = 72
+        var title: CGFloat = 20
+        var padding: CGFloat = 20
+
+        init(count: Int) {
+            guard count > 2 else { return }
+            gap = 16
+            width = (DialogChooser.width - 2 * DialogChooser.margin - gap * CGFloat(count - 1)) / CGFloat(count)
+            icon = 56
+            title = 17
+            padding = 10
+        }
+    }
+
     @State private var marked = 0
     @FocusState private var hasFocus: Bool
 
     var body: some View {
+        let cards = Cards(count: choices.count)
         VStack(spacing: 0) {
             Text(title).font(.system(size: 28, weight: .bold))
             Text(question).font(.system(size: 15)).foregroundStyle(.secondary).padding(.top, 8)
-            HStack(spacing: 24) {
+            HStack(spacing: cards.gap) {
                 ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
-                    Button { choose(choice.id) } label: { ChoiceLabel(choice: choice) }
+                    Button { choose(choice.id) } label: { ChoiceLabel(choice: choice, cards: cards) }
                         .buttonStyle(ChoiceButton(isMarked: index == marked))
                         .keyboardShortcut(index == marked ? .defaultAction : nil)
                         .onHover { if $0 { marked = index } }
@@ -43,8 +65,8 @@ struct DialogChooser: View {
         }
         .padding(.top, 36)
         .padding(.bottom, 26)
-        .padding(.horizontal, 40)
-        .frame(minWidth: 640)
+        .padding(.horizontal, Self.margin)
+        .frame(minWidth: Self.width)
         .frame(height: 420)
         // It takes the arrows for all its buttons, as a sidebar does.
         .focusable()
@@ -63,12 +85,13 @@ struct DialogChooser: View {
 
 private struct ChoiceLabel: View {
     let choice: DialogChooser.Choice
+    let cards: DialogChooser.Cards
     @Environment(\.fillAccent) private var accent
 
     var body: some View {
         VStack(spacing: 0) {
-            IconView(choice.icon, size: 72).foregroundStyle(choice.color ?? accent)
-            Text(choice.title).font(.system(size: 20, weight: .semibold)).padding(.top, 14)
+            IconView(choice.icon, size: cards.icon).foregroundStyle(choice.color ?? accent)
+            Text(choice.title).font(.system(size: cards.title, weight: .semibold)).padding(.top, 14)
             if let note = choice.note {
                 Text(note)
                     .font(.system(size: 12))
@@ -77,8 +100,8 @@ private struct ChoiceLabel: View {
                     .padding(.top, 6)
             }
         }
-        .padding(.horizontal, 20)
-        .frame(width: 240, height: 200)
+        .padding(.horizontal, cards.padding)
+        .frame(width: cards.width, height: 200)
         .accessibilityElement(children: .combine)
     }
 }
