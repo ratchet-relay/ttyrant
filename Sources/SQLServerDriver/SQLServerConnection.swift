@@ -278,13 +278,22 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if database == Self.master { return try await names() }
         var endpoint = endpoint
         endpoint.database = Self.master
-        let master = try await Self.connect(endpoint)
+        let master: SQLServerConnection
+        do {
+            master = try await Self.connect(endpoint)
+        } catch let error as DatabaseError where Self.isRefusal(error) {
+            return [database].compactMap { $0 }
+        }
         let listed = try await master.names()
         await master.close()
         return listed
     }
 
     private static let master = "master"
+
+    /// Whether the server does not let the login into `master`, and will not the next time either: it has no user there,
+    /// is a user of its own database only, or comes from an address that only its database lets in.
+    static func isRefusal(_ error: DatabaseError) -> Bool { ["4060", "916", "18456", "40615"].contains(error.code) }
 
     private func names(_ condition: String = "") async throws -> [String] {
         try await run("select name from sys.databases \(condition) order by name", rowLimit: .max).first?.rows.compactMap { $0[0] } ?? []

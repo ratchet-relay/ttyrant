@@ -27,4 +27,11 @@ import Testing
         #expect(paused.kind == .connection && paused.code == "40613")
         #expect(try failure(ofSignIn: 18456).hint == nil)
     }
+
+    /// Only then is the current database all there is to list. After a failure that passes, the others are still there.
+    @Test func aRefusalIsToldFromAFailureThatPasses() throws {
+        for number: Int32 in [4060, 916, 18456, 40615] { #expect(SQLServerConnection.isRefusal(try failure(ofSignIn: number))) }
+        for number: Int32 in [40613, 40501, 10928] { #expect(!SQLServerConnection.isRefusal(try failure(ofSignIn: number))) }
+        #expect(!SQLServerConnection.isRefusal(DatabaseError(kind: .connection, message: "it did not answer in time")))
+    }
 }
