@@ -105,12 +105,21 @@ enum QueryText {
             var rows = "\(count.formatted()) \(count == 1 ? "row" : "rows")"
             if result.isCutShort { rows += ", " + cap.stopped }
             if result.skippedRest { rows += "; any statements after it did not run" }
+            if result.mayHaveSkippedRest { rows += "; any statements after it may not have run" }
             parts.append(rows)
         } else {
             parts.append(result.status.isEmpty ? "Done" : result.status)
         }
         parts.append(time(elapsed))
-        return parts.joined(separator: " · ")
+        return ([parts.joined(separator: " · ")] + messageLines(result.messages)).joined(separator: "\n")
+    }
+
+    /// What the server said, as many lines as fit under the grid.
+    private static func messageLines(_ messages: [ServerMessage]) -> [String] {
+        let lines = messages.flatMap { $0.text.split(whereSeparator: \.isNewline).map(String.init) }
+        let most = 8
+        guard lines.count > most else { return lines }
+        return lines.prefix(most - 1) + ["and \((lines.count - most + 1).formatted()) more lines"]
     }
 
     /// How many rows a run of `sql` may bring back: the LIMIT it ends in

@@ -130,6 +130,8 @@ enum Icon: String, CaseIterable {
         switch id {
         case "mysql": .mysql
         case "postgres": .postgresql
+        // The set has no logo of it.
+        case "sqlserver": .databaseFilled
         default: .plug
         }
     }
@@ -140,6 +142,7 @@ enum Icon: String, CaseIterable {
         switch id {
         case "mysql": mysqlBlue
         case "postgres": .systemBlue
+        case "sqlserver": .systemRed
         default: .systemGray
         }
     }

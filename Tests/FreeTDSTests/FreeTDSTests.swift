@@ -4,6 +4,8 @@ import Foundation
 import Synchronization
 import Testing
 
+@testable import SQLServerDriver
+
 /// What Vendor/freetds's patch promises and no server is needed for. A newer FreeTDS that
 /// brings a new variable or file fails here, or already in Tools/build-freetds.sh.
 @Suite(.serialized) struct FreeTDSTests {
@@ -24,10 +26,8 @@ import Testing
 
     /// Fails, as nothing here lets anyone in.
     private func connect(to port: UInt16, _ prepare: (OpaquePointer) -> Void) throws {
-        try #require(dbinit() == SUCCEED)
-        // Without one, db-lib prints its errors.
-        _ = dberrhandle { _, _, _, _, _, _ in INT_CANCEL }
-        dbsetlogintime(5)
+        // The library prints its errors without the driver's handlers.
+        SQLServerConnection.libraryReady
         let login = try #require(dblogin())
         defer { dbloginfree(login) }
         // Without a user it gives up before it sends a login.
@@ -129,9 +129,7 @@ import Testing
             while let kind = Self.readPacket(client) {
                 if kind == Self.preLogin { Self.sendAnswer(Self.noEncryption, to: client) }
                 if kind == Self.login7 {
-                    // The login is accepted, by version 7.4 of nobody in particular; done.
-                    let accepted: [UInt8] = [0xad, 12, 0, 1, 0x74, 0, 0, 4, 1, 0x78, 0, 16, 0, 0, 0]
-                    Self.sendAnswer(accepted + [0xfd] + [UInt8](repeating: 0, count: 12), to: client)
+                    Self.sendAnswer(Self.accepted, to: client)
                     break
                 }
             }
@@ -139,17 +137,15 @@ import Testing
             _ = isOver.wait(timeout: .now() + 4)
         }
 
-        try #require(dbinit() == SUCCEED)
-        _ = dberrhandle { _, _, _, _, _, _ in INT_CANCEL }
-        dbsetlogintime(5)
+        SQLServerConnection.libraryReady
         let login = try #require(dblogin())
         defer { dbloginfree(login) }
         dbsetlname(login, "someone", DBSETUSER)
         dbsetlname(login, "secret", DBSETPWD)
         dbsetlversion(login, BYTE(DBVERSION_74))
         let connection = try #require(tdsdbopen(login, "127.0.0.1:\(port)", 1))
-        dbsettime(1)
-        defer { dbsettime(0) }
+        // For this connection only.
+        #expect(dbsetopt(connection, DBSETTIME, "1", 1) == SUCCEED)
         dbcmd(connection, String(repeating: " ", count: 20_000_000))
 
         nonisolated(unsafe) let canceled = connection
@@ -172,6 +168,90 @@ import Testing
     private static let preLogin: UInt8 = 0x12, login7: UInt8 = 0x10, login5: UInt8 = 0x02
     /// The answer to a pre-login: version 16 at 11, encryption at 17: 2, not supported.
     private static let noEncryption: [UInt8] = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2]
+
+    /// The login is accepted, by version 7.4 of nobody in particular; done.
+    private static let accepted: [UInt8] =
+        [0xad, 12, 0, 1, 0x74, 0, 0, 4, 1, 0x78, 0, 16, 0, 0, 0, 0xfd] + [UInt8](repeating: 0, count: 12)
+
+    /// Two rows of a number, a text and a time with an offset, an error, and a row count.
+    private static let answer: [UInt8] = {
+        func text(_ text: String) -> [UInt8] { text.utf16.flatMap { [UInt8($0 & 255), UInt8($0 >> 8)] } }
+        let plain: [UInt8] = [0, 0, 0, 0, 1, 0]
+        var answer: [UInt8] = [0x81, 3, 0] + plain + [0x38, 1] + text("a")
+        answer += plain + [0xe7, 100, 0, 9, 4, 0xd0, 0, 0x34, 1] + text("b") + plain + [0x2b, 7, 1] + text("c")
+        for number in 1...2 as ClosedRange<UInt8> {
+            answer += [0xd1, number, 0, 0, 0, 10, 0] + text("hello") + [10, 7, 6, 5, 4, 3, 0x5b, 0x95, 0x0a, 120, 0]
+        }
+        let error: [UInt8] = [0xb6, 0x1f, 0, 0, 1, 16, 4, 0] + text("oops") + [1] + text("s") + [1] + text("p") + [3, 0, 0, 0]
+        answer += [0xaa, UInt8(error.count), 0] + error
+        return answer + [0xfd, 0x10, 0, 0xc1, 0, 2, 0, 0, 0, 0, 0, 0, 0]
+    }()
+
+    /// Answers to a query that are damaged or end too soon neither hang nor crash the reader.
+    /// The first, which is whole, is read as it is.
+    @Test func aDamagedAnswerComesToAnEnd() throws {
+        let sessions = 1500
+        let (listener, port) = try listen()
+        let ended = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            defer { ended.signal() }
+            // The same damage every time.
+            var state: UInt64 = 671
+            func random(_ limit: Int) -> Int {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Int((state >> 33) % UInt64(limit))
+            }
+            for session in 0..<sessions {
+                var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+                guard poll(&waiting, 1, 10_000) == 1 else { return }
+                let client = accept(listener, nil, nil)
+                defer { close(client) }
+                while let kind = Self.readPacket(client) {
+                    if kind == Self.preLogin { Self.sendAnswer(Self.noEncryption, to: client) }
+                    if kind == Self.login7 { Self.sendAnswer(Self.accepted, to: client) }
+                    guard kind != Self.preLogin, kind != Self.login7 else { continue }
+                    var answer = Self.answer
+                    if session > 0 {
+                        for _ in 0...random(4) { answer[random(answer.count)] = UInt8(random(256)) }
+                        if random(4) == 0 { answer.removeLast(random(answer.count)) }
+                    }
+                    Self.sendAnswer(answer, to: client)
+                    break
+                }
+            }
+        }
+
+        SQLServerConnection.libraryReady
+        let start = ContinuousClock.now
+        for session in 0..<sessions {
+            let login = try #require(dblogin())
+            defer { dbloginfree(login) }
+            dbsetlname(login, "someone", DBSETUSER)
+            dbsetlname(login, "secret", DBSETPWD)
+            dbsetlname(login, "UTF-8", DBSETCHARSET)
+            dbsetlversion(login, BYTE(DBVERSION_74))
+            let connection = try #require(tdsdbopen(login, "127.0.0.1:\(port)", 1))
+            defer { dbclose(connection) }
+            dbcmd(connection, "select 1")
+            dbsqlexec(connection)
+            var rows: [[String]] = [], results = 0
+            while results < 1000, dbresults(connection) == SUCCEED {
+                results += 1
+                while rows.count < 100_000, dbnextrow(connection) == REG_ROW {
+                    guard dbnumcols(connection) > 0 else { continue }
+                    rows.append((1...dbnumcols(connection)).map { column in
+                        guard let data = dbdata(connection, column) else { return "NULL" }
+                        return SQLServerValue.text(dbcoltype(connection, column), data, dbdatlen(connection, column), connection)
+                    })
+                }
+            }
+            #expect(results < 1000 && rows.count < 100_000)
+            if session == 0 { #expect(rows.count == 2 && rows.first?.prefix(2) == ["1", "hello"], "\(rows)") }
+        }
+        #expect(ContinuousClock.now - start < .seconds(60))
+        close(listener)
+        ended.wait()
+    }
 
     /// Reads one packet and says its kind; nil when the client is gone.
     private static func readPacket(_ client: Int32) -> UInt8? {

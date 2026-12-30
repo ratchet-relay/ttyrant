@@ -1,0 +1,372 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import DatabaseDriver
+@testable import SQLServerDriver
+
+/// Servers to test against, which someone else runs: Homebrew has none, so CI has none
+/// either. `TTYRANT_TEST_SQLSERVER` names them, as `127.0.0.1:14322,127.0.0.1:14325`,
+/// and `TTYRANT_TEST_SQLSERVER_PASSWORD` is the password of `sa`. Without them these tests are skipped,
+/// unless `TTYRANT_TEST_SQLSERVER_REQUIRED` is set. CONTRIBUTING.md says how to start them.
+private enum Servers {
+    static let environment = ProcessInfo.processInfo.environment
+    static let all = (environment["TTYRANT_TEST_SQLSERVER"] ?? "").split(separator: ",").map(String.init)
+    /// One whose certificate is for `localhost` and `sql.example.test`, and the file of its authority.
+    static let certified = environment["TTYRANT_TEST_SQLSERVER_TLS"]
+    static let authority = environment["TTYRANT_TEST_SQLSERVER_CA"]
+    static var isRequired: Bool { environment["TTYRANT_TEST_SQLSERVER_REQUIRED"] != nil }
+
+    static func settings(_ server: String) -> ConnectionSettings {
+        let parts = server.split(separator: ":").map(String.init)
+        return ConnectionSettings([
+            "host": parts[0], "port": parts.count > 1 ? parts[1] : "1433", "user": "sa",
+            "password": environment["TTYRANT_TEST_SQLSERVER_PASSWORD"] ?? "", "encrypt": "trust",
+        ])
+    }
+}
+
+@Test(.enabled(if: Servers.isRequired || !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
+func aSQLServerIsThere() async throws {
+    #expect(!Servers.all.isEmpty, "TTYRANT_TEST_SQLSERVER_REQUIRED is set, but TTYRANT_TEST_SQLSERVER names no server")
+    for server in Servers.all { await (try SQLServerDriver().connect(Servers.settings(server))).close() }
+}
+
+@Suite(.enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
+struct SQLServerDriverTests {
+    private func connect(_ server: String, _ change: (inout ConnectionSettings) -> Void = { _ in }) async throws -> any DatabaseConnection {
+        var settings = Servers.settings(server)
+        change(&settings)
+        return try await SQLServerDriver().connect(settings)
+    }
+
+    private func failure(_ connection: any DatabaseConnection, _ sql: String, rowLimit: Int = 100) async -> DatabaseError? {
+        do {
+            _ = try await connection.run(sql, rowLimit: rowLimit)
+            return nil
+        } catch { return error as? DatabaseError }
+    }
+
+    /// Endless, near enough.
+    private let many = "select a.object_id, b.name from sys.all_columns a cross join sys.all_columns b"
+
+    /// More than fits on its way, and yet soon read.
+    private let some = "select top 300000 a.object_id from sys.all_columns a cross join sys.all_columns b"
+
+    @Test(arguments: Servers.all) func aConnectionSaysWhereItIs(_ server: String) async throws {
+        let connection = try await connect(server)
+        #expect(connection.summary.hasPrefix("sa@\(server)/master, SQL Server 20"))
+        #expect(connection.database == "master")
+        #expect(try await connection.databases().contains("tempdb"))
+        _ = try await connection.run("use tempdb", rowLimit: 1)
+        #expect(await connection.currentDatabase() == "tempdb")
+        await connection.close()
+        #expect(await failure(connection, "select 1")?.kind == .connection)
+    }
+
+    @Test(arguments: Servers.all) func aRefusedSignInSaysWhy(_ server: String) async throws {
+        await #expect { try await connect(server) { $0["password"] = "wrong" } } throws: { ($0 as? DatabaseError)?.code == "18456" }
+        await #expect { try await connect(server) { $0["database"] = "nosuch" } } throws: { ($0 as? DatabaseError)?.refusesOnlyDatabase == true }
+        // The container's certificate is one it signed itself.
+        await #expect { try await connect(server) { $0["encrypt"] = nil } } throws: {
+            ($0 as? DatabaseError)?.message.contains("certificate was not accepted") == true
+        }
+    }
+
+    @Test(arguments: Servers.all) func valuesComeBackAsText(_ server: String) async throws {
+        let connection = try await connect(server)
+        let cases: [(sql: String, type: String, text: String?)] = [
+            ("cast(N'é🐘日本' as nvarchar(50))", "nvarchar(50)", "é🐘日本"), ("cast('' as varchar(5))", "varchar(5)", ""),
+            ("cast(null as int)", "int", nil), ("cast('ab' as char(4))", "char(4)", "ab  "),
+            ("cast(0x0aff as varbinary(4))", "varbinary(4)", "0x0AFF"), ("cast(0x as varbinary(4))", "varbinary(4)", "0x"),
+            ("cast(-9223372036854775808 as bigint)", "bigint", "-9223372036854775808"), ("cast(255 as tinyint)", "tinyint", "255"),
+            ("cast(-5 as smallint)", "smallint", "-5"), ("cast(1 as bit)", "bit", "1"),
+            ("cast(0.1 as float)", "float", "0.1"), ("cast(0.1 as real)", "real", "0.1"), ("cast(5 as float)", "float", "5"),
+            ("cast(-1.5 as decimal(9,2))", "decimal(9,2)", "-1.50"), ("cast(-922337203685477.5808 as money)", "money", "-922337203685477.5808"),
+            ("cast(-0.0001 as smallmoney)", "smallmoney", "-0.0001"),
+            ("cast(12345678901234567890123456789012345678 as decimal(38,0))", "decimal(38,0)", "12345678901234567890123456789012345678"),
+            ("cast('0001-01-01' as date)", "date", "0001-01-01"), ("cast('23:59:59.5' as time(1))", "time", "23:59:59.5"),
+            ("cast('1753-01-01 23:59:59.997' as datetime)", "datetime", "1753-01-01 23:59:59.997"),
+            ("cast('2026-01-02 03:04' as smalldatetime)", "smalldatetime", "2026-01-02 03:04:00"),
+            ("cast('9999-12-31 23:59:59.9999999' as datetime2)", "datetime2", "9999-12-31 23:59:59.9999999"),
+            ("cast('2026-01-02 01:04:05.1234567 +02:00' as datetimeoffset)", "datetimeoffset", "2026-01-02 01:04:05.1234567 +02:00"),
+            ("cast('2026-01-01 23:30:00 -05:30' as datetimeoffset(0))", "datetimeoffset", "2026-01-01 23:30:00 -05:30"),
+            ("cast('6F9619FF-8B86-D011-B42D-00C04FC964FF' as uniqueidentifier)", "uniqueidentifier", "6F9619FF-8B86-D011-B42D-00C04FC964FF"),
+            ("cast('<a>é</a>' as xml)", "xml", "<a>é</a>"), ("cast('/1/' as hierarchyid)", "udt", "0x58"),
+        ]
+        for value in cases {
+            let result = try #require(try await connection.run("select \(value.sql) as v", rowLimit: 5).first)
+            #expect(result.columns == [.init(name: "v", typeName: value.type)], "\(value.sql)")
+            #expect(result.rows == [[value.text]], "\(value.sql)")
+        }
+        // Every thousandth as the server itself writes it.
+        let times = try #require(try await connection.run(
+            "select top 1000 x, convert(varchar(30), x, 121) from (select dateadd(ms, row_number() over (order by (select 1)), cast('2026-05-05' as datetime)) x from sys.all_columns) t",
+            rowLimit: 1000).first)
+        #expect(times.rows.count == 1000 && times.rows.allSatisfy { $0[0] == $0[1] })
+    }
+
+    @Test(arguments: Servers.all) func aLongValueIsNotCut(_ server: String) async throws {
+        let connection = try await connect(server)
+        let result = try await connection.run("select replicate(cast(N'é' as nvarchar(max)), 3000000)", rowLimit: 1)
+        #expect(result.first?.rows.first?.first??.count == 3_000_000)
+    }
+
+    @Test(arguments: Servers.all) func aVariantSaysItCannotBeShown(_ server: String) async throws {
+        let connection = try await connect(server)
+        let result = try await connection.run("select cast(5 as sql_variant)", rowLimit: 1)
+        #expect(result.first?.messages.first?.level == .warning)
+        await #expect(throws: DatabaseError.self) {
+            try await connection.fetch("select cast(5 as sql_variant)", batchSize: 1, limit: nil) { _, _ in true }
+        }
+    }
+
+    @Test(arguments: Servers.all) func aBatchIsRunWhole(_ server: String) async throws {
+        let connection = try await connect(server)
+        let results = try await connection.run(
+            """
+            declare @t table (i int); insert @t values (1), (2);
+            print 'hello'
+            select i from @t; update @t set i = i where i = 1
+            GO
+            create procedure #p as begin select 1 as one; select 2 as two; end
+            GO
+            exec #p
+            GO 2
+            """, rowLimit: 100)
+        #expect(results.map(\.status) == ["2 rows affected", "2 rows", "1 row affected", "1 row", "1 row", "1 row", "1 row"])
+        #expect(results.map(\.rowsAffected) == [2, nil, 1, nil, nil, nil, nil])
+        #expect(results[0].messages.map(\.text) == ["hello"])
+        #expect(await connection.reasonToStayOpen()?.contains("temporary") == true)
+        #expect(try await connection.run("print 'only'", rowLimit: 1) == {
+            var result = QueryResult(status: "Done")
+            result.messages = [ServerMessage(text: "only")]
+            return [result]
+        }())
+        #expect(try await connection.run("-- nothing", rowLimit: 1).map(\.status) == ["Done"])
+    }
+
+    @Test(arguments: Servers.all) func aBatchGoesOnAfterAFailure(_ server: String) async throws {
+        let connection = try await connect(server)
+        let sql = "select 1\nselect 1/0\nselect 3\nraiserror('second', 16, 1)\nselect 4\nGO\nselect 5"
+        let error = try #require(await failure(connection, sql))
+        #expect(error.kind == .query && error.code == "8134" && error.position == 10)
+        #expect(error.resultsBefore.map(\.rows) == [[["1"]], [["3"]], [["4"]]])
+        #expect(error.resultsBefore[1].messages == [ServerMessage(level: .error, text: "second")])
+        // In the second batch, and at the name the message has.
+        let later = try #require(await failure(connection, "select 1\nGO\n\nselect *\n  from nosuch"))
+        #expect(later.position == 30 && later.resultsBefore.count == 1)
+        // A syntax error: nothing of its batch runs.
+        let syntax = try #require(await failure(connection, "select 1\nselec 2"))
+        #expect(syntax.code == "102" && syntax.position == 16 && syntax.resultsBefore.isEmpty)
+        // Rows before the one that fails are kept.
+        let half = try #require(await failure(connection, "select cast(v as int) from (values ('1'), ('2'), ('x')) t(v)"))
+        #expect(half.resultsBefore.first?.rows == [["1"], ["2"]])
+        #expect(try await connection.run("select 6", rowLimit: 1).first?.rows == [["6"]])
+    }
+
+    @Test(arguments: Servers.all) func anErrorInAProcedureSaysWhichLine(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create procedure #q as\nselect 1\nraiserror('oops', 16, 1)", rowLimit: 1)
+        let error = try #require(await failure(connection, "exec #q"))
+        #expect(error.position == nil && error.detail?.hasSuffix("line 3.") == true)
+        let made = try #require(await failure(connection, "create procedure #r as\nselect 1\nselec 2"))
+        #expect(made.position == 39)
+    }
+
+    @Test(arguments: Servers.all) func theRowLimitStopsTheBatch(_ server: String) async throws {
+        let connection = try await connect(server)
+        let one = try await connection.run("\(many)\nGO\nselect 7", rowLimit: 10)
+        #expect(one.count == 2 && one[0].rows.count == 10 && one[0].isCutShort && !one[0].mayHaveSkippedRest)
+        #expect(one[1].rows == [["7"]])
+        // What comes after it in the batch may not run, and the next batch, which may count on it, is not sent.
+        _ = try await connection.run("create table #t (i int)", rowLimit: 1)
+        let two = try await connection.run("\(many); insert #t values (1)\nGO\ninsert #t values (2)", rowLimit: 10)
+        #expect(two.count == 1 && two[0].mayHaveSkippedRest)
+        #expect(try await connection.run("select count(*) from #t", rowLimit: 1).first?.rows == [["0"]])
+        // Exactly the limit is not cut short.
+        #expect(try await connection.run("select top 10 name from sys.all_columns", rowLimit: 10).first?.isCutShort == false)
+    }
+
+    /// Stopping a batch rolls back the transaction it is in when XACT_ABORT is on.
+    @Test(arguments: Servers.all, [false, true]) func theRowLimitKeepsTheTransaction(_ server: String, aborts: Bool) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create table #t (i int); set xact_abort \(aborts ? "on" : "off")\nGO\nbegin tran; insert #t values (1)", rowLimit: 1)
+        #expect(await connection.isInTransaction())
+        let result = try await connection.run("\(aborts ? some : many); insert #t values (2)", rowLimit: 5)
+        #expect(result[0].isCutShort && result[0].rows.count == 5)
+        #expect(await connection.isInTransaction())
+        // With it on the batch was read to its end instead.
+        #expect(result[0].mayHaveSkippedRest == !aborts)
+        #expect(try await connection.run("select count(*) from #t", rowLimit: 1).first?.rows == [[aborts ? "2" : "1"]])
+        #expect(await connection.reasonToStayOpen() == "in a transaction")
+        // All in one batch, before the driver could ask.
+        let whole = try await connection.run("rollback; set xact_abort \(aborts ? "on" : "off"); begin tran; insert #t values (3); select top 300000 a.object_id from sys.all_columns a cross join sys.all_columns b", rowLimit: 5)
+        #expect(whole.last?.isCutShort == true)
+        #expect(await connection.isInTransaction())
+    }
+
+    @Test(arguments: Servers.all) func aStopThatRollsBackSaysSo(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("set xact_abort on\nGO\nbegin tran", rowLimit: 1)
+        let running = Task { await failure(connection, "waitfor delay '00:00:20'") }
+        try await Task.sleep(for: .milliseconds(300))
+        connection.cancel()
+        let error = try #require(await running.value)
+        #expect(error.kind == .canceled && error.rolledBackBefore)
+        #expect(await !connection.isInTransaction())
+    }
+
+    @Test(arguments: Servers.all) func theRowCountIsLeftForTheNextStatement(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("select top 3 name from sys.all_columns", rowLimit: 10)
+        #expect(try await connection.run("select @@rowcount", rowLimit: 1).first?.rows == [["3"]])
+    }
+
+    @Test(arguments: Servers.all) func fetchHandsRowsOverInBatches(_ server: String) async throws {
+        let connection = try await connect(server)
+        let sizes = Mutex<[Int]>([])
+        try await connection.fetch("select top 25 name from sys.all_columns", batchSize: 10, limit: nil) { _, rows in
+            sizes.withLock { $0.append(rows.count) }
+            return true
+        }
+        #expect(sizes.withLock { $0 } == [10, 10, 5])
+        try await connection.fetch(many, batchSize: 10, limit: 15) { _, rows in
+            sizes.withLock { $0.append(rows.count) }
+            return true
+        }
+        #expect(sizes.withLock { $0 } == [10, 10, 5, 10, 5])
+        #expect(try await connection.run("select @@trancount", rowLimit: 1).first?.rows == [["0"]])
+        await #expect(throws: DatabaseError.self) { try await connection.fetch("select 1/0", batchSize: 1, limit: nil) { _, _ in true } }
+        let task = Task { try await connection.fetch(many, batchSize: 1000, limit: nil) { _, _ in true } }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        await #expect(throws: (any Error).self) { try await task.value }
+        #expect(try await connection.run("select @@trancount", rowLimit: 1).first?.rows == [["0"]])
+        // In the user's own transaction the rollback would take that back too.
+        _ = try await connection.run("begin tran", rowLimit: 1)
+        await #expect(throws: DatabaseError.self) { try await connection.fetch("select 1", batchSize: 1, limit: nil) { _, _ in true } }
+        #expect(await connection.isInTransaction())
+    }
+
+    /// At random moments: before the batch is sent, while it runs, while rows come and just as it ends.
+    @Test(arguments: Servers.all) func aStopNeverReachesTheNextQuery(_ server: String) async throws {
+        let times = Int(ProcessInfo.processInfo.environment["TTYRANT_TEST_SQLSERVER_CANCELS"] ?? "") ?? 300
+        let connection = try await connect(server)
+        let queries = ["select 1", "select top 200 name from sys.all_columns", "waitfor delay '00:00:05'", many, "select 1\nGO 20", "select 1; select 1/0; select top 50 name from sys.all_columns",
+            // Ends just when a stop that waited is made.
+            "waitfor delay '00:00:00.050'", "waitfor delay '00:00:00.052' select 1"]
+        var stopped = 0
+        var slowest = Duration.zero
+        for turn in 0..<times {
+            let sql = queries[turn % queries.count]
+            let start = ContinuousClock.now
+            let running = Task { await failure(connection, sql, rowLimit: .max) }
+            let isShort = turn % queries.count != 2 && turn % queries.count != 3
+            try await Task.sleep(for: .microseconds(Int.random(in: 0...(isShort ? 2500 : 20_000))))
+            // An endless one is asked again: the first may have come before it ran, when there is nothing to stop.
+            let asking = Task {
+                repeat {
+                    connection.cancel()
+                    try? await Task.sleep(for: .milliseconds(20))
+                } while !isShort && !Task.isCancelled
+            }
+            if await running.value?.kind == .canceled { stopped += 1 }
+            asking.cancel()
+            await asking.value
+            slowest = max(slowest, ContinuousClock.now - start)
+            let answer = try await connection.run("select \(turn)", rowLimit: 1)
+            try #require(answer.first?.rows == [["\(turn)"]], "after \(sql)")
+        }
+        #expect(stopped > times / 4)
+        // The waits are of 5 seconds: none was left to run to its end.
+        #expect(slowest < .seconds(3))
+        print("The slowest of \(times) stops on \(server) took \(slowest)")
+    }
+
+    /// SQL Server 2025 puts off a stop that comes right after its batch.
+    @Test(arguments: Servers.all) func aStopRightAwayIsNotLost(_ server: String) async throws {
+        let connection = try await connect(server)
+        for turn in 0..<40 {
+            let running = Task { await failure(connection, "waitfor delay '00:00:04'") }
+            let start = ContinuousClock.now
+            let asking = Task {
+                while !Task.isCancelled {
+                    connection.cancel()
+                    try? await Task.sleep(for: .microseconds(turn * 50))
+                }
+            }
+            #expect(await running.value?.kind == .canceled)
+            asking.cancel()
+            await asking.value
+            #expect(ContinuousClock.now - start < .seconds(2))
+        }
+    }
+
+    @Test(arguments: Servers.all) func manyConnectAtOnce(_ server: String) async throws {
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            for number in 0..<24 {
+                group.addTask {
+                    let connection = try await connect(server)
+                    let rows = try await connection.run("select \(number)", rowLimit: 1).first?.rows
+                    await connection.close()
+                    return rows == [["\(number)"]]
+                }
+            }
+            for try await isRight in group { #expect(isRight) }
+        }
+    }
+
+    @Test(arguments: Servers.all) func aLostConnectionIsSaid(_ server: String) async throws {
+        let connection = try await connect(server), other = try await connect(server)
+        let id = try #require(try await connection.run("select @@spid", rowLimit: 1).first?.rows[0][0])
+        _ = try await other.run("kill \(id)", rowLimit: 1)
+        #expect(await failure(connection, "select 1")?.kind == .connection)
+        #expect(await failure(connection, "select 1")?.kind == .connection)
+    }
+}
+
+/// Needs a server of 2025, for strict encryption, with a certificate of our own.
+@Suite(.enabled(if: Servers.certified != nil && Servers.authority != nil, "certificates were not tested: TTYRANT_TEST_SQLSERVER_TLS names no server"))
+struct SQLServerCertificateTests {
+    private func settings(_ host: String, mode: String?, authority: String?) throws -> ConnectionSettings {
+        var settings = Servers.settings(try #require(Servers.certified))
+        settings["host"] = host
+        settings["encrypt"] = mode
+        settings["ca-file"] = authority
+        return settings
+    }
+
+    /// Nil when it connects.
+    private func problem(_ settings: ConnectionSettings) async -> String? {
+        do {
+            await (try SQLServerDriver().connect(settings)).close()
+            return nil
+        } catch { return (error as? DatabaseError)?.message ?? "\(error)" }
+    }
+
+    @Test(arguments: [nil, "strict"]) func theCertificateIsChecked(_ mode: String?) async throws {
+        #expect(await problem(try settings("localhost", mode: mode, authority: Servers.authority)) == nil)
+        #expect(await problem(try settings("127.0.0.1", mode: mode, authority: Servers.authority))?.contains("another host than 127.0.0.1") == true)
+        #expect(await problem(try settings("localhost", mode: mode, authority: nil))?.contains("not trusted") == true)
+    }
+
+    @Test func anUncheckedCertificateIsTaken() async throws {
+        #expect(await problem(try settings("127.0.0.1", mode: "trust", authority: nil)) == nil)
+    }
+
+    /// Through a tunnel the address is 127.0.0.1, and the certificate has to be for the server's own name.
+    @Test(arguments: [nil, "strict"]) func aTunnelIsCheckedAgainstTheRealHost(_ mode: String?) async throws {
+        func tunneled(_ host: String) throws -> ConnectionSettings {
+            var settings = try settings(host, mode: mode, authority: Servers.authority)
+            let port = try #require(settings["port"].flatMap(UInt16.init))
+            settings["port"] = nil
+            settings["ssh-host"] = "gate.example.test"
+            let plan = try SSHTunnelPlan(settings, defaultPort: 1433)
+            settings.tunnel = SSHTunnelLease(port: port, output: SSHOutput(), plan: plan) {}
+            return settings
+        }
+        #expect(await problem(try tunneled("sql.example.test")) == nil)
+        #expect(await problem(try tunneled("other.example.test"))?.contains("another host than other.example.test") == true)
+    }
+}

@@ -151,7 +151,7 @@ public protocol DatabaseConnection: Sendable {
     /// result for each one that ran. No result holds more than `rowLimit`
     /// rows: past it the result is marked as cut short, and what the script
     /// did before and does after stands. Where the statements after it could
-    /// not run, the result says so in `skippedRest`.
+    /// not run, the result says so in `skippedRest` or `mayHaveSkippedRest`.
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
 
     /// Runs one maintenance statement, handing over what the server says as
@@ -359,6 +359,10 @@ public struct QueryResult: Equatable, Sendable {
     public var isCutShort: Bool
     /// True when stopping at the limit also stopped any statements after it.
     public var skippedRest = false
+    /// The same where the driver cannot tell whether there were any, or whether they ran.
+    public var mayHaveSkippedRest = false
+    /// What the server said while it ran, such as what `PRINT` prints.
+    public var messages: [ServerMessage] = []
     /// What the database said the statement did, such as `UPDATE 3`.
     public var status: String
     /// The rows a statement changed, when it says.
@@ -406,7 +410,8 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// What a review is told in place of a `message` that may quote a row.
     /// See `setMessageForReview`.
     public private(set) var messageForReview: String?
-    /// The results of the statements that ran before the one that failed.
+    /// The results of the statements that ran before the one that failed, and
+    /// after it where a script goes on, as a batch of SQL Server's does.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was
     /// rolled back with the one that failed.

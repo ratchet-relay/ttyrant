@@ -160,7 +160,7 @@ but not to a patch of the one before, which is behind `main`.
 | `Sources/TTYrantKit` | Models with no AppKit: config, layout, agents |
 | `Sources/TerminalEngine` | The PTY and the engine protocol |
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
-| `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL via a static MariaDB Connector/C |
+| `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver`, `Sources/SQLServerDriver` | Database access; Postgres via a static libpq, MySQL via a static MariaDB Connector/C, SQL Server via a static FreeTDS |
 | `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
 | `Plugins/GitHubAPI` | Asks GitHub's API, for the GitHub Integration plugin |
 | `Sources/SettingFields` | The fields a database connection and a plugin's settings are drawn from |

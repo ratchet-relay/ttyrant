@@ -3,11 +3,12 @@ import DatabaseDriver
 import SwiftUI
 import MySQLDriver
 import PostgresDriver
+import SQLServerDriver
 import TTYrantKit
 
 /// The databases this build can talk to.
 enum Drivers {
-    static let registry = DriverRegistry([PostgresDriver(), MySQLDriver()])
+    static let registry = DriverRegistry([PostgresDriver(), MySQLDriver(), SQLServerDriver()])
     /// What a new query tab uses, and one whose connection line is no
     /// other driver's URL.
     static let standard = "postgres"
@@ -1498,7 +1499,7 @@ final class QueryPane: NSObject, Pane {
 
     private func build() {
         connectionField.placeholderString =
-            "postgresql://user@host/database, mysql://user@host/database, or blank for PG* and ~/.pgpass"
+            "postgresql://user@host/database, mysql://user@host/database, sqlserver://user@host/database, or blank for PG* and ~/.pgpass"
         connectionField.isBordered = false
         connectionField.isBezeled = true
         connectionField.bezelStyle = .roundedBezel

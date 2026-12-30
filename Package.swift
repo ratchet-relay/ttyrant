@@ -68,8 +68,9 @@ let package = Package(
         // Only MySQLDriver may import CMariaDB.
         .target(name: "MySQLDriver", dependencies: ["DatabaseDriver", "CMariaDB", "COpenSSL"]),
         // FreeTDS's db-lib, for SQL Server, static, for both chips; made by Tools/build-freetds.sh.
-        // Only its own tests import it so far (issue 671).
         .binaryTarget(name: "CFreeTDS", path: "Vendor/freetds/freetds.xcframework"),
+        // Only SQLServerDriver may import CFreeTDS.
+        .target(name: "SQLServerDriver", dependencies: ["DatabaseDriver", "CFreeTDS", "COpenSSL"]),
         .target(
             name: "SwiftTermEngine",
             dependencies: ["TerminalEngine", .product(name: "SwiftTerm", package: "SwiftTerm")]
@@ -78,7 +79,7 @@ let package = Package(
             name: "TTYrantUI",
             dependencies: [
                 "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "GrammarSyntax", "DatabaseDriver", "PostgresDriver",
-                "MySQLDriver", "PluginHost", "SettingFields",
+                "MySQLDriver", "SQLServerDriver", "PluginHost", "SettingFields",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -111,8 +112,9 @@ let package = Package(
         .testTarget(name: "GitHubSignInTests", dependencies: ["github"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
-        // The library alone, as built and patched here.
-        .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "COpenSSL"]),
+        // The library as built and patched here, with the driver's handlers and its reading of values.
+        .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "COpenSSL", "SQLServerDriver"]),
+        .testTarget(name: "SQLServerDriverTests", dependencies: ["SQLServerDriver"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),
     ],
     swiftLanguageModes: [.v6]

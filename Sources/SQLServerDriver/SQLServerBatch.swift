@@ -1,0 +1,231 @@
+import DatabaseDriver
+import Foundation
+
+/// A part of a script that is sent as one, as sqlcmd and Microsoft's own tools
+/// send it: a variable lives for its batch, so it cannot go statement by statement.
+struct SQLServerBatch: Equatable {
+    var text: String
+    /// Where `text` starts in the script, in code points.
+    var offset: Int
+    /// How many times it runs: the number after its `GO`.
+    var count: Int
+    /// Its bare words, in lower case: none from strings, comments and quoted names.
+    var words: [Word]
+
+    struct Word: Equatable {
+        var text: String
+        /// Whether it is inside parentheses.
+        var isNested: Bool
+    }
+
+    /// Splits a script at its `GO` lines, but not those in a string, a
+    /// comment or a quoted name. A batch with nothing in it is left out.
+    static func batches(in sql: String) -> [SQLServerBatch] {
+        let units = Array(sql.utf16)
+        var bare = units
+        for token in SQLTokenizer.tokens(in: sql, dialect: .sqlServer)
+        where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) {
+                // Something other than a space for what is not a comment, so that no `GO` stands alone beside it.
+                bare[index] = token.kind == .comment ? commentUnit : quotedUnit
+            }
+        }
+
+        var batches: [SQLServerBatch] = []
+        var start = 0
+        var counted = 0
+        var offset = 0
+        func close(at end: Int, count: Int) {
+            while counted < start {
+                let isSecondOfPair = UTF16.isTrailSurrogate(units[counted]) && counted > 0 && UTF16.isLeadSurrogate(units[counted - 1])
+                if !isSecondOfPair { offset += 1 }
+                counted += 1
+            }
+            guard bare[start..<end].contains(where: { !isSpace($0) && $0 != commentUnit }) else { return }
+            batches.append(SQLServerBatch(
+                text: String(decoding: units[start..<end], as: UTF16.self), offset: offset, count: count, words: words(in: bare[start..<end])))
+        }
+
+        var lineStart = 0
+        while lineStart <= units.count {
+            let lineEnd = units[lineStart...].firstIndex { $0 == 10 || $0 == 13 } ?? units.count
+            if let count = repeats(of: bare[lineStart..<lineEnd]) {
+                close(at: lineStart, count: count)
+                start = lineEnd
+            }
+            lineStart = lineEnd + 1
+        }
+        close(at: units.count, count: 1)
+        return batches
+    }
+
+    private static let commentUnit: UInt16 = 1
+    private static let quotedUnit: UInt16 = 2
+
+    /// The count of a `GO` line: 1 without a number, nil for any other line.
+    /// Only a comment may follow it.
+    private static func repeats(of line: ArraySlice<UInt16>) -> Int? {
+        guard let first = line.first(where: { !isSpace($0) }), first == 0x47 || first == 0x67 else { return nil }
+        var code = line[...]
+        while let last = code.last, last == commentUnit || isSpace(last) { code.removeLast() }
+        let parts = String(decoding: code, as: UTF16.self).split(whereSeparator: \.isWhitespace)
+        guard parts.first?.lowercased() == "go", parts.count <= 2 else { return nil }
+        guard parts.count == 2 else { return 1 }
+        return parts[1].allSatisfy { $0.isASCII && $0.isNumber } ? Int(parts[1]) : nil
+    }
+
+    private static func words(in bare: ArraySlice<UInt16>) -> [Word] {
+        var words: [Word] = []
+        var depth = 0
+        var index = bare.startIndex
+        while index < bare.endIndex {
+            if isWordUnit(bare[index]) {
+                let start = index
+                while index < bare.endIndex, isWordUnit(bare[index]) { index += 1 }
+                words.append(Word(text: String(decoding: bare[start..<index], as: UTF16.self).lowercased(), isNested: depth > 0))
+                continue
+            }
+            if bare[index] == 0x28 { depth += 1 }
+            if bare[index] == 0x29 { depth = max(0, depth - 1) }
+            index += 1
+        }
+        return words
+    }
+
+    private static func isSpace(_ unit: UInt16) -> Bool {
+        UnicodeScalar(unit).map(Character.init)?.isWhitespace ?? false
+    }
+
+    private static func isWordUnit(_ unit: UInt16) -> Bool {
+        (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122)
+            || [0x5F, 0x24, 0x23, 0x40].contains(unit) || unit > 127
+    }
+}
+
+// What a batch does, as far as its words tell. SQL Server needs no semicolon
+// between statements, so where one ends is not known.
+extension SQLServerBatch {
+    func mentions(_ some: Set<String>) -> Bool { words.contains { some.contains($0.text) } }
+
+    /// Whether it is one query and nothing else, so nothing comes after its result.
+    var isOneQuery: Bool {
+        guard onlyReads else { return false }
+        let outer = words.filter { !$0.isNested }.map(\.text)
+        let queries = outer.indices.filter { index in
+            outer[index] == "select" && !(index > 0 && ["union", "all", "except", "intersect"].contains(outer[index - 1]))
+        }
+        return queries.count == 1
+    }
+
+    /// Whether it holds only queries: leaving some of them out changes nothing.
+    var onlyReads: Bool {
+        guard let first = words.first?.text, first == "select" || first == "with" else { return false }
+        return !mentions(Self.changing)
+    }
+
+    /// Words that start something other than a query. All but the last are
+    /// reserved, so none of them is a bare name.
+    private static let changing: Set<String> = [
+        "alter", "backup", "begin", "bulk", "checkpoint", "commit", "create", "dbcc", "declare", "delete", "deny", "drop", "exec",
+        "execute", "goto", "grant", "if", "insert", "into", "kill", "merge", "print", "raiserror", "readtext", "reconfigure",
+        "restore", "return", "revert", "revoke", "rollback", "save", "set", "setuser", "shutdown", "truncate", "update",
+        "updatetext", "use", "waitfor", "while", "writetext", "throw",
+    ]
+
+    /// Whether the session can be another one after it: in a transaction or
+    /// out of one, or with other options.
+    var mayChangeSession: Bool {
+        guard let first = words.first?.text else { return false }
+        let known: Set = ["select", "with", "insert", "update", "delete", "merge", "create", "alter", "drop", "truncate", "print", "declare", "if"]
+        // Anything else that comes first can be a procedure's name.
+        return !known.contains(first) || mentions(["tran", "transaction", "commit", "rollback", "set", "use", "exec", "execute", "work"])
+    }
+
+    /// Whether it may leave something in the session that a new one would not have.
+    var mayLeaveSomething: Bool {
+        if words.contains(where: { $0.text.hasPrefix("#") }) { return true }
+        if mentions(["sp_set_session_context", "context_info", "sp_getapplock", "setuser"]) { return true }
+        return zip(words, words.dropFirst()).contains { word, next in
+            (word.text == "set" && Self.options.contains(next.text)) || (["exec", "execute"].contains(word.text) && next.text == "as")
+        }
+    }
+
+    private static let options: Set<String> = [
+        "ansi_defaults", "ansi_nulls", "ansi_null_dflt_off", "ansi_null_dflt_on", "ansi_padding", "ansi_warnings", "arithabort",
+        "arithignore", "concat_null_yields_null", "cursor_close_on_commit", "datefirst", "dateformat", "deadlock_priority",
+        "fmtonly", "forceplan", "identity_insert", "implicit_transactions", "language", "lock_timeout", "nocount", "noexec",
+        "numeric_roundabort", "parseonly", "query_governor_cost_limit", "quoted_identifier", "rowcount", "showplan_all",
+        "showplan_text", "showplan_xml", "statistics", "textsize", "transaction", "xact_abort",
+    ]
+
+    /// Why this may not run where nothing may be changed; nil when it may. It
+    /// runs in a transaction that is rolled back, so what is refused is what could
+    /// end that one or reach past it. The words are reserved, so no
+    /// column is refused, but for `next value`, which is looked for as three.
+    static func refusal(toRead sql: String) -> String? {
+        let batches = batches(in: sql)
+        guard batches.count == 1, let batch = batches.first, batch.count == 1 else { return "Only one query can be exported at a time." }
+        guard let first = batch.words.first?.text, first == "select" || first == "with" else {
+            return "Only a query that starts with SELECT or WITH can be exported."
+        }
+        let refused = changing.union(["openquery", "openrowset", "opendatasource"])
+        if let word = batch.words.first(where: { refused.contains($0.text) }) {
+            return "A query with \(word.text.uppercased()) in it cannot be exported, as it could change something."
+        }
+        let texts = batch.words.map(\.text)
+        for index in texts.indices.dropLast(2) where Array(texts[index...index + 2]) == ["next", "value", "for"] {
+            // A sequence does not go back with the transaction.
+            return "A query with NEXT VALUE FOR in it cannot be exported, as it could change something."
+        }
+        return nil
+    }
+}
+
+// MARK: - Positions
+
+extension SQLServerBatch {
+    /// Where in the batch an error is, in code points from 1. The server
+    /// gives the line the statement starts on, so it is the start of that, or what the
+    /// message names, when it is there once on that line or else once from there on.
+    func position(line: Int, message: String) -> Int? {
+        let scalars = Array(text.unicodeScalars)
+        guard line >= 1 else { return nil }
+        var start = 0
+        for _ in 1..<line {
+            guard let end = scalars[start...].firstIndex(of: "\n") else { return nil }
+            start = end + 1
+        }
+        let end = scalars[start...].firstIndex { $0 == "\n" || $0 == "\r" } ?? scalars.count
+        if let name = Self.quoted(in: message) {
+            // `dbo.orders` can be written with brackets, and its last part is still there.
+            for part in [name, name.split(separator: ".").last.map(String.init) ?? name] {
+                let part = Array(part.unicodeScalars)
+                if let found = Self.only(part, in: scalars[start..<end]) ?? Self.only(part, in: scalars[start...]) { return found + 1 }
+            }
+        }
+        return (scalars[start..<end].firstIndex { !$0.properties.isWhitespace } ?? start) + 1
+    }
+
+    /// What a message has in quotes, when it is one thing: `Invalid column name 'x'.`
+    private static func quoted(in message: String) -> String? {
+        let parts = message.split(separator: "'", omittingEmptySubsequences: false)
+        return parts.count == 3 && !parts[1].isEmpty ? String(parts[1]) : nil
+    }
+
+    /// The one place `name` is at as a whole word; nil when there is none, or another.
+    private static func only(_ name: [Unicode.Scalar], in line: ArraySlice<Unicode.Scalar>) -> Int? {
+        func isWord(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.isAlphabetic || scalar.properties.numericType != nil || "_@#$".unicodeScalars.contains(scalar) }
+        func same(_ one: Unicode.Scalar, _ other: Unicode.Scalar) -> Bool { one.properties.lowercaseMapping == other.properties.lowercaseMapping }
+        guard let first = name.first, let last = name.last, line.count >= name.count else { return nil }
+        var found: Int?
+        for start in line.startIndex...(line.endIndex - name.count) {
+            let end = start + name.count
+            guard zip(line[start..<end], name).allSatisfy(same) else { continue }
+            if isWord(first), start > line.startIndex, isWord(line[start - 1]) { continue }
+            if isWord(last), end < line.endIndex, isWord(line[end]) { continue }
+            guard found == nil else { return nil }
+            found = start
+        }
+        return found
+    }
+}
