@@ -111,11 +111,12 @@ import Testing
     }
 
     @Test func theFooterSaysWhatAPlanIsNot() {
-        let plain = PlanText.footer(Self.plan, unseen: nil)
+        func footer(_ plan: QueryPlan, unseen: String?) -> String { QueryText.line(PlanText.footer(plan, unseen: unseen)) }
+        let plain = footer(Self.plan, unseen: nil)
         #expect(plain == "Estimated by the server, not run · Costs compare within this plan only")
-        #expect(PlanText.footer(QueryPlan(steps: [], dependsOnValues: true), unseen: nil).hasSuffix("Other values could get another plan"))
-        #expect(PlanText.footer(Self.plan, unseen: "in a transaction").contains("\nThis tab is in a transaction. Plans are made"))
-        #expect(PlanText.footer(Self.plan, unseen: "holds temporary tables").contains("\nThis tab holds temporary tables. "))
+        #expect(footer(QueryPlan(steps: [], dependsOnValues: true), unseen: nil).hasSuffix("Other values could get another plan"))
+        #expect(footer(Self.plan, unseen: "in a transaction") == "Does not see this tab's transaction · " + plain)
+        #expect(footer(Self.plan, unseen: "holds temporary tables") == "Does not see this tab's session · " + plain)
         #expect(PlanText.unseenNote("in a transaction")
             == "This tab is in a transaction. Plans are made on a connection of their own, which does not see that.")
     }

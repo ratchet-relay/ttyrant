@@ -241,7 +241,7 @@ import TTYrantKit
         cut.skippedRest = true
         #expect(
             footer(cut, cap: RowCap(count: 10, reason: .query), elapsed: .seconds(2))
-                == "10 rows, stopped at the query's LIMIT of 10; any statements after it did not run · 2.00 s")
+                == "Statements after it did not run · 10 rows, stopped at the query's LIMIT of 10 · 2.00 s")
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
         #expect(footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
 
@@ -259,7 +259,7 @@ import TTYrantKit
         #expect(footer(DatabaseError(kind: .canceled, message: "x", position: 1), in: "x", after: "") == "Canceled.")
         var stopped = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]], isCutShort: true)
         stopped.mayHaveSkippedRest = true
-        #expect(footer(stopped, cap: byDefault, elapsed: .seconds(2)).contains("; any statements after it may not have run"))
+        #expect(footer(stopped, cap: byDefault, elapsed: .seconds(2)).hasPrefix("Statements after it may not have run · 1 row"))
     }
 
     @Test func anExplicitLimitSetsTheRowCapUpToTheMaximum() {

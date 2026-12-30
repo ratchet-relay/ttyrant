@@ -136,10 +136,14 @@ enum QueryText {
         var text = count(result)
         if !result.columns.isEmpty {
             if result.isCutShort { text += ", " + cap.stopped }
-            if result.skippedRest { text += "; any statements after it did not run" }
-            if result.mayHaveSkippedRest { text += "; any statements after it may not have run" }
         }
-        return notices(messages) + [Part(text: text), Part(text: time(elapsed))] + tally(messages)
+        var skipped: [Part] = []
+        if result.skippedRest {
+            skipped = [Part(kind: .notice, text: "Statements after it did not run")]
+        } else if result.mayHaveSkippedRest {
+            skipped = [Part(kind: .notice, text: "Statements after it may not have run")]
+        }
+        return notices(messages) + skipped + [Part(text: text), Part(text: time(elapsed))] + tally(messages)
     }
 
     /// The same for an error, which `messages` does not have. The rest of what the server said of it is with the messages.

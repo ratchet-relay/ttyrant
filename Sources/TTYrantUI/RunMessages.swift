@@ -15,6 +15,16 @@ struct RunMessages: Equatable {
 
     init() {}
 
+    /// Only what the app has to say, or nothing.
+    init(note: String?) { lines = note.map { [Line(kind: .message, text: $0)] } ?? [] }
+
+    /// With an error after it that is not the run's own, such as of a connection that could not be made.
+    func adding(problem: String?) -> RunMessages {
+        var all = self
+        if let problem { all.lines.append(Line(kind: .error, text: problem)) }
+        return all
+    }
+
     /// `error` is what ended the run, `before` what the editor has before `sql`, and `note` what the app adds at the end.
     init(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, note: String? = nil) {
         let positions = results.flatMap(\.messages).compactMap(\.position) + [error?.position].compactMap { $0 }
@@ -113,6 +123,8 @@ final class MessageText: NSObject, NSTextViewDelegate {
         fill()
         textView?.scroll(.zero)
     }
+
+    func scrollToEnd() { textView?.scrollToEndOfDocument(nil) }
 
     /// The text that ran was edited: where the errors are in it is no longer known.
     func forgetPlaces() {

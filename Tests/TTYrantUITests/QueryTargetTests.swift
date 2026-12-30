@@ -126,6 +126,7 @@ private struct FakeServer: DatabaseDriver {
             return QueryPlan(steps: [.init(.scan, name: "Scan")])
         }
         func setSchema(_ name: String) async throws {
+            if name == "denied" { throw DatabaseError(kind: .query, message: "not \(name)", hint: "ask") }
             isSession = true
             guard try await schemas().contains(name) else { throw DatabaseError(kind: .query, message: "no schema \(name)") }
             schema = name
@@ -258,6 +259,49 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.viewSwitch.isHidden && pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
         await run("print", in: pane)
         #expect(pane.viewSwitch.isHidden && !pane.messages.scrollView.isHidden)
+    }
+
+    /// An error that is not of a run is there in full too, and loses neither the rows nor itself to a click.
+    @Test func anErrorBesidesARunIsReadInFull() async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        #expect(pane.viewSwitch.isHidden && pane.footer.onClick == nil)
+        pane.choose(schema: "denied")
+        await waitUntil { !pane.messages.text.isEmpty }
+        #expect(pane.messages.text == "not denied\nHint: ask" && !pane.messages.scrollView.isHidden)
+        #expect(pane.footer.stringValue == "not denied · Hint: ask" && pane.footer.onClick == nil)
+        #expect(!pane.viewSwitch.isHidden && pane.viewSwitch.selectedSegment == 1)
+        // Once it works, the error is gone and the rows are back.
+        pane.choose(schema: "sales")
+        await waitUntil { pane.viewSwitch.isHidden }
+        #expect(pane.viewSwitch.isHidden && pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+        // After the run's own messages, which stay.
+        await run("both", in: pane)
+        #expect(pane.footer.onClick != nil)
+        let said = pane.messages.text
+        pane.choose(schema: "denied")
+        await waitUntil { pane.messages.text != said }
+        #expect(pane.messages.text == said + "\nnot denied\nHint: ask")
+        #expect(pane.footer.onClick == nil)
+    }
+
+    /// Why a plan may not be the tab's own is first in the line, and in full with the messages, beside the plan.
+    @Test func whatAPlanDoesNotSeeIsReadInFull() async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        pane.explain()
+        await settle(pane)
+        #expect(pane.viewSwitch.isHidden && pane.footer.stringValue.hasPrefix("Estimated by the server"))
+        log.reason = "in a transaction"
+        pane.explain()
+        await settle(pane)
+        #expect(pane.footer.stringValue.hasPrefix("Does not see this tab's transaction · Estimated"))
+        #expect(!pane.viewSwitch.isHidden && pane.messages.scrollView.isHidden)
+        pane.footer.onClick?()
+        #expect(!pane.messages.scrollView.isHidden && pane.messages.text == PlanText.unseenNote("in a transaction"))
+        // The next run is not beside a plan.
+        await run("rows", in: pane)
+        #expect(pane.viewSwitch.isHidden && pane.messages.scrollView.isHidden)
     }
 
     /// Another login can have another schema, and one kept from before would fail every run.

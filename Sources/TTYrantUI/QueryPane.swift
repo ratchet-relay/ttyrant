@@ -75,10 +75,14 @@ final class QueryPane: NSObject, Pane {
     private var elapsed: Duration = .zero
     /// What the server said in all of `results`.
     private var said: [ServerMessage] = []
-    /// The error of the last run, as the line under the grid says it until a result is picked.
-    private var failure: [QueryText.Part]?
+    /// What the line under the grid says of the last run's error, until a result is picked, or of a plan.
+    private var runLine: [QueryText.Part]?
+    private var hasPlan = false
+    private var runMessages = RunMessages()
     /// Whether the last run has anything to read besides its rows and counts.
-    private var hasMessages = false
+    private var runHasMessages = false
+    /// An error since then that is not of a run, such as of a schema that could not be set.
+    private var problem: String?
     /// How the last run ended, and what the line under the grid said of it
     /// then, for the card under the tab. Set only where a run ends: the line
     /// changes again when another of its results is picked. Nil once the
@@ -555,17 +559,16 @@ final class QueryPane: NSObject, Pane {
             try Task.checkCancellation()
             // The ticker would say `Planning…` over it.
             waiting = nil
-            show(plan, unseen: nil)
+            show(plan)
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
-                say(PlanText.footer(plan, unseen: unseen))
+                note(plan, unseen: unseen)
             }
         } catch {
             waiting = nil
             showPlan(nil)
-            guard !Task.isCancelled, let error = error as? DatabaseError, error.kind != .canceled else {
-                return say(error is DatabaseError || error is CancellationError ? "Canceled." : String(describing: error))
-            }
+            if Task.isCancelled || error is CancellationError || (error as? DatabaseError)?.kind == .canceled { return say("Canceled.") }
+            guard let error = error as? DatabaseError else { return showProblem(error) }
             show([], error: error, sql: sql, after: before, elapsed: .zero)
             mark(error, in: sql, after: before)
             // What the tab's session has and the plan's connection lacks may be why.
@@ -599,31 +602,65 @@ final class QueryPane: NSObject, Pane {
         return last
     }
 
-    private func show(_ plan: QueryPlan, unseen: String?) {
+    private func show(_ plan: QueryPlan) {
         results = []
-        failure = nil
-        showMessages(RunMessages())
-        grid.show(nil)
         showPlan(plan)
-        say(PlanText.footer(plan, unseen: unseen))
+        note(plan, unseen: nil)
+        grid.show(nil)
+    }
+
+    /// Says what a plan is not, and has the rest of it with the messages.
+    private func note(_ plan: QueryPlan, unseen: String?) {
+        showMessages(RunMessages(note: unseen.map(PlanText.unseenNote)), areAny: unseen != nil)
+        runLine = PlanText.footer(plan, unseen: unseen)
+        placeResults()
+        sayResults()
     }
 
     /// Puts a plan in the grid's place, or the results back for nil.
     private func showPlan(_ plan: QueryPlan?) {
         planOutline.show(plan)
-        if plan != nil { placeGrid(beside: planOutline.scrollView) } else { placeResults() }
+        hasPlan = plan != nil
+        placeResults()
     }
 
-    /// Whether the last run has both, so that there is something to switch to.
-    private var hasRowsAndMessages: Bool { results.contains { !$0.columns.isEmpty } && hasMessages }
+    private var hasMessages: Bool { runHasMessages || problem != nil }
 
-    /// Puts the last run's messages there, and shows its rows, or the messages when it has none.
-    private func showMessages(_ messages: RunMessages, error: DatabaseError? = nil) {
+    /// Whether there are messages and rows or a plan, so that there is something to switch to.
+    private var hasBoth: Bool { hasMessages && (hasPlan || results.contains { !$0.columns.isEmpty }) }
+
+    /// Puts the last run's messages there, and picks its rows or its plan, or the messages when it has neither.
+    private func showMessages(_ messages: RunMessages, areAny: Bool) {
         said = results.flatMap(\.messages)
-        // An error is there in full, as the line under the grid has only its start. A plain stop has no more to say.
-        hasMessages = !said.isEmpty || error.map { $0.kind != .canceled || $0.rolledBackBefore } ?? false
-        self.messages.show(hasMessages ? messages : RunMessages(), hasPlaces: editor.version == ranVersion)
-        viewSwitch.selectedSegment = !hasMessages || hasRowsAndMessages ? 0 : 1
+        problem = nil
+        runHasMessages = areAny
+        runMessages = areAny ? messages : RunMessages()
+        self.messages.show(runMessages, hasPlaces: editor.version == ranVersion)
+        viewSwitch.selectedSegment = !hasMessages || hasBoth ? 0 : 1
+    }
+
+    /// Shows an error that is not of a run, in full, after the messages there are. The rows stay where they are.
+    private func showProblem(_ text: String) {
+        waiting = nil
+        problem = text
+        messages.show(runMessages.adding(problem: text), hasPlaces: messages.hasPlaces)
+        viewSwitch.selectedSegment = 1
+        placeResults()
+        messages.scrollToEnd()
+        show([.init(kind: .error, text: text)], leadsToMessages: false)
+    }
+
+    private func showProblem(_ error: any Error) {
+        showProblem((error as? DatabaseError).map { QueryText.describe($0, in: "") } ?? String(describing: error))
+    }
+
+    /// Takes it away again, once what failed has worked.
+    private func clearProblem() {
+        guard problem != nil else { return }
+        problem = nil
+        messages.show(runMessages, hasPlaces: messages.hasPlaces)
+        viewSwitch.selectedSegment = !hasMessages || hasBoth ? 0 : 1
+        placeResults()
     }
 
     /// Goes to the place of an error among the messages, and marks it.
@@ -644,18 +681,21 @@ final class QueryPane: NSObject, Pane {
 
     @objc private func viewSwitched() {
         placeResults()
-        sayResults()
+        // While something runs, the line is about that.
+        if waiting == nil { sayResults() }
     }
 
-    /// The rows or the messages, as the switch says.
-    private func placeResults() { placeGrid(beside: viewSwitch.selectedSegment == 1 ? messages.scrollView : nil) }
+    /// The rows or the plan, or the messages, as the switch says.
+    private func placeResults() {
+        placeGrid(beside: viewSwitch.selectedSegment == 1 ? messages.scrollView : hasPlan ? planOutline.scrollView : nil)
+    }
 
     /// One at a time is shown: the grid with its buttons, or `other` in its place.
     private func placeGrid(beside other: NSScrollView?) {
         planOutline.scrollView.isHidden = other !== planOutline.scrollView
         messages.scrollView.isHidden = other !== messages.scrollView
         grid.scrollView.isHidden = other != nil
-        viewSwitch.isHidden = !hasRowsAndMessages
+        viewSwitch.isHidden = !hasBoth
         exportButton.isHidden = other != nil
         toolbar?.isHidden = other != nil && viewSwitch.isHidden
         toolbar?.needsLayout = true
@@ -968,8 +1008,13 @@ final class QueryPane: NSObject, Pane {
         waiting = nil
         self.results = results
         self.elapsed = elapsed
-        showMessages(RunMessages(results, error: error, sql: sql, after: before, note: note), error: error)
-        failure = error.map { QueryText.footer($0, in: sql, after: before, messages: said) }
+        hasPlan = false
+        // An error is there in full, as the line under the grid has only its start. A plain stop has no more to say.
+        let isWorthReading = error.map { $0.kind != .canceled || $0.rolledBackBefore } ?? false
+        showMessages(
+            RunMessages(results, error: error, sql: sql, after: before, note: note),
+            areAny: isWorthReading || results.contains { !$0.messages.isEmpty })
+        runLine = error.map { QueryText.footer($0, in: sql, after: before, messages: said) }
         // All at once: `addItem(withTitle:)` looks through the ones there are, which takes seconds for a loop's results.
         resultPicker.menu?.items = results.enumerated().map { number, result in
             NSMenuItem(title: "\(number + 1). \(QueryText.count(result))", action: nil, keyEquivalent: "")
@@ -984,7 +1029,7 @@ final class QueryPane: NSObject, Pane {
     }
 
     @objc private func resultPicked() {
-        failure = nil
+        runLine = nil
         showPickedRows()
         sayResults()
     }
@@ -998,9 +1043,9 @@ final class QueryPane: NSObject, Pane {
 
     /// Says what the run came to: its error, or the result that is shown.
     private func sayResults() {
-        if let failure { return say(failure) }
+        if let runLine { return show(runLine, leadsToMessages: true) }
         guard let result = pickedResult else { return say("Nothing came back · \(QueryText.time(elapsed))") }
-        say(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said))
+        show(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
@@ -1037,15 +1082,18 @@ final class QueryPane: NSObject, Pane {
     private var ranVersion = 0
 
     /// Takes the mark of the last run's error off the text.
-    private func clearErrorMark() { editor.setProblems([], from: Self.running) }
+    private func clearErrorMark() {
+        editor.setProblems([], from: Self.running)
+        clearProblem()
+    }
 
     /// The line under the grid.
-    private func say(_ text: String) { say([.init(text: text)]) }
+    private func say(_ text: String) { show([.init(text: text)], leadsToMessages: false) }
 
-    private func say(_ parts: [QueryText.Part]) {
+    /// `leadsToMessages` for a line about what they are of: a click on any other would only lose it.
+    private func show(_ parts: [QueryText.Part], leadsToMessages: Bool) {
         footer.show(parts)
-        let leadsToMessages = hasRowsAndMessages && viewSwitch.selectedSegment == 0 && waiting == nil
-        footer.onClick = leadsToMessages ? { [weak self] in self?.openMessages() } : nil
+        footer.onClick = leadsToMessages && hasBoth && viewSwitch.selectedSegment == 0 ? { [weak self] in self?.openMessages() } : nil
         relayoutBottom()
     }
 
@@ -1330,7 +1378,7 @@ final class QueryPane: NSObject, Pane {
                 do {
                     try await connection.setSchema(name)
                 } catch {
-                    pane.say((error as? DatabaseError).map { QueryText.describe($0, in: "") } ?? String(describing: error))
+                    pane.showProblem(error)
                     return
                 }
             }
@@ -1491,11 +1539,12 @@ final class QueryPane: NSObject, Pane {
             readingView = nil
             defer { showViewBar() }
             switch read {
-            case .failure(let error): say(ConnectionStore.describe(error))
+            case .failure(let error): showProblem(ConnectionStore.describe(error))
             // Typed in meanwhile: that is not to be lost unasked.
             case .success where editor.string != before: say("You changed the query meanwhile, so it was left as it is.")
             case .success(let definition):
                 let text = SQLFormatter.format(definition.query, dialect: driver.dialect)
+                clearProblem()
                 self.viewTab?.definition = definition
                 unedited = text
                 editor.rewrite(as: text)
@@ -1702,10 +1751,10 @@ final class QueryPane: NSObject, Pane {
             }
             do {
                 _ = try await connected(driver)
+                clearProblem()
                 say("Connected.")
             } catch {
-                say((error as? DatabaseError).map { QueryText.describe($0, in: "") }
-                    ?? String(describing: error))
+                showProblem(error)
             }
             editor.window?.makeFirstResponder(editor)
         }
