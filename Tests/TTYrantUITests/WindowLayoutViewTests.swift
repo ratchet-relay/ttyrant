@@ -30,7 +30,7 @@ import TTYrantKit
         tab.close(c)
         tab.close(b)
         tree.render(tab.root) { views[$0] }
-        #expect(views[a]!.isDescendant(of: tree))
+        #expect(views[a]!.superview === tree)
         #expect(views[a]!.frame == tree.bounds, "survivor \(views[a]!.frame)")
         #expect(views[b]!.superview == nil)
     }

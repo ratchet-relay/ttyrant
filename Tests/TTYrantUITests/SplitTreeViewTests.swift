@@ -31,61 +31,84 @@ import Testing
         #expect(views[first]!.frame.size == NSSize(width: 600, height: 300))
     }
 
-    /// Panes close one after the other in a tree of four, each a different
-    /// way, and a pane is added to what is left.
-    @Test func thePanesThatStayAreNotTakenOutOfTheWindow() throws {
+    /// Terminals, as their scrollers have constraints, which plain views do
+    /// not: in split views nested deep enough, those can move the dividers.
+    @Test(arguments: [[1], [0], [4], [1, 2], [2, 1, 3], [3, 0, 4, 1]])
+    func thePanesThatStayAreNotTakenOutOfTheWindow(_ order: [Int]) throws {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 801, height: 401), styleMask: [.borderless], backing: .buffered,
+            contentRect: NSRect(x: 0, y: 0, width: 901, height: 601), styleMask: [.borderless], backing: .buffered,
             defer: false)
-        let tree = SplitTreeView(frame: NSRect(x: 0, y: 0, width: 801, height: 401))
-        window.contentView?.addSubview(tree)
-        var reported: [[Int]] = []
-        tree.onRatioChange = { path, _ in reported.append(path) }
-        let ids = (0..<4).map { _ in PaneID() }
-        for order in [[0, 1, 2], [3, 2, 1], [1, 2, 0], [0, 2, 3]] {
-            let views = Dictionary(uniqueKeysWithValues: ids.map { ($0, StayingView()) })
-            var node = SplitNode.split(
-                axis: .horizontal, ratio: 0.25,
-                first: .split(axis: .vertical, ratio: 0.25, first: .pane(ids[0]), second: .pane(ids[1])),
-                second: .split(axis: .vertical, ratio: 0.75, first: .pane(ids[2]), second: .pane(ids[3])))
-            tree.render(node) { views[$0] }
-            func rect(_ id: PaneID) throws -> NSRect {
-                let view = try #require(views[id])
-                return view.convert(view.bounds, to: tree)
+        let ids = (0..<5).map { _ in PaneID() }, added = PaneID()
+        func pane(_ place: Int) -> SplitNode { .pane(ids[place]) }
+        func split(_ axis: SplitAxis, _ ratio: Double, _ first: SplitNode, _ second: SplitNode) -> SplitNode {
+            .split(axis: axis, ratio: ratio, first: first, second: second)
+        }
+        func row(_ axis: SplitAxis) -> SplitNode {
+            split(.horizontal, 0.5, pane(0), split(axis, 0.5, pane(1), split(.horizontal, 0.5, pane(2), split(axis, 0.5, pane(3), pane(4)))))
+        }
+        let grid = split(
+            .horizontal, 0.25, split(.vertical, 0.25, pane(0), pane(1)),
+            split(.vertical, 0.75, pane(2), split(.horizontal, 0.5, pane(3), pane(4))))
+        for start in [row(.horizontal), row(.vertical), grid] {
+            let shown = Drawn(ids + [added], in: window)
+            var reported: [[Int]] = []
+            shown.tree.onRatioChange = { path, _ in reported.append(path) }
+            var node = start
+            shown.render(node)
+            shown.watchers.values.forEach { $0.departures = 0 }
+
+            func check() {
+                // As a tree drawn from nothing has them, and after a resize too.
+                let fresh = Drawn(node.panes, in: window)
+                fresh.render(node)
+                #expect(shown.rects(node) == fresh.rects(node))
+                for size in [NSSize(width: 601, height: 401), NSSize(width: 901, height: 601)] {
+                    shown.tree.setFrameSize(size)
+                    fresh.tree.setFrameSize(size)
+                    #expect(shown.rects(node) == fresh.rects(node))
+                }
+                fresh.tree.removeFromSuperview()
             }
-            views.values.forEach { $0.departures = 0 }
-            reported = []
             for closed in order {
                 node = try #require(node.removing(ids[closed]))
-                tree.render(node) { views[$0] }
-                #expect(views[ids[closed]]?.window == nil)
-                let kept = try node.panes.map(rect)
-                #expect(node.panes.allSatisfy { views[$0]?.departures == 0 })
-
-                // As a tree drawn from nothing has them, and after a resize too.
-                let fresh = SplitTreeView(frame: tree.frame)
-                let others = Dictionary(uniqueKeysWithValues: node.panes.map { ($0, NSView()) })
-                window.contentView?.addSubview(fresh)
-                fresh.render(node) { others[$0] }
-                func freshRects() throws -> [NSRect] {
-                    try node.panes.map {
-                        let view = try #require(others[$0])
-                        return view.convert(view.bounds, to: fresh)
-                    }
-                }
-                #expect(try freshRects() == kept)
-                for size in [NSSize(width: 601, height: 301), NSSize(width: 801, height: 401)] {
-                    tree.setFrameSize(size)
-                    fresh.setFrameSize(size)
-                    #expect(try node.panes.map(rect) == freshRects())
-                }
-                fresh.removeFromSuperview()
+                shown.render(node)
+                #expect(shown.views[ids[closed]]?.superview == nil)
+                check()
             }
+            let last = try #require(node.panes.last)
+            let stayed = node.panes
+            node = node.splitting(last, along: .horizontal, adding: added)
+            shown.render(node)
+            check()
+            #expect(stayed.allSatisfy { shown.watchers[$0]?.departures == 0 })
             #expect(reported.isEmpty)
+            shown.tree.removeFromSuperview()
+        }
+    }
 
-            let last = try #require(node.panes.first), added = PaneID(), new = NSView()
-            tree.render(node.splitting(last, along: .horizontal, adding: added)) { $0 == added ? new : views[$0] }
-            #expect(try rect(last).width == 400 && new.frame.width == 400)
+    /// A tree of terminals, each with a view that counts how often it left the window.
+    @MainActor private final class Drawn {
+        let tree = SplitTreeView(frame: NSRect(x: 0, y: 0, width: 901, height: 601))
+        private(set) var views: [PaneID: PaddedView] = [:]
+        private(set) var watchers: [PaneID: StayingView] = [:]
+        private var engines: [SwiftTermEngine] = []
+
+        init(_ ids: [PaneID], in window: NSWindow) {
+            window.contentView?.addSubview(tree)
+            for id in ids {
+                let engine = SwiftTermEngine(), view = PaddedView(), watcher = StayingView()
+                view.content = engine.view
+                view.addSubview(watcher)
+                engines.append(engine)
+                views[id] = view
+                watchers[id] = watcher
+            }
+        }
+
+        func render(_ node: SplitNode) { tree.render(node) { self.views[$0] } }
+
+        func rects(_ node: SplitNode) -> [NSRect] {
+            node.panes.compactMap { views[$0].map { $0.convert($0.bounds, to: tree) } }
         }
     }
 
