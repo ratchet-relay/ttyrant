@@ -34,6 +34,7 @@ public struct TableScriptAroundRows: Equatable, Sendable {
 
 extension DatabaseDriver {
     public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession() }
+    public func givingIdentities(to table: String) -> (before: String, after: String)? { nil }
     public func literal(_ value: String?, type: String) -> String { Self.standardLiteral(value) }
     public func wholeValue(of column: String, type: String) -> String { column }
 

@@ -11,7 +11,8 @@ struct SQLServerBatch: Equatable {
     var count: Int
     /// Its bare words, in lower case: none from strings, comments and quoted names.
     var words: [Word]
-    /// Whether it starts with a name in quotes, which is then a procedure to run.
+    /// Whether it starts with a name in quotes, or with the dots before one, `..[purge]`:
+    /// that is then a procedure to run, and not in `words`.
     var startsWithQuotedName = false
     /// Whether a name in quotes in it is a temporary one: `[#t]`.
     var hasQuotedTemporaryName = false
@@ -51,7 +52,7 @@ struct SQLServerBatch: Equatable {
             guard let first = bare[start..<end].first(where: { !isSpace($0) && $0 != commentUnit && $0 != 0x3B }) else { return }
             batches.append(SQLServerBatch(
                 text: String(decoding: units[start..<end], as: UTF16.self), offset: offset, count: count, words: words(in: bare[start..<end]),
-                startsWithQuotedName: first == nameUnit, hasQuotedTemporaryName: temporary.contains { (start..<end).contains($0) }))
+                startsWithQuotedName: first == nameUnit || first == 0x2E, hasQuotedTemporaryName: temporary.contains { (start..<end).contains($0) }))
         }
 
         var lineStart = 0
@@ -177,9 +178,12 @@ extension SQLServerBatch {
         return !known.contains(first) || mentions(["tran", "transaction", "commit", "rollback", "set", "use", "exec", "execute", "work"])
     }
 
-    /// Whether a statement of it may both change rows and give them back. Stopping
-    /// that one undoes it.
-    var returnsWhatItChanges: Bool { mentions(["output"]) && mentions(["insert", "update", "delete", "merge"]) }
+    /// Whether a statement of it may both change rows and give some back. Stopping
+    /// that one undoes it. The text does not say that a trigger gives rows, so each change may.
+    var mayReturnWhatItChanges: Bool { mentions(["insert", "update", "delete", "merge", "receive"]) }
+
+    /// Whether the first thing it does is a query, whose rows are then the first to come.
+    var startsWithQuery: Bool { !startsWithQuotedName && words.first?.text == "select" }
 
     /// Whether it makes a routine or a view, which is then all it does.
     var makesModule: Bool {
@@ -194,9 +198,10 @@ extension SQLServerBatch {
         if hasQuotedTemporaryName || words.contains(where: { $0.text.hasPrefix("#") }) { return true }
         // A key or a cursor that is open is the session's.
         if mentions(["symmetric", "cursor"]) { return true }
-        if mentions(["sp_set_session_context", "context_info", "sp_getapplock", "setuser"]) { return true }
+        if mentions(["sp_set_session_context", "context_info", "sp_getapplock", "sp_setapprole", "setuser"]) { return true }
         return zip(words, words.dropFirst()).contains { word, next in
             (word.text == "set" && Self.options.contains(next.text)) || (["exec", "execute"].contains(word.text) && next.text == "as")
+                || (word.text == "open" && next.text == "master")
         }
     }
 
@@ -215,7 +220,7 @@ extension SQLServerBatch {
     static func refusal(toRead sql: String) -> String? {
         let batches = batches(in: sql)
         guard batches.count == 1, let batch = batches.first, batch.count == 1 else { return "Only one query can be exported at a time." }
-        guard let first = batch.words.first?.text, first == "select" || first == "with" else {
+        guard !batch.startsWithQuotedName, let first = batch.words.first?.text, first == "select" || first == "with" else {
             return "Only a query that starts with SELECT or WITH can be exported."
         }
         let refused = changing.union(["openquery", "openrowset", "opendatasource"])

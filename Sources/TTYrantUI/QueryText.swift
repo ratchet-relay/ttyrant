@@ -46,7 +46,10 @@ enum QueryText {
             found = before ?? after
         }
         guard let found else { return nil }
-        if let separator = dialect.batchSeparator, statements.count > 1 || hasLine(of: separator, in: text, dialect) { return .partOfBatch }
+        if let separator = dialect.batchSeparator,
+            statements.count > 1 || hasLine(of: separator, in: text, dialect) || changesAfterFirstStatement(outerWords(in: text, dialect)) {
+            return .partOfBatch
+        }
         if found.isRest && !found.isOneRoutine { return .unclear }
         // `DELIMITER` is for MySQL's own client: from there on, a semicolon
         // need not end a statement.
@@ -158,7 +161,8 @@ enum QueryText {
             : RowCap(count: maxRows, reason: .maximum)
         if dialect.limitsWithTop {
             let query = exportQuery(sql, dialect: dialect)
-            guard !query.hasSeveralStatements, let asked = topOrFetch(in: query.sql, dialect) else { return byDefault }
+            let isOneBatch = dialect.batchSeparator.map { !hasLine(of: $0, in: query.sql, dialect) } ?? true
+            guard !query.hasSeveralStatements, isOneBatch, let asked = topOrFetch(in: query.sql, dialect) else { return byDefault }
             guard let count = Int(asked), count <= maxRows else { return RowCap(count: maxRows, reason: .maximum) }
             return RowCap(count: count, reason: .query)
         }
@@ -175,18 +179,13 @@ enum QueryText {
     /// How many rows the one query in `sql` asks for with `TOP` or `FETCH NEXT`, as written; `all` for
     /// a number that is not known here: a variable, a percentage, or one `WITH TIES`. Nil when it asks for none.
     private static func topOrFetch(in sql: String, _ dialect: SQLDialect) -> String? {
-        let bare = String(decoding: bareUnits(sql, dialect), as: UTF16.self) as NSString
-        let regex = try! NSRegularExpression(pattern: #"[\w@#$.]+|[()]"#)
-        // Each word outside of parentheses, and what is in a pair of them as one, `(5)`.
-        var words: [String] = []
-        var depth = 0
-        for match in regex.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
-            let word = bare.substring(with: match.range).lowercased()
-            if word == ")" { depth = max(0, depth - 1) }
-            if depth > 0 { words[words.count - 1] += word + " " } else if word != ")" { words.append(word) }
-            if word == "(" { depth += 1 }
-        }
+        let words = outerWords(in: sql, dialect)
         guard let first = words.first, first == "select" || first == "with" else { return nil }
+        // Of several queries, or the parts of a UNION, each has its own, and another statement can give rows too.
+        let selects = words.indices.filter { words[$0] == "select" }
+        let isOneQuery = selects.count { $0 == 0 || !["union", "all", "except", "intersect"].contains(words[$0 - 1]) } == 1
+        let isAnotherFetch = words.indices.contains { words[$0] == "fetch" && !["row", "rows"].contains(words[max($0 - 1, 0)]) }
+        guard isOneQuery, !isAnotherFetch, !words.contains("dbcc"), !changesAfterFirstStatement(words) else { return nil }
         func number(at index: Int) -> String {
             guard words.indices.contains(index) else { return "all" }
             let written = words[index].trimmingCharacters(in: CharacterSet(charactersIn: "( "))
@@ -195,13 +194,80 @@ enum QueryText {
         // At the end of the query, for all of it.
         if let fetch = words.lastIndex(of: "fetch"), words.count > fetch + 4, ["next", "first"].contains(words[fetch + 1]),
             ["row", "rows"].contains(words[fetch + 3]), words[fetch + 4] == "only" { return number(at: fetch + 2) }
-        // Of several queries, or the parts of a UNION, each has its own.
-        let selects = words.indices.filter { words[$0] == "select" }
         guard selects.count == 1, var next = selects.first.map({ $0 + 1 }) else { return nil }
         if next < words.count, ["all", "distinct"].contains(words[next]) { next += 1 }
         guard next < words.count, words[next] == "top" else { return nil }
         let after = words.dropFirst(next + 2).prefix(3)
         return after.first == "percent" || after.starts(with: ["with", "ties"]) ? "all" : number(at: next + 1)
+    }
+
+    /// Each word outside of parentheses in lower case, and what is in a pair of them as one, `(5)`.
+    /// None is from a comment, and one from a string or a quoted name is only `_`.
+    private static func outerWords(in sql: String, _ dialect: SQLDialect) -> [String] {
+        let bare = String(decoding: bareUnits(sql, dialect), as: UTF16.self) as NSString
+        let regex = try! NSRegularExpression(pattern: #"[\w@#$.]+|[()]"#)
+        var words: [String] = []
+        var depth = 0
+        for match in regex.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
+            let word = bare.substring(with: match.range).lowercased()
+            if word == ")" { depth = max(0, depth - 1) }
+            if depth > 0 { words[words.count - 1] += word + " " } else if word != ")" { words.append(word) }
+            if word == "(" { depth += 1 }
+        }
+        return words
+    }
+
+    /// Whether a statement that can change something starts after the first one, in T-SQL, which needs no
+    /// semicolon between them. These words are reserved, so what is left is to know where the first
+    /// statement has one itself, as in `on delete cascade`. In doubt it is another.
+    private static func changesAfterFirstStatement(_ words: [String]) -> Bool {
+        let changing: Set = [
+            "insert", "update", "delete", "merge", "drop", "truncate", "exec", "execute", "create", "alter", "grant", "deny",
+            "revoke", "restore", "backup", "kill", "shutdown", "reconfigure", "bulk",
+        ]
+        let others: Set = [
+            "select", "print", "set", "declare", "return", "raiserror", "goto", "waitfor", "break", "continue", "throw", "commit",
+            "rollback", "save", "use", "dbcc", "fetch", "open", "close", "deallocate",
+        ]
+        guard let first = words.first else { return false }
+        let isDefinition = first == "create" || first == "alter"
+        // A routine or a view is all of its batch.
+        if isDefinition, let kind = words.dropFirst().first(where: { $0 != "or" && $0 != "alter" }),
+            ["procedure", "proc", "function", "trigger", "view"].contains(kind) { return false }
+        /// Whether the statement's own verb is still to come.
+        var isOpen = ["with", "if", "while"].contains(first)
+        /// Whether it is an INSERT that has not said where its rows come from.
+        var needsRows = first == "insert"
+        // `grant select, insert on t to someone` names them.
+        let isPermission = ["grant", "deny", "revoke"].contains(first)
+        let start = isPermission ? words.firstIndex { ["on", "to", "from"].contains($0) } ?? words.count : 1
+        for index in words.indices.dropFirst(start) {
+            let (word, before) = (words[index], words[index - 1])
+            let next = index + 1 < words.count ? words[index + 1] : ""
+            if others.contains(word) || word == "values" {
+                isOpen = false
+                needsRows = false
+            }
+            guard changing.contains(word) else { continue }
+            switch word {
+            case "merge" where ["join", "union"].contains(next): continue
+            // `when matched then update`, `cursor for select ... for update`, `foreign key ... on delete cascade`.
+            case "insert" where before == "then" || before == "bulk", "delete" where before == "then", "update" where before == "then" || before == "for": continue
+            case "update" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
+            case "delete" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
+            case "drop" where first == "alter" && ["column", "constraint", "member"].contains(next): continue
+            case "alter" where first == "alter" && next == "column": continue
+            case "exec" where needsRows, "execute" where needsRows:
+                needsRows = false
+                continue
+            case "execute" where before == "with" && next == "as": continue
+            default: break
+            }
+            guard isOpen || before == "else" else { return true }
+            isOpen = false
+            needsRows = word == "insert"
+        }
+        return false
     }
 
     /// The text with a space for each unit of a comment, and `_` for each of a string or a quoted name.
@@ -489,7 +555,9 @@ extension QueryText {
         func unquoted(_ range: NSRange) -> String? {
             guard range.location != NSNotFound else { return nil }
             let raw = (text as NSString).substring(with: range)
-            guard let quote = dialect.identifierQuotes.first(where: { raw.first == $0.open }) else { return raw.lowercased() }
+            guard let quote = dialect.identifierQuotes.first(where: { raw.first == $0.open }) else {
+                return dialect.foldsBareNames ? raw.lowercased() : raw
+            }
             return String(raw.dropFirst().dropLast())
                 .replacingOccurrences(of: String(quote.close) + String(quote.close), with: String(quote.close))
         }

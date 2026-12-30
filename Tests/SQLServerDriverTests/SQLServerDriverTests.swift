@@ -451,6 +451,143 @@ struct SQLServerDriverTests {
         print("The slowest of \(times) stops on \(server) took \(slowest)")
     }
 
+    /// A trigger's rows come from inside the statement, and stopping there would undo it.
+    @Test(arguments: Servers.all) func aChangeWhoseTriggerGivesRowsIsKept(_ server: String) async throws {
+        let connection = try await connect(server)
+        let table = "ttyrant_tr_\(UUID().uuidString.prefix(8))"
+        _ = try await connection.run("use tempdb\nGO\ncreate table \(table) (i int)\nGO\ncreate trigger \(table)_t on \(table) after insert as select object_id, name from sys.all_columns", rowLimit: 1)
+        let result = try await connection.run("insert \(table) values (1)", rowLimit: 5)
+        #expect(result.first?.rows.count == 5 && result.first?.isCutShort == true && result.first?.mayHaveSkippedRest == false)
+        // After a query that is stopped nothing has begun.
+        let after = try await connection.run("\(many) insert \(table) values (2)", rowLimit: 5)
+        #expect(after.count == 1 && after[0].mayHaveSkippedRest)
+        #expect(try await connection.run("select i from \(table)", rowLimit: 5).first?.rows == [["1"]])
+        _ = try await connection.run("drop table \(table)", rowLimit: 1)
+    }
+
+    /// RECEIVE takes what it gives, so a part of it cannot be shown as the whole.
+    @Test(arguments: Servers.all) func receivedMessagesAreGone(_ server: String) async throws {
+        let connection = try await connect(server)
+        let name = "ttyrant_q_\(UUID().uuidString.prefix(8))"
+        _ = try await connection.run("create database \(name)\nGO\nalter database \(name) set enable_broker\nGO\nuse \(name)\nGO\ncreate queue q; create service s on queue q ([DEFAULT])", rowLimit: 1)
+        _ = try await connection.run("""
+            declare @h uniqueidentifier, @i int = 0
+            begin dialog @h from service s to service 's' on contract [DEFAULT] with encryption = off
+            while @i < 3000 begin send on conversation @h message type [DEFAULT] (replicate(cast('x' as varchar(max)), 200)); set @i += 1 end
+            """, rowLimit: 1)
+        #expect(try await connection.run("select count(*) from q", rowLimit: 1).first?.rows == [["3000"]])
+        let result = try await connection.run("receive * from q", rowLimit: 5)
+        #expect(result.first?.rows.count == 5 && result.first?.isCutShort == true)
+        #expect(try await connection.run("select count(*) from q", rowLimit: 1).first?.rows == [["0"]])
+        _ = try await connection.run("use master\nGO\nalter database \(name) set single_user with rollback immediate; drop database \(name)", rowLimit: 1)
+    }
+
+    @Test(arguments: Servers.all) func anExportRunsNoProcedure(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create table #gone (i int); insert #gone values (1)\nGO\ncreate procedure [#purge] as begin delete #gone; commit; begin tran; select 1 a end", rowLimit: 1)
+        for sql in ["[#purge] with recompile", "..[#purge] with recompile"] {
+            await #expect(throws: DatabaseError.self) { try await connection.fetch(sql, batchSize: 5, limit: nil) { _, _ in true } }
+        }
+        #expect(try await connection.run("select i from #gone", rowLimit: 5).first?.rows == [["1"]])
+    }
+
+    @Test(arguments: Servers.all) func aVariableGivesNoCount(_ server: String) async throws {
+        let connection = try await connect(server)
+        let results = try await connection.run("create table #t (i int); delete #t where i = 7\ndeclare @done int = 1; set @done += 1; select @done = 5", rowLimit: 5)
+        #expect(results.map(\.status) == ["0 rows affected"])
+        let loop = try await connection.run("declare @i int = 0; while @i < 1000 begin insert #t values (@i); set @i += 1 end; select count(*) from #t", rowLimit: 5)
+        #expect(loop.count == 101 && loop[99].status == "901 rows affected in 901 statements" && loop[100].rows == [["1000"]])
+        #expect(try await connection.run("select * into #copy from #t", rowLimit: 5).map(\.status) == ["1000 rows affected"])
+        // Over batches too.
+        #expect(try await connection.run("insert #t values (1)\nGO 150", rowLimit: 5).last?.status == "51 rows affected in 51 statements")
+    }
+
+    @Test(arguments: Servers.all) func anEmptyResultAfterAFailureIsThere(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create table #u (i int unique); insert #u values (1)", rowLimit: 1)
+        for first in ["insert #u values (1)", "select 1/0", "raiserror('no', 16, 1)"] {
+            let error = try #require(await failure(connection, "\(first)\nselect * from #u where i = 99"))
+            #expect(error.resultsBefore.map(\.columns.first?.name) == ["i"] && error.resultsBefore.first?.rows.isEmpty == true, "\(first)")
+        }
+        // The one that failed still gives none.
+        #expect(await failure(connection, "select * from #u where 1 / 0 = 1")?.resultsBefore.isEmpty == true)
+    }
+
+    @Test(arguments: Servers.all) func aDocumentIsOneValue(_ server: String) async throws {
+        let connection = try await connect(server)
+        for mode in ["json auto", "xml auto"] {
+            let sql = "select name, object_id, column_id from sys.all_columns for \(mode)"
+            let result = try #require(try await connection.run(sql, rowLimit: 5).first)
+            #expect(result.rows.count == 1 && !result.isCutShort)
+            let text = try #require(result.rows[0][0])
+            #expect(text.count > 100_000)
+            if mode.hasPrefix("json") { #expect((try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any])?.count ?? 0 > 1000) }
+            for size in [1, 100] {
+                let rows = Mutex<[[String?]]>([])
+                try await connection.fetch(sql, batchSize: size, limit: nil) { _, some in rows.withLock { $0 += some }; return true }
+                #expect(rows.withLock { $0 } == [[text]])
+            }
+        }
+        #expect(try await connection.run("select 1 a where 1 = 0 for json path", rowLimit: 5).first?.rows.isEmpty == true)
+    }
+
+    @Test(arguments: Servers.all) func aCursorGivesOnlyItsColumns(_ server: String) async throws {
+        let connection = try await connect(server)
+        let result = try await connection.run("declare c cursor for select 7 id, 'x' Note; open c; fetch next from c; deallocate c", rowLimit: 5)
+        #expect(result.map { $0.columns.map(\.name) } == [["id", "Note"]] && result[0].rows == [["7", "x"]])
+        #expect(try await connection.run("select 1 a, 2 ROWSTAT", rowLimit: 5).first?.columns.map(\.name) == ["a", "ROWSTAT"])
+    }
+
+    @Test(arguments: Servers.all) func anIdentityIsLoadedBack(_ server: String) async throws {
+        let connection = try await connect(server), driver = SQLServerDriver()
+        let name = "ttyrant_id_\(UUID().uuidString.prefix(8))"
+        _ = try await connection.run("use tempdb\nGO\ncreate table \(name) (Id int identity, v int); insert \(name) values (5), (6)\nGO\ncreate table \(name)_plain (Id int, v int)", rowLimit: 1)
+        let result = try #require(try await connection.run("select Id, v from \(name)", rowLimit: 5).first)
+        #expect(result.columns.map(\.isIdentity) == [true, false])
+        #expect(try await connection.run("select Id + 0 as Id from \(name)", rowLimit: 5).first?.columns.first?.isIdentity == false)
+        for (table, rows) in [("dbo.[\(name)]", 3), ("\(name)_plain", 1)] {
+            let around = try #require(driver.givingIdentities(to: table))
+            // The session that goes on afterward numbers its rows again.
+            _ = try await connection.run("\(around.before)\nGO\ninsert into \(table) (Id, v) values (40, 7);\nGO\n\(around.after)", rowLimit: 5)
+            #expect(try await connection.run("select count(*) from \(table)", rowLimit: 1).first?.rows == [["\(rows)"]])
+        }
+        _ = try await connection.run("insert \(name) values (8)", rowLimit: 1)
+        _ = try await connection.run("drop table \(name), \(name)_plain", rowLimit: 1)
+    }
+
+    @Test(arguments: Servers.all) func aMemoryOptimizedTableSaysWhatItNeeds(_ server: String) async throws {
+        let connection = try await connect(server)
+        let name = "ttyrant_mo_\(UUID().uuidString.prefix(8))"
+        _ = try await connection.run("""
+            create database \(name)
+            GO
+            alter database \(name) add filegroup mo contains memory_optimized_data
+            alter database \(name) add file (name = 'mo', filename = '/var/opt/mssql/data/\(name)_mo') to filegroup mo
+            GO
+            use \(name)
+            GO
+            create table mo (i int not null primary key nonclustered) with (memory_optimized = on, durability = schema_only)
+            GO
+            insert mo values (1)
+            """, rowLimit: 1)
+        #expect(try await connection.run("select i from mo", rowLimit: 5).first?.rows == [["1"]])
+        await #expect { try await connection.fetch("select i from mo", batchSize: 5, limit: nil) { _, _ in true } } throws: {
+            ($0 as? DatabaseError)?.message.contains("WITH (SNAPSHOT)") == true
+        }
+        let rows = Mutex<[[String?]]>([])
+        try await connection.fetch("select i from mo with (snapshot)", batchSize: 5, limit: nil) { _, some in rows.withLock { $0 += some }; return true }
+        #expect(rows.withLock { $0 } == [["1"]])
+        _ = try await connection.run("use master\nGO\nalter database \(name) set single_user with rollback immediate; drop database \(name)", rowLimit: 1)
+    }
+
+    @Test(arguments: Servers.all) func aRoleAndAKeyKeepTheSessionOpen(_ server: String) async throws {
+        let connection = try await connect(server)
+        #expect(await connection.reasonToStayOpen() == nil)
+        // It fails, as there is no such role, and may as well not have.
+        _ = await failure(connection, "exec sp_setapprole 'nosuch', 'x'")
+        #expect(await connection.reasonToStayOpen()?.contains("application role") == true)
+    }
+
     /// SQL Server 2025 puts off a stop that comes right after its batch.
     @Test(arguments: Servers.all) func aStopRightAwayIsNotLost(_ server: String) async throws {
         let connection = try await connect(server)

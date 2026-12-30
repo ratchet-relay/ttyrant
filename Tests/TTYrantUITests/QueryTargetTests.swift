@@ -175,6 +175,22 @@ private struct FakeServer: DatabaseDriver {
         #expect(model.query.schema == nil && model.place.problem == nil)
     }
 
+    /// Another login can have another schema, and one kept from before would fail every run.
+    @Test func aSchemaThatCannotBeSetIsNotKept() async {
+        let store = ConnectionStore(
+            registry: DriverRegistry([FakeServer(id: "own", capabilities: DriverCapabilities(canSetSchema: false), log: log)]),
+            secrets: NoSecrets(), fileURL: folder.appendingPathComponent("own.json"))
+        store.save(SavedConnection(id: "o", name: "Own", driver: "own", values: ["db": "app"]))
+        let pane = QueryPane(settings: ["connection": "o", "schema": "gone", "text": "q"], appearance: Appearance(), connections: store)
+        await run("a", in: pane)
+        #expect(log.runs == ["a @ app.public"])
+        await run("schema sales", in: pane)
+        #expect(pane.schemaPicker.titleOfSelectedItem == "sales" && pane.savedSettings?["schema"] == nil)
+        pane.choose(schema: "public")
+        await run("b", in: pane)
+        #expect(log.runs == ["a @ app.public", "b @ app.sales"])
+    }
+
     private func settle(_ pane: QueryPane) async {
         await waitUntil { !pane.isBusy }
         #expect(!pane.isBusy)

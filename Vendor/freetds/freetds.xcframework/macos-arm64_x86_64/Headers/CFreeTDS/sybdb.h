@@ -1252,6 +1252,8 @@ RETCODE dbsetlversion (LOGINREC * login, BYTE version);
 RETCODE dbsetlcafile(LOGINREC * login, const char *path);
 RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
 RETCODE dbrequestcancel(DBPROCESS * dbproc);
+DBINT dbdonecommand(DBPROCESS * dbproc);
+DBBOOL dbcolhidden(DBPROCESS * dbproc, int column);
 
 #define DBSETHOST		1
 #define DBSETLHOST(x,y)		dbsetlname((x), (y), DBSETHOST)

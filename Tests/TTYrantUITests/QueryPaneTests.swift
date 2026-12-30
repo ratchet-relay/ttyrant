@@ -105,6 +105,22 @@ import TTYrantKit
             #expect(try sql(script, dialect) != nil, "\(script)")
         }
         #expect(try sql("select| 1\nGO") != nil)
+        // Nothing need stand between two statements, and the second is not to run unseen.
+        for script in [
+            "sel|ect * from orders\n\ndelete from orders where id = 5", "select 1\ndel|ete t", "set nocount on\ndelete| t", "sp_help|\ndrop table t",
+            "in|sert t values (1)\nexec p", "insert t select 1\nexec| p", "insert t exec p\nexec| q", "exec| p\nexec q", "upd|ate t set a = 1\nupdate u set a = 1",
+            "with a as (select 1 x) select| * from a\ntruncate table t", "if @x = 1 pr|int 'a'\ndelete t", "if @x = 1 delete a\ndel|ete b",
+            "grant select on t to u\ngrant| insert on t to u", "alter index i on t rebuild\ndrop| table t", "declare @x int = 1\ndelete| t where i = @x",
+            "merge t using u on 1 = 1 when matched then delete\ndelete| u", "alter table t drop column a\ndrop| table t",
+        ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
+        for script in [
+            "insert| t select * from u", "insert| into t (a)\nexec p", "insert| t exec p", "with a as (select 1 x) delete| from a", "with a as (select 1 x) insert| t select * from a",
+            "merge| t using u on 1 = 1 when matched then update set a = 1 when not matched then insert (a) values (1) when not matched by source then delete;",
+            "select| * from a inner merge join b on 1 = 1", "grant| select, insert, execute on t to u", "alter| table t drop column a", "alter| table t alter column a int",
+            "alter| table t add constraint c foreign key (a) references u (a) on delete cascade on update set null", "if @x = 1 dele|te a", "if @x = 1 delete a else dele|te b",
+            "create| trigger r on t after insert, update as delete u drop table v", "declare| c cursor for select a from t for update", "select| [delete], 'drop' from t -- exec p",
+            "create| table t (a int references u on delete cascade)", "bulk| insert t from 'x'", "drop| table if exists a, b", "exec| p 'delete'",
+        ] { #expect(try sql(script, dialect) != nil, "\(script)") }
     }
 
     @Test func anErrorsLineIsTheEditors() {
@@ -191,7 +207,9 @@ import TTYrantKit
         }
         for sql in [
             "select * from t", "select * from (select top 5 * from t) x", "select top 2000 * from t union all select * from u", "select top 5 * from t; select * from u",
-            "select top 5 * from t\nselect * from u", "select [top], 5 from t", "select * from t limit 5", "exec p", "fetch next from c", "select max(top5) from t", "",
+            "select top 5 * from t\nselect * from u", "select top 10 * from t\nGO\nexec sp_helpindex 't'\nGO", "select top 1 @id = id from t\nexec sp_report @id",
+            "select top 5 a from t\nfetch next from c", "select * from t\nselect a from u order by a offset 0 rows fetch next 5 rows only", "select top 5 a from t delete u output deleted.*",
+            "select [top], 5 from t", "select * from t limit 5", "exec p", "fetch next from c", "select max(top5) from t", "",
         ] { #expect(cap(sql) == byDefault, "\(sql)") }
         #expect(byDefault.stopped == "stopped at the default of 1,000; use TOP to see up to 100,000")
     }

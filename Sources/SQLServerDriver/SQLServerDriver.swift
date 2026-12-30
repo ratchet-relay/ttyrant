@@ -35,7 +35,7 @@ public struct SQLServerDriver: DatabaseDriver {
     }
 
     public var dialect: SQLDialect { .sqlServer }
-    public var capabilities: DriverCapabilities { DriverCapabilities(hasCatalog: false) }
+    public var capabilities: DriverCapabilities { DriverCapabilities(hasCatalog: false, canSetSchema: false) }
     public var urlSchemes: [String] { ["sqlserver", "mssql"] }
     public var defaultPort: Int? { 1433 }
     public var databaseField: String? { "database" }
@@ -51,6 +51,14 @@ public struct SQLServerDriver: DatabaseDriver {
     }
 
     public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(maxRows: 1000) }
+
+    /// Only where the table has such a column: the server refuses this for any other, which the rows can be for as well.
+    public func givingIdentities(to table: String) -> (before: String, after: String)? {
+        func set(_ value: String) -> String {
+            "IF OBJECTPROPERTY(OBJECT_ID(\(Self.quoted(table, prefix: "N"))), 'TableHasIdentity') = 1 SET IDENTITY_INSERT \(table) \(value);"
+        }
+        return (set("ON"), set("OFF"))
+    }
 
     public func literal(_ value: String?, type: String) -> String {
         guard let value else { return "NULL" }

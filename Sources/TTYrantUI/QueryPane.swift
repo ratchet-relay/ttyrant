@@ -277,6 +277,7 @@ final class QueryPane: NSObject, Pane {
         let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
         driverID = saved?.driver ?? settings["driver"] ?? Drivers.standard
         driver = (connections?.registry ?? Drivers.registry).driver(driverID)
+        if driver?.capabilities.canSetSchema == false { schema = nil }
         super.init()
         build()
         connectionField.stringValue = savedConnectionID == nil ? settings["url"] ?? "" : ""
@@ -526,6 +527,7 @@ final class QueryPane: NSObject, Pane {
             target.schema == nil || target.schema == sessionSchema {
             schemas = path
         }
+        if !driver.capabilities.canSetSchema { schemas = [] }
         do {
             try Task.checkCancellation()
             let opened = try await driver.open(try await connectionSettings(driver, target))
@@ -772,7 +774,8 @@ final class QueryPane: NSObject, Pane {
         }
         if let current, current != sessionSchema {
             sessionSchema = current
-            schema = current
+            // Kept only where another session can be put in it.
+            schema = driver.capabilities.canSetSchema ? current : nil
         }
         showTarget()
     }
@@ -815,7 +818,7 @@ final class QueryPane: NSObject, Pane {
         _ driver: any DatabaseDriver, _ settings: ConnectionSettings, schema: String?
     ) async throws -> any DatabaseConnection {
         let opened = try await driver.open(settings)
-        guard let schema, driver.hasSchemas else { return opened }
+        guard let schema, driver.hasSchemas, driver.capabilities.canSetSchema else { return opened }
         do {
             try await opened.setSchema(schema)
             return opened
@@ -906,11 +909,11 @@ final class QueryPane: NSObject, Pane {
         showPlan(nil)
         self.results = results
         self.elapsed = elapsed
-        resultPicker.removeAllItems()
-        for (number, result) in results.enumerated() {
+        // All at once: `addItem(withTitle:)` looks through the ones there are, which takes seconds for a loop's results.
+        resultPicker.menu?.items = results.enumerated().map { number, result in
             let count = result.rows.count
             let what = result.columns.isEmpty ? result.status : "\(count.formatted()) \(count == 1 ? "row" : "rows")"
-            resultPicker.addItem(withTitle: "\(number + 1). \(what)")
+            return NSMenuItem(title: "\(number + 1). \(what)", action: nil, keyEquivalent: "")
         }
         resultPicker.isHidden = results.count < 2
         relayoutBottom()
@@ -1264,7 +1267,7 @@ final class QueryPane: NSObject, Pane {
 
     /// Another schema, on the connection that is open.
     func choose(schema name: String) {
-        guard name != schema else { return showTarget() }
+        guard name != schema, driver?.capabilities.canSetSchema != false else { return showTarget() }
         change { pane in
             if let connection = pane.connection {
                 do {

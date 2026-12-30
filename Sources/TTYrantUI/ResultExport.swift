@@ -159,6 +159,12 @@ struct InsertStyle {
 
     /// Where a statement ends whatever its rows: servers refuse one too long.
     static let sizeLimit = 1 << 20
+    /// Where a batch ends, for a database that runs a file in those: with all of a large
+    /// export in one, SQL Server runs out of memory and loads nothing.
+    static let batchRows = 1000
+
+    /// What ends one, on a line of its own; nil for a database without them.
+    var batchEnd: String? { driver.dialect.batchSeparator.map { $0.uppercased() + "\n" } }
 
     func head(_ columns: [QueryResult.Column]) -> String {
         let names = columns.map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
@@ -187,6 +193,10 @@ final class ExportWriter {
     var inserts: InsertStyle?
     /// The rows and the size of the INSERT being written; no rows when none is open.
     private var statement = (rows: 0, size: 0)
+    /// The same for the batch, up to the end of the last INSERT.
+    private var batch = (rows: 0, size: 0)
+    /// What goes after the last INSERT when they give identities.
+    private var afterInserts: String?
     private var hasText = false
 
     init(format: ResultExport, to destination: URL, inserts: InsertStyle? = nil) throws {
@@ -206,15 +216,16 @@ final class ExportWriter {
     /// Writes SQL of its own between the rows' statements, for `.sql`.
     func write(script: String) throws {
         guard !script.isEmpty else { return }
-        try endStatement()
+        try endInserts()
         try append((hasText ? "\n" : "") + script)
         hasText = true
     }
 
-    private func endStatement() throws {
+    private func endInserts() throws {
         guard statement.rows > 0 else { return }
         statement = (0, 0)
-        try append(";\n")
+        try append(";\n" + (afterInserts.map { "\n" + $0 + "\n" } ?? ""))
+        afterInserts = nil
     }
 
     private func insert(_ row: [String?], columns: [QueryResult.Column], style: InsertStyle) -> String {
@@ -224,7 +235,19 @@ final class ExportWriter {
             let isFull = statement.rows >= style.rowsPerStatement
                 || statement.size + values.utf8.count > InsertStyle.sizeLimit
             text = isFull ? ";\n" : ",\n"
-            if isFull { statement = (0, 0) }
+            if isFull {
+                batch = (batch.rows + statement.rows, batch.size + statement.size)
+                statement = (0, 0)
+                if let end = style.batchEnd, batch.rows >= InsertStyle.batchRows || batch.size >= InsertStyle.sizeLimit {
+                    text += end
+                    batch = (0, 0)
+                }
+            }
+        }
+        if rowsWritten == 0, columns.contains(where: \.isIdentity), let around = style.driver.givingIdentities(to: style.table) {
+            text += (hasText ? "\n" : "") + around.before + "\n"
+            hasText = true
+            afterInserts = around.after
         }
         if statement.rows == 0 { text += (hasText ? "\n" : "") + style.head(columns) }
         hasText = true
@@ -273,7 +296,7 @@ final class ExportWriter {
         if columns == nil, format != .sql { try write(columns: [], rows: []) }
         switch format {
         case .csv: break
-        case .sql: try endStatement()
+        case .sql: try endInserts()
         case .json: try append(rowsWritten == 0 ? "]\n" : "\n]\n")
         case .excel: try append(XLSX.sheetEnd)
         }

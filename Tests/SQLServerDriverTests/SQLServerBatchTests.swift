@@ -73,6 +73,12 @@ import Testing
             #expect(try batch(sql).mayLeaveSomething, "\(sql)")
         }
         #expect(try !batch("select [a#], '#t' from [t]").mayLeaveSomething)
+        for sql in ["exec sp_setapprole 'r', 'x'", "open master key decryption by password = 'x'"] { #expect(try batch(sql).mayLeaveSomething, "\(sql)") }
+        for sql in ["insert t values (1)", "with a as (select 1 x) update a set x = 2", "receive top (5) * from q", "merge t using u on 1 = 1 when matched then delete"] {
+            #expect(try batch(sql).mayReturnWhatItChanges, "\(sql)")
+        }
+        #expect(try !batch("select * from a inner merge join b on 1 = 1").mayReturnWhatItChanges)
+        #expect(try batch("-- a\nselect 1 delete t").startsWithQuery && !batch("with a as (select 1 x) delete a").startsWithQuery)
         for sql in ["exec p", "p", "dbo.p 1", "[dbo].[p]", "-- x\n[p] 1", "insert #t exec p", "declare @x int execute p @x"] {
             #expect(try batch(sql).runsProcedure && batch(sql).mayChangeSession, "\(sql)")
         }
@@ -85,6 +91,7 @@ import Testing
         "select 1 commit", "select 1; exec p", "select * into t from u", "delete t", "select 1\nGO\nselect 2", "p", "",
         "select next value for s", "select * from openrowset('x', 'y', 'z')", "with a as (select 1 x) update a set x = 2",
         "select 1 rollback begin tran", "select 1\nGO 2", "/* select */ drop table t", "select 1 set implicit_transactions off",
+        "[dbo].[purge] with recompile", "\"purge\" with recompile", "-- a\n..[purge] with recompile", ". .[purge] select",
         "select * from a\nselect * from b", "with a as (select 1 x) select * from a select 2", "select 1; merge t using u on 1 = 1 when matched then delete",
     ])
     func whatCouldChangeSomethingIsNotExported(_ sql: String) {
@@ -99,6 +106,27 @@ import Testing
     ])
     func aQueryIsExported(_ sql: String) {
         #expect(SQLServerBatch.refusal(toRead: sql) == nil)
+    }
+}
+
+@Suite struct SQLServerResultsTests {
+    /// A loop's counts are put together past the first hundred, but nothing with rows or a message is.
+    @Test func manyCountsBecomeOne() {
+        func count(_ rows: Int) -> QueryResult { QueryResult(status: "\(rows)", rowsAffected: rows) }
+        var gathered = SQLServerConnection.Gathered()
+        for _ in 0..<100_000 { gathered.add(count(2)) }
+        #expect(gathered.results.count == 100)
+        #expect(gathered.results[98] == count(2))
+        #expect(gathered.results[99].status == "199802 rows affected in 99901 statements" && gathered.results[99].rowsAffected == 199_802)
+        gathered.add(QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]]))
+        gathered.add(count(1))
+        #expect(gathered.results.count == 102 && gathered.results[101] == count(1))
+        gathered.add(count(4))
+        #expect(gathered.results.count == 102 && gathered.results[101].status == "5 rows affected in 2 statements")
+        var told = count(3)
+        told.messages = [ServerMessage(text: "a")]
+        gathered.add(told)
+        #expect(gathered.results.count == 103 && gathered.results[102] == told)
     }
 }
 

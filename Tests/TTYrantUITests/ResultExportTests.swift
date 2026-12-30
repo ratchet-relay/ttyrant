@@ -163,6 +163,22 @@ import Testing
         #expect(throws: ExportFailure.self) { try self.inserts([columns[0], columns[0]], [[["1", "2"]]], rows: 5) }
     }
 
+    @Test func aFileForSQLServerHasBatchesAndSetsIdentities() throws {
+        let columns: [QueryResult.Column] = [.init(name: "id", typeName: "int", isIdentity: true), .init(name: "v", typeName: "int")]
+        let some = try inserts(columns, [[["1", "2"], ["3", "4"]]], rows: 1, driver: SQLServerDriver())
+        let set = "IF OBJECTPROPERTY(OBJECT_ID(N't'), 'TableHasIdentity') = 1 SET IDENTITY_INSERT t"
+        #expect(some == "BEFORE;\n\n\(set) ON;\n\nINSERT INTO t (id, v) VALUES\n(1, 2);\n\nINSERT INTO t (id, v) VALUES\n(3, 4);\n\n\(set) OFF;\n\nAFTER;\n")
+        let rows = (0..<2500).map { ["\($0)", "1"] as [String?] }
+        let many = try inserts(columns, [rows], rows: 300, driver: SQLServerDriver())
+        #expect(many.components(separatedBy: ";\nGO\n\nINSERT INTO").count == 3)
+        #expect(many.components(separatedBy: "IDENTITY_INSERT").count == 3)
+        // Without rows, or for the others, there is nothing of this.
+        #expect(try inserts(columns, [[]], rows: 5, driver: SQLServerDriver()) == "BEFORE;\n\nAFTER;\n")
+        #expect(try !inserts(columns, [rows], rows: 300).contains("GO\n"))
+        let plain = columns.map { QueryResult.Column(name: $0.name, typeName: $0.typeName) }
+        #expect(try !inserts(plain, [[["1", "2"]]], rows: 5, driver: SQLServerDriver()).contains("IDENTITY"))
+    }
+
     @Test func checksumsLikeZip() {
         var crc = CRC32()
         crc.update(Data("123456789".utf8))
@@ -206,6 +222,9 @@ import Testing
         #expect(table("orders") == [nil, "orders"] && table("dbo.orders o") == ["dbo", "orders"])
         #expect(table("shop.dbo.orders") == ["dbo", "orders"] && table("[a.b] . [Shop].[dbo].[Or]]ders]") == ["dbo", "Or]ders"])
         #expect(table("shop..orders") == [nil, "orders"] && table("srv.shop..orders, u") == [nil, "orders"])
+        // SQL Server and MySQL keep a name without quotes as it is written.
+        #expect(table("dbo.OrderLines") == ["dbo", "OrderLines"] && table("OrderLines", .mysql) == [nil, "OrderLines"])
+        #expect(table("Public.OrderLines", .postgres) == ["public", "orderlines"])
         #expect(table("shop.public.orders", .postgres) == ["public", "orders"] && table("`shop`.`t`", .mysql) == ["shop", "t"])
     }
 

@@ -86,6 +86,10 @@ public protocol DatabaseDriver: Sendable {
     /// whole table's rows, which may refer to each other in any order.
     func insertSession(copyingTable: Bool) -> InsertSession
 
+    /// What goes around the INSERTs into `table`, written as SQL, when they give values to an
+    /// identity column of a query's result; nil when nothing is needed.
+    func givingIdentities(to table: String) -> (before: String, after: String)?
+
     /// A value of a result as SQL, its type named as `QueryResult.Column`
     /// does; nil is NULL.
     func literal(_ value: String?, type: String) -> String
@@ -344,10 +348,13 @@ public struct QueryResult: Equatable, Sendable {
         public var name: String
         /// The type as the database names it, such as `timestamp with time zone`.
         public var typeName: String
+        /// Whether the server numbers the rows with it and takes no value for it, unless told to.
+        public var isIdentity: Bool
 
-        public init(name: String, typeName: String) {
+        public init(name: String, typeName: String, isIdentity: Bool = false) {
             self.name = name
             self.typeName = typeName
+            self.isIdentity = isIdentity
         }
     }
 

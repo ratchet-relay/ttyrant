@@ -59,6 +59,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private var leftSomething = false
     /// Whether an export is reading, between `startFetch` and `endFetch`.
     private var isFetching = false
+    /// The columns it reads.
+    private var fetched: [QueryResult.Column] = []
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
@@ -206,7 +208,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         try? await onQueue {
             guard self.connection != nil else { return nil }
             if self.session.transactions > 0 { return "in a transaction" }
-            return self.leftSomething ? "holds session state (SET options, temporary tables, cursors or keys)" : nil
+            return self.leftSomething ? "holds session state (SET options, temporary tables, cursors, keys or an application role)" : nil
         }
     }
 
@@ -322,7 +324,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
         let batches = SQLServerBatch.batches(in: sql)
         let before = session
-        var results: [QueryResult] = []
+        var gathered = Gathered()
         var problem: DatabaseError?
         var wasStopped = false
         var ran: [SQLServerBatch] = []
@@ -335,8 +337,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                     problem = canceled([])
                     break script
                 }
-                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: batch.returnsWhatItChanges || batch.runsProcedure || stoppingEndsTransaction(ran))
-                results += outcome.results
+                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: batch.runsProcedure || stoppingEndsTransaction(ran), into: &gathered)
                 if let error = outcome.error {
                     problem = error
                     break script
@@ -344,13 +345,14 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 guard outcome.wasStopped else { continue }
                 wasStopped = true
                 if batch.isOneQuery { continue }
-                results[results.count - 1].mayHaveSkippedRest = true
+                gathered.results[gathered.results.count - 1].mayHaveSkippedRest = true
                 // What comes next may count on what was not run.
                 let isLast = index == batches.count - 1 && turn == batch.count - 1
                 if !batch.onlyReads, !isLast { break script }
             }
         }
         finish(connection)
+        var results = gathered.results
 
         leftSomething = leftSomething || ran.contains(where: \.mayLeaveSomething)
         // Not asked when nothing can have changed: it would replace the @@ROWCOUNT the
@@ -393,8 +395,37 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         session = Session(transactions: row[0].flatMap(Int.init) ?? 0, options: row[1].flatMap(Int.init) ?? 0, schema: row[2])
     }
 
-    private struct Outcome {
+    /// The results of a script. A loop can give one for each of its turns, so past
+    /// the first of them, counts that follow each other are put together.
+    struct Gathered {
+        static let mostCounts = 100
+
+        private(set) var counts = 0
+        /// How many statements the last result is for, when that is several.
+        private var together = 0
         var results: [QueryResult] = []
+
+        mutating func add(_ result: QueryResult) {
+            guard result.columns.isEmpty, let count = result.rowsAffected else {
+                together = 0
+                results.append(result)
+                return
+            }
+            counts += 1
+            if counts > Self.mostCounts, result.messages.isEmpty, let last = results.last, last.columns.isEmpty, let before = last.rowsAffected {
+                together = max(together, 1) + 1
+                results[results.count - 1].rowsAffected = before + count
+                results[results.count - 1].status = Self.affected(before + count) + " in \(together) statements"
+                return
+            }
+            together = 0
+            results.append(result)
+        }
+
+        static func affected(_ count: Int) -> String { "\(count) \(count == 1 ? "row" : "rows") affected" }
+    }
+
+    private struct Outcome {
         /// The first; later ones are messages, as the batch goes on after most.
         var error: DatabaseError?
         /// Whether it was stopped at the row limit.
@@ -425,15 +456,19 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         return true
     }
 
-    private func send(_ batch: SQLServerBatch, _ connection: OpaquePointer, rowLimit: Int, readsToEnd: Bool) -> Outcome {
+    private func send(_ batch: SQLServerBatch, _ connection: OpaquePointer, rowLimit: Int, readsToEnd: Bool, into gathered: inout Gathered) -> Outcome {
         var outcome = Outcome()
+        /// Whether one of the results is this batch's.
+        var hasResult = false
+        /// Whether a statement of it has come to its end.
+        var isPastFirst = false
         /// Why the connection was lost, if it was.
         var lastError: DatabaseError?
         /// Messages from before the first result.
         var early: [ServerMessage] = []
 
         /// Whether one of what was said since the last time is an error.
-        func listen() -> Bool {
+        @discardableResult func listen() -> Bool {
             var hasFailed = false
             for message in said.takeMessages() {
                 let isError = message.severity > 10
@@ -444,7 +479,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                     continue
                 }
                 let told = ServerMessage(level: isError ? .error : .info, text: message.text)
-                if let last = outcome.results.indices.last { outcome.results[last].messages.append(told) } else { early.append(told) }
+                if hasResult { gathered.results[gathered.results.count - 1].messages.append(told) } else { early.append(told) }
             }
             return hasFailed
         }
@@ -452,7 +487,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             var result = result
             result.messages = early + result.messages
             early = []
-            outcome.results.append(result)
+            hasResult = true
+            gathered.add(result)
         }
 
         guard dispatch(batch.text, connection) else {
@@ -470,14 +506,23 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 break
             }
             guard dbnumcols(connection) > 0 else {
-                if dbiscount(connection) != 0 {
+                isPastFirst = true
+                // One for a SELECT without columns, a SET or a DECLARE is of a variable that was given a value.
+                if dbiscount(connection) != 0, dbdonecommand(connection) != Self.selectCommand {
                     let count = Int(dbcount(connection))
-                    add(QueryResult(status: "\(count) \(count == 1 ? "row" : "rows") affected", rowsAffected: count))
+                    add(QueryResult(status: Gathered.affected(count), rowsAffected: count))
                 }
                 continue
             }
+            let readsToEnd = readsToEnd || (batch.mayReturnWhatItChanges && (isPastFirst || !batch.startsWithQuery))
+            isPastFirst = true
             var result = QueryResult(columns: Self.columns(connection))
-            var status = dbnextrow(connection)
+            var status: STATUS
+            if Self.isDocument(result.columns) {
+                (result.rows, status) = Self.document(connection)
+            } else {
+                status = dbnextrow(connection)
+            }
             while status == REG_ROW {
                 if result.rows.count < rowLimit {
                     result.rows.append(Self.row(connection, count: result.columns.count))
@@ -491,8 +536,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             if result.columns.contains(where: { $0.typeName == "sql_variant" }), !result.rows.isEmpty {
                 result.messages.append(ServerMessage(level: .warning, text: Self.variantProblem))
             }
-            // A query that failed before its first row still has columns.
-            if !(hasFailed && result.rows.isEmpty) { add(result) }
+            // One that failed before its first row did not get here: `dbresults` says so.
+            // What was said until now can be about the statement before it.
+            add(result)
             if result.isCutShort, !readsToEnd {
                 dbcancel(connection)
                 _ = said.takeMessages()
@@ -514,11 +560,31 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
         // What is left of the answer would be in the way of the next batch.
         if hasFailedUnsaid, dbdead(connection) == 0 { dbcancel(connection) }
-        if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = outcome.results.lastIndex(where: { !$0.columns.isEmpty }) {
-            outcome.results[last].messages.append(ServerMessage(level: .warning, text: Self.replaced))
+        if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = gathered.results.lastIndex(where: { !$0.columns.isEmpty }) {
+            gathered.results[last].messages.append(ServerMessage(level: .warning, text: Self.replaced))
         }
         if !early.isEmpty { add(QueryResult(status: "Done")) }
         return outcome
+    }
+
+    /// A SELECT, as the server's count for it says.
+    private static let selectCommand: DBINT = 0xc1
+
+    /// Whether it is what `FOR JSON` or `FOR XML` makes: one text, which the server sends in
+    /// pieces of some 2,000 characters, each a row.
+    private static func isDocument(_ columns: [QueryResult.Column]) -> Bool {
+        columns.count == 1 && ["JSON_F52E2B61-18A1-11d1-B105-00805F49916B", "XML_F52E2B61-18A1-11d1-B105-00805F49916B"].contains(columns[0].name)
+    }
+
+    /// All its pieces as the one value they are, and how reading them ended.
+    private static func document(_ connection: OpaquePointer) -> ([[String?]], STATUS) {
+        var text: String?
+        var status = dbnextrow(connection)
+        while status == REG_ROW {
+            text = (text ?? "") + (row(connection, count: 1)[0] ?? "")
+            status = dbnextrow(connection)
+        }
+        return (text.map { [[$0]] } ?? [], status)
     }
 
     private static let unsaid = DatabaseError(kind: .query, message: "The statement failed, and the server did not say why.")
@@ -542,8 +608,12 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     private static func columns(_ connection: OpaquePointer) -> [QueryResult.Column] {
-        var columns = (1...dbnumcols(connection)).map { index in
-            QueryResult.Column(name: dbcolname(connection, index).map { String(cString: $0) } ?? "", typeName: typeName(connection, index))
+        // The last can be one for the client library, as the ROWSTAT of a cursor's FETCH is.
+        var count = dbnumcols(connection)
+        while count > 1, dbcolhidden(connection, count) != 0 { count -= 1 }
+        var columns = (1...count).map { index in
+            let (type, isIdentity) = declaration(connection, index)
+            return QueryResult.Column(name: dbcolname(connection, index).map { String(cString: $0) } ?? "", typeName: type, isIdentity: isIdentity)
         }
         // The server gives `count(*)` no name, and an INSERT cannot do without.
         var taken = Set(columns.map { $0.name.lowercased() })
@@ -556,8 +626,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         return columns
     }
 
-    /// The type as the server declares it, such as `nvarchar(50)`.
-    private static func typeName(_ connection: OpaquePointer, _ index: Int32) -> String {
+    /// The type as the server declares it, such as `nvarchar(50)`, and whether the server numbers the rows with it.
+    private static func declaration(_ connection: OpaquePointer, _ index: Int32) -> (type: String, isIdentity: Bool) {
         var column = DBCOL2()
         column.SizeOfStruct = DBINT(MemoryLayout<DBCOL2>.size)
         let isKnown = withUnsafeMutablePointer(to: &column) {
@@ -565,7 +635,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
         let name = isKnown ? withUnsafeBytes(of: column.ServerTypeDeclaration) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } : ""
         // A CLR type, such as geometry, does not come with its name.
-        return name.isEmpty ? "udt" : name.lowercased()
+        return (name.isEmpty ? "udt" : name.lowercased(), isKnown && column.Identity != 0)
     }
 
     private static func row(_ connection: OpaquePointer, count: Int) -> [String?] {
@@ -610,6 +680,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         guard session.transactions == 0 else { throw DatabaseError(kind: .query, message: "A query cannot be exported in an open transaction.") }
         _ = try Self.ask("begin transaction", connection, said)
         isFetching = true
+        fetched = []
         start(stop)
         guard dispatch(batch.text, connection) else { throw canceled([]) }
         while true {
@@ -621,19 +692,23 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             if dbnumcols(connection) > 0 { break }
         }
         let columns = Self.columns(connection)
+        fetched = columns
         guard !columns.contains(where: { $0.typeName == "sql_variant" }) else { throw DatabaseError(kind: .query, message: Self.variantProblem) }
         return columns
     }
 
     private func fetchRows(_ count: Int) throws -> [[String?]] {
         let connection = try open()
-        let columns = Int(dbnumcols(connection))
         var rows: [[String?]] = []
         var status = STATUS(REG_ROW)
-        while rows.count < count {
+        if Self.isDocument(fetched) {
+            // Nothing is left of it when more is asked for.
+            (rows, status) = Self.document(connection)
+        }
+        while status == REG_ROW, rows.count < count {
             status = dbnextrow(connection)
             guard status == REG_ROW else { break }
-            rows.append(Self.row(connection, count: columns))
+            rows.append(Self.row(connection, count: fetched.count))
         }
         try checkFetch(connection, nil)
         // What came before is not the whole result.
@@ -655,8 +730,14 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
         var error = Self.error(failed, in: batch ?? SQLServerBatch(text: "", offset: 0, count: 1, words: []))
         if batch == nil { error.position = nil }
+        if error.code == Self.needsSnapshot { error.message = Self.needsSnapshotHint }
         throw isLost ? Self.lost(error) : error
     }
+
+    /// READ COMMITTED on a memory-optimized table is only for a query outside of a transaction.
+    private static let needsSnapshot = "41368"
+    private static let needsSnapshotHint =
+        "An export runs in a transaction, and there a memory-optimized table needs a hint. Write WITH (SNAPSHOT) after its name in the query."
 
     private static let unwritable = "The export stopped: some characters could not be converted. Cast their column to nvarchar or varbinary."
 
