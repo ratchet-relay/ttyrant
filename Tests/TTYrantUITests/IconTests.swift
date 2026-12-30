@@ -54,7 +54,7 @@ import Testing
     @Test func aConnectionShowsItsDatabasesLogo() {
         #expect(Icon.driver(MySQLDriver().id) == .mysql)
         #expect(Icon.driver(PostgresDriver().id) == .postgresql)
-        #expect(Icon.driver(SQLServerDriver().id) == .databaseFilled)
+        #expect(Icon.driver(SQLServerDriver().id) == .server)
         #expect(Icon.driver("oracle") == .plug)
     }
 

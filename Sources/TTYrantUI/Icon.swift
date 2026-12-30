@@ -130,8 +130,8 @@ enum Icon: String, CaseIterable {
         switch id {
         case "mysql": .mysql
         case "postgres": .postgresql
-        // The set has no logo of it.
-        case "sqlserver": .databaseFilled
+        // The set has no logo of it, and as a database it would look like the ones under it.
+        case "sqlserver": .server
         default: .plug
         }
     }
@@ -142,7 +142,8 @@ enum Icon: String, CaseIterable {
         switch id {
         case "mysql": mysqlBlue
         case "postgres": .systemBlue
-        case "sqlserver": .systemRed
+        // Its own is red, which here says that something failed.
+        case "sqlserver": .systemPurple
         default: .systemGray
         }
     }
