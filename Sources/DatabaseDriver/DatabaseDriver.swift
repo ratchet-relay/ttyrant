@@ -423,6 +423,8 @@ public struct QueryResult: Equatable, Sendable {
     public var mayHaveSkippedRest = false
     /// What the server said while it ran, such as what `PRINT` prints.
     public var messages: [ServerMessage] = []
+    /// How many of those came before its rows, or the count of what it did.
+    public var messagesBefore = 0
     /// What the database said the statement did, such as `UPDATE 3`.
     public var status: String
     /// The rows a statement changed, when it says.
@@ -475,6 +477,8 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// The results of the statements that ran before the one that failed, and
     /// after it where a script goes on, as a batch of SQL Server's does.
     public var resultsBefore: [QueryResult]
+    /// How many of those results and of their messages, counted together, came before it. Nil when all did.
+    public var place: Int?
     /// True when what those statements did, or the later ones of them, was
     /// rolled back with the one that failed.
     public var rolledBackBefore = false

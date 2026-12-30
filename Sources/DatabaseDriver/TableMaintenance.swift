@@ -42,9 +42,12 @@ public struct ServerMessage: Equatable, Sendable {
 
     public var level: Level
     public var text: String
+    /// Where in the text that was run it points, as `DatabaseError.position` does.
+    public var position: Int?
 
-    public init(level: Level = .info, text: String) {
+    public init(level: Level = .info, text: String, position: Int? = nil) {
         self.level = level
         self.text = text
+        self.position = position
     }
 }

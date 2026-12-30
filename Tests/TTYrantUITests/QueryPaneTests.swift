@@ -193,6 +193,30 @@ import TTYrantKit
         #expect(QueryText.lineAndColumn(12, in: "select\n  from x").map { [$0.0, $0.1] } == [2, 5])
     }
 
+    /// All in the order the server sent it, each count where it came.
+    @Test func whatARunSaidIsInOrder() {
+        var rows = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"], ["2"]])
+        rows.messages = [.init(text: "before"), .init(text: "after"), .init(level: .error, text: "second", position: 6)]
+        rows.messagesBefore = 1
+        var only = QueryResult(status: "Done")
+        only.messages = [.init(text: "last")]
+        only.messagesBefore = 1
+        let results = [QueryResult(status: "3 rows affected", rowsAffected: 3), rows, only]
+        #expect(RunMessages(results, sql: "ab\ncdef", after: "é\n").lines == [
+            .init(kind: .count, text: "3 rows affected"), .init(kind: .message, text: "before"), .init(kind: .count, text: "2 rows"),
+            .init(kind: .message, text: "after"),
+            .init(kind: .error, text: "second\nAt line 3, column 3.", place: NSRange(location: 7, length: 1)),
+            .init(kind: .message, text: "last"),
+        ])
+        // The run's own error is where it came, or last when all came before it.
+        var error = DatabaseError(kind: .query, message: "first", resultsBefore: results)
+        func texts() -> [String] { RunMessages(results, error: error, sql: "x", after: "").lines.map(\.text) }
+        for (place, index) in [(0, 0), (1, 1), (2, 2), (3, 3), (5, 5), (nil, 6)] {
+            error.place = place
+            #expect(texts().firstIndex(of: "first") == index && texts().count == 7, "\(place ?? -1)")
+        }
+    }
+
     @Test func theFooterSaysWhatCameBack() {
         let rows = QueryResult(columns: [.init(name: "a", typeName: "int4")], rows: [["1"]], status: "SELECT 1")
         let byDefault = RowCap(count: 10, reason: .byDefault(maxRows: 100))
@@ -213,21 +237,17 @@ import TTYrantKit
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
         #expect(QueryText.footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
 
-        // Alone they are in the grid's place, and not here as well.
-        var only = update
-        only.messages = [ServerMessage(text: "one\ntwo")]
-        #expect(QueryText.footer(only, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
-        let stops = DatabaseError(kind: .query, message: "oops", resultsBefore: [only, only])
-        #expect(QueryText.footer(stops, in: "x", after: "", shown: 1) == "oops\none\ntwo")
-        var said = rows
-        said.messages = [ServerMessage(text: "one\ntwo")]
-        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)) == "1 row · 1.50 s\none\ntwo")
-        said.messages = (1...10).map { ServerMessage(text: "\($0)") }
-        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).hasSuffix("\n7\nand 3 more lines"))
-        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).split(separator: "\n").count == QueryText.footerLines)
-        // Under an error too, which stands where the result would show them.
-        let failed = DatabaseError(kind: .query, message: "oops", position: 1, resultsBefore: [said])
-        #expect(QueryText.footer(failed, in: "x", after: "") == "oops\nAt line 1, column 1.\n1\n2\n3\n4\n5\n6\nand 4 more lines")
+        // What the server said is only counted.
+        let said = [ServerMessage(text: "one\ntwo"), .init(text: "three"), .init(level: .warning, text: "w"), .init(level: .error, text: "e")]
+        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .milliseconds(1500), messages: said) == "1 row · 1.50 s\n2 messages, 1 warning, 1 error")
+        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .milliseconds(1500), messages: [said[0]]).hasSuffix("\n1 message"))
+        let failed = DatabaseError(kind: .query, message: "oops", position: 1)
+        #expect(QueryText.footer(failed, in: "x", after: "") == "oops\nAt line 1, column 1.")
+        #expect(QueryText.footer(failed, in: "x", after: "", messages: said) == "oops\nAt line 1, column 1.\n2 messages, 1 warning, 1 error")
+        // The count has room under an error of any length.
+        let long = DatabaseError(kind: .query, message: Array(repeating: "x", count: 20).joined(separator: "\n"))
+        let lines = QueryText.footer(long, in: "x", after: "", messages: [said[0]]).split(separator: "\n")
+        #expect(lines.count == QueryText.footerLines && lines.last == "1 message")
         var stopped = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]], isCutShort: true)
         stopped.mayHaveSkippedRest = true
         #expect(QueryText.footer(stopped, cap: byDefault, elapsed: .seconds(2)).contains("; any statements after it may not have run"))

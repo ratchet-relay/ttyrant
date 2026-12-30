@@ -86,6 +86,14 @@ private struct FakeServer: DatabaseDriver {
                 var said = QueryResult(status: "Done")
                 said.messages = (1...12).map { ServerMessage(text: "step \($0)") } + [ServerMessage(level: .error, text: "bad")]
                 return [said]
+            case "both", "fail":
+                var rows = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]])
+                rows.messages = (1...12).map { ServerMessage(text: "step \($0)") } + [ServerMessage(level: .error, text: "bad", position: 3)]
+                let results = [rows, QueryResult(status: "2 rows affected", rowsAffected: 2)]
+                guard words[0] == "fail" else { return results }
+                var error = DatabaseError(kind: .query, message: "oops", position: 1, resultsBefore: results)
+                error.place = 1
+                throw error
             case "rows": return [QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]])]
             // A table only `public` has.
             case "orders" where schema != "public":
@@ -203,6 +211,47 @@ private struct FakeServer: DatabaseDriver {
         await run("schema sales", in: pane)
         await run("orders", in: pane)
         #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+    }
+
+    /// Rows and messages of one run are both there, and an error leads to its place.
+    @Test func aRunWithBothSwitchesBetweenThem() async throws {
+        let pane = pane(["connection": "t"])
+        let editor = try #require(pane.keyView as? NSTextView)
+        let list = try #require(pane.messages.scrollView.documentView as? NSTextView)
+        func pick(_ segment: Int) {
+            pane.viewSwitch.selectedSegment = segment
+            _ = pane.viewSwitch.target?.perform(pane.viewSwitch.action, with: pane.viewSwitch)
+        }
+        func link(at text: String) -> Any? {
+            list.textStorage?.attribute(.link, at: (list.string as NSString).range(of: text).location, effectiveRange: nil)
+        }
+        #expect(pane.viewSwitch.isHidden)
+        await run("both", in: pane)
+        #expect(!pane.viewSwitch.isHidden && pane.viewSwitch.selectedSegment == 0 && pane.messages.scrollView.isHidden)
+        func barHeight() -> CGFloat? { pane.viewSwitch.superview?.superview?.fittingSize.height }
+        let height = barHeight()
+        pick(1)
+        #expect(!pane.messages.scrollView.isHidden && height != nil && barHeight() == height)
+        #expect(pane.messages.text == (["1 row"] + (1...12).map { "step \($0)" } + ["bad", "At line 1, column 3.", "2 rows affected"]).joined(separator: "\n"))
+        pick(0)
+        #expect(pane.messages.scrollView.isHidden)
+
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(link(at: "step 1") == nil)
+        #expect(pane.messages.textView(list, clickedOnLink: try #require(link(at: "bad")), at: 0))
+        #expect(editor.selectedRange() == NSRange(location: 2, length: 0))
+        // Once the text is another, the place is not known.
+        editor.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        #expect(link(at: "bad") == nil && !pane.messages.hasPlaces)
+
+        await run("fail", in: pane)
+        #expect(pane.messages.text.hasPrefix("1 row\noops\nAt line 1, column 1.\nstep 1\n") && link(at: "oops") != nil)
+        // Without messages there is nothing to switch to, and it is as before.
+        pick(1)
+        await run("rows", in: pane)
+        #expect(pane.viewSwitch.isHidden && pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+        await run("print", in: pane)
+        #expect(pane.viewSwitch.isHidden && !pane.messages.scrollView.isHidden)
     }
 
     /// Another login can have another schema, and one kept from before would fail every run.

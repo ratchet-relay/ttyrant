@@ -111,44 +111,43 @@ enum QueryText {
             .map { errorMark($0, in: text) }
     }
 
-    /// Whether what the server said is all a result has, so that it is shown where rows would be.
-    static func isOnlyMessages(_ result: QueryResult) -> Bool { result.columns.isEmpty && !result.messages.isEmpty }
-
-    /// The line under the grid for one result, and what the server said with its rows.
-    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration) -> String {
-        var parts: [String] = []
-        if !result.columns.isEmpty {
-            let count = result.rows.count
-            var rows = "\(count.formatted()) \(count == 1 ? "row" : "rows")"
-            if result.isCutShort { rows += ", " + cap.stopped }
-            if result.skippedRest { rows += "; any statements after it did not run" }
-            if result.mayHaveSkippedRest { rows += "; any statements after it may not have run" }
-            parts.append(rows)
-        } else {
-            parts.append(result.status.isEmpty ? "Done" : result.status)
-        }
-        parts.append(time(elapsed))
-        return ([parts.joined(separator: " · ")] + messageLines(isOnlyMessages(result) ? [] : result.messages, room: footerLines - 1)).joined(separator: "\n")
+    /// What a result came to, in a word or two: its rows, or what the statement did.
+    static func count(_ result: QueryResult) -> String {
+        guard !result.columns.isEmpty else { return result.status.isEmpty ? "Done" : result.status }
+        return "\(result.rows.count.formatted()) \(result.rows.count == 1 ? "row" : "rows")"
     }
 
-    /// The same for an error, with what the server said besides it: the error stands where a result would show that.
-    /// `shown` is which of its results the grid shows, whose messages may be there.
-    static func footer(_ error: DatabaseError, in sql: String, after before: String, shown: Int? = nil) -> String {
+    /// The line under the grid for one result, and one for how much the server said in the run.
+    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration, messages: [ServerMessage] = []) -> String {
+        var text = count(result)
+        if !result.columns.isEmpty {
+            if result.isCutShort { text += ", " + cap.stopped }
+            if result.skippedRest { text += "; any statements after it did not run" }
+            if result.mayHaveSkippedRest { text += "; any statements after it may not have run" }
+        }
+        return ([text + " · " + time(elapsed)] + tally(messages)).joined(separator: "\n")
+    }
+
+    /// The same for an error, which `messages` does not have.
+    static func footer(_ error: DatabaseError, in sql: String, after before: String, messages: [ServerMessage] = []) -> String {
         let text = describe(error, in: sql, after: before)
-        let used = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-        let others = error.resultsBefore.enumerated().filter { $0.offset != shown || !isOnlyMessages($0.element) }.map(\.element)
-        let said = messageLines(others.flatMap(\.messages), room: max(footerLines - used, 2))
-        return ([text] + said).joined(separator: "\n")
+        let tally = tally(messages)
+        guard !tally.isEmpty else { return text }
+        // The rest of a long one is with the messages.
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        return (lines.prefix(footerLines - 1) + tally).joined(separator: "\n")
     }
 
     /// The most lines under the grid.
     static let footerLines = 9
 
-    /// What the server said, in as many lines as there is room for.
-    private static func messageLines(_ messages: [ServerMessage], room most: Int) -> [String] {
-        let lines = messages.flatMap { $0.text.split(whereSeparator: \.isNewline).map(String.init) }
-        guard lines.count > most else { return lines }
-        return lines.prefix(most - 1) + ["and \((lines.count - most + 1).formatted()) more lines"]
+    /// `12 messages, 1 warning, 2 errors`, or nothing for none.
+    private static func tally(_ messages: [ServerMessage]) -> [String] {
+        let errors = messages.count { $0.level == .error }
+        let warnings = messages.count { $0.level == .warning || $0.level == .denied }
+        let parts = [(messages.count - errors - warnings, "message"), (warnings, "warning"), (errors, "error")]
+            .filter { $0.0 > 0 }.map { "\($0.formatted()) \($1)\($0 == 1 ? "" : "s")" }
+        return parts.isEmpty ? [] : [parts.joined(separator: ", ")]
     }
 
     /// How many rows a run of `sql` may bring back: the LIMIT it ends in, or its TOP,
