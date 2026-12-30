@@ -37,6 +37,13 @@ import Testing
         }
     }
 
+    @Test func theFormSaysWhenThereIsNoAz() async throws {
+        let missing = try AttributedString(markdown: EntraToken(places: ["/nonexistent"]).note)
+        #expect(String(missing.characters) == "Needs Azure's az command, which was not found. How to install it")
+        #expect(missing.runs.compactMap(\.link).map(\.host) == ["learn.microsoft.com"])
+        try await withAz("exit 1") { token, _ in #expect(token.note.contains("not found") == false) }
+    }
+
     @Test func whatIsMissingIsSaid() async throws {
         let none = await failure(EntraToken(places: ["/nonexistent"]))
         #expect(none?.message.contains("was not found") == true && none?.hint?.contains("brew install azure-cli") == true)

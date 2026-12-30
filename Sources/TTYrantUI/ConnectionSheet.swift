@@ -403,7 +403,8 @@ private struct ConnectionPage: View {
                         ConnectionFieldInput(model: model, field: field, focus: focus)
                         if let note = model.note(field) {
                             // As tall for every choice, so nothing moves as it changes.
-                            Text(note)
+                            // It can have a link.
+                            Text((try? AttributedString(markdown: note)) ?? AttributedString(note))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2, reservesSpace: true)

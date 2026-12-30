@@ -22,7 +22,7 @@ public struct SQLServerDriver: DatabaseDriver {
                 id: "auth", label: "Authentication",
                 kind: .choice([
                     .init("", "SQL Server login", note: "With a user and a password of the server's own."),
-                    .init("entra", "Entra ID", note: "As the user that Azure's az command is signed in as."),
+                    .init("entra", "Entra ID", note: EntraToken().note),
                 ])),
             ConnectionField(id: "user", label: "User", condition: .init("auth", in: [""]), isRequired: true),
             ConnectionField(id: "password", label: "Password", kind: .secret, condition: .init("auth", in: [""])),

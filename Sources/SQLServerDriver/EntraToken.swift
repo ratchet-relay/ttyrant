@@ -19,12 +19,23 @@ struct EntraToken: Sendable {
     /// Azure SQL's name for itself, in every region of the public cloud.
     private static let resource = "https://database.windows.net/"
 
+    private static let installPage = "https://learn.microsoft.com/cli/azure/install-azure-cli-macos"
+
+    private var az: String? { places.map { $0 + "/az" }.first(where: FileManager.default.isExecutableFile) }
+
+    /// What the connection form says of it, so that who has no `az` finds out before connecting.
+    var note: String {
+        az == nil
+            ? "Needs Azure's az command, which was not found. [How to install it](\(Self.installPage))"
+            : "With Azure's az command, as the user it is signed in as. No user or password is needed."
+    }
+
     /// `tenant` is an ID or a domain; the one `az` is set to when nil.
     func ask(tenant: String?) async throws -> String {
-        guard let az = places.map({ $0 + "/az" }).first(where: FileManager.default.isExecutableFile) else {
+        guard let az else {
             throw Self.problem(
                 "Signing in with Entra ID needs Azure's command-line tool, az, which was not found.",
-                hint: "Install it with “brew install azure-cli”, then run “az login”.")
+                hint: "Install it with “brew install azure-cli”, or as \(Self.installPage) says. Then run “az login”.")
         }
         var arguments = ["account", "get-access-token", "--resource", Self.resource, "--output", "json", "--only-show-errors"]
         // In one piece, so that one that starts with a dash is no option.
