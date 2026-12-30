@@ -27,6 +27,8 @@ extension SharedThemeTests {
 
     private func picture(of window: NSWindow) throws -> NSBitmapImageRep {
         let view = try #require(window.contentView)
+        // A sheet that was just attached may not have its full size yet.
+        if window.sheetParent != nil { view.setFrameSize(view.fittingSize) }
         view.layoutSubtreeIfNeeded()
         let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: image)
@@ -36,7 +38,8 @@ extension SharedThemeTests {
     /// The color near the lower right corner, where the dialogs draw nothing.
     private func edge(of window: NSWindow) throws -> NSColor {
         let image = try picture(of: window)
-        return try #require(image.colorAt(x: image.pixelsWide - 12, y: image.pixelsHigh - 12)?.usingColorSpace(.sRGB))
+        return try #require(image.colorAt(x: image.pixelsWide - 12, y: image.pixelsHigh - 12)?.usingColorSpace(.sRGB),
+            "a picture of \(image.pixelsWide) by \(image.pixelsHigh)")
     }
 
     /// Whether the dialog has the color behind it. Drawing into a picture
