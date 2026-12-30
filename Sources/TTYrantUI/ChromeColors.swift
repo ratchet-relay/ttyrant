@@ -75,13 +75,18 @@ final class ChromeColors {
         return colors.takesDarkText(onRow: fill)
     }
 
-    /// The theme's accent color, moved toward white or black when it could not
-    /// be told from the panels. Nil when it is the system's.
-    var accentToSee: NSColor? {
-        guard let accent = color(.accent).rgb, let colors else { return nil }
+    /// The theme's accent color, moved when it could not be told from the
+    /// panels. Nil when it is the system's.
+    var accentToSee: NSColor? { colorToSee(.accent) }
+
+    /// The color of a part, moved toward white or black when it could not be
+    /// told from the panels, as one made for another background may be. Nil
+    /// when it is the system's accent color.
+    func colorToSee(_ part: ThemePart) -> NSColor? {
+        guard let color = color(part).rgb, let colors else { return nil }
         let text = isLight ? RGB(red: 0, green: 0, blue: 0) : RGB(red: 255, green: 255, blue: 255)
         let panel = colors.background(of: .panel)
-        return NSColor(hex: (accent.contrast(with: panel) >= 3 ? accent : accent.readable(on: panel, toward: text)).hex)
+        return NSColor(hex: (color.contrast(with: panel) >= 3 ? color : color.readable(on: panel, toward: text)).hex)
     }
 
     func color(_ part: ThemePart, on surface: ThemeSurface = .panel) -> PartColor {
@@ -133,6 +138,11 @@ extension Color {
     @MainActor static func part(_ part: ThemePart, on surface: ThemeSurface = .panel) -> Color {
         let color = ChromeColors.shared.color(part, on: surface)
         return color.rgb == nil ? .accentColor.opacity(color.opacity) : Color(nsColor: color.nsColor)
+    }
+
+    /// The color of a part in a dialog, where it is text that must be read.
+    @MainActor static func dialogPart(_ part: ThemePart) -> Color {
+        ChromeColors.shared.colorToSee(part).map { Color(nsColor: $0) } ?? .part(part)
     }
 
     /// Text or an icon on a fill in a part's color.

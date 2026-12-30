@@ -73,7 +73,7 @@ struct SidebarList<Item: SidebarItem>: View {
                             Text("On").font(.callout).opacity(0.7)
                         case .problem:
                             IconView(.error, size: 14)
-                                .foregroundStyle(selected ? textOverAccent : .part(.failure))
+                                .foregroundStyle(selected ? textOverAccent : .dialogPart(.failure))
                                 .accessibilityLabel("Needs attention")
                         case nil:
                             EmptyView()

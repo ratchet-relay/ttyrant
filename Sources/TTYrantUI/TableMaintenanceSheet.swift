@@ -179,10 +179,10 @@ struct TableMaintenanceSheet: View {
         case .connecting: progress("Connecting…")
         case .running: progress("Running…")
         case .stopping: progress("Stopping…")
-        case .succeeded: Label("Succeeded", icon: .checkmarkCircleFilled).foregroundStyle(Color.part(.success))
-        case .warned: Label("Finished with warnings", icon: .warning).foregroundStyle(Color.part(.warning))
-        case .denied: Label("Not permitted: the table was skipped", icon: .error).foregroundStyle(Color.part(.failure))
-        case .failed: Label("Failed", icon: .error).foregroundStyle(Color.part(.failure))
+        case .succeeded: Label("Succeeded", icon: .checkmarkCircleFilled).foregroundStyle(Color.dialogPart(.success))
+        case .warned: Label("Finished with warnings", icon: .warning).foregroundStyle(Color.dialogPart(.warning))
+        case .denied: Label("Not permitted: the table was skipped", icon: .error).foregroundStyle(Color.dialogPart(.failure))
+        case .failed: Label("Failed", icon: .error).foregroundStyle(Color.dialogPart(.failure))
         }
     }
 

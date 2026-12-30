@@ -68,7 +68,7 @@ struct CustomShortcutSheet: View {
                     if let holder = model.holder {
                         Label("Used by \(holder). Adding this takes it over.", icon: .warning)
                             .font(.callout)
-                            .foregroundStyle(Color.part(.warning))
+                            .foregroundStyle(Color.dialogPart(.warning))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

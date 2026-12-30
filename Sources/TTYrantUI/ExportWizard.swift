@@ -378,7 +378,7 @@ struct ExportWizard: View {
             if model.query.hasSeveralStatements {
                 Label("This holds more than one statement, and an export runs one query. Select that query in the editor, run it, and export again.",
                       icon: .warning)
-                    .foregroundStyle(Color.part(.warning))
+                    .foregroundStyle(Color.dialogPart(.warning))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -407,7 +407,7 @@ struct ExportWizard: View {
             }
             .padding(.leading, model.hasLimitClause ? 20 : 0)
             if !model.limitIsValid {
-                Text("The limit is a whole number above zero.").foregroundStyle(Color.part(.failure))
+                Text("The limit is a whole number above zero.").foregroundStyle(Color.dialogPart(.failure))
             }
         }
     }
@@ -500,7 +500,7 @@ struct ExportWizard: View {
                     Text(model.destination.path(percentEncoded: false)).textSelection(.enabled)
                     if model.replacesFile {
                         Label("A file of that name is there now; the export replaces it.", icon: .warning)
-                            .foregroundStyle(Color.part(.warning))
+                            .foregroundStyle(Color.dialogPart(.warning))
                     }
                 }
             }
@@ -543,13 +543,13 @@ struct ExportWizard: View {
             switch model.outcome {
             case .finished(let url):
                 Label("Exported to \(url.path(percentEncoded: false))", icon: .checkmarkCircleFilled)
-                    .foregroundStyle(Color.part(.success))
+                    .foregroundStyle(Color.dialogPart(.success))
                     .textSelection(.enabled)
             case .stopped:
                 Label("Stopped. Nothing was written.", icon: .stop).foregroundStyle(.secondary)
             case .failed(let message):
                 Label(message, icon: .error)
-                    .foregroundStyle(Color.part(.failure))
+                    .foregroundStyle(Color.dialogPart(.failure))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             case nil:

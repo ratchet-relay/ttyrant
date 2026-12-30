@@ -91,8 +91,8 @@ private struct OutcomeText: View {
     var body: some View {
         Group {
             switch outcome {
-            case .success(let text): Label(text, icon: .checkmarkCircleFilled).foregroundStyle(Color.part(.success))
-            case .failure(let text): Label(text, icon: .error).foregroundStyle(Color.part(.failure))
+            case .success(let text): Label(text, icon: .checkmarkCircleFilled).foregroundStyle(Color.dialogPart(.success))
+            case .failure(let text): Label(text, icon: .error).foregroundStyle(Color.dialogPart(.failure))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +152,7 @@ struct ProblemText: View {
 
     var body: some View {
         if let problem {
-            Text(problem).font(.callout).foregroundStyle(Color.part(.failure))
+            Text(problem).font(.callout).foregroundStyle(Color.dialogPart(.failure))
         }
     }
 }
