@@ -85,7 +85,14 @@ private struct FakeServer: DatabaseDriver {
         func currentSchema() async -> String? { hasSchemas ? schema : nil }
         func currentDatabase() async -> String? { now }
         /// `sales` is looked in after `public`, and nothing after another.
-        func schemaPath() async -> [String]? { schema == "public" ? ["public", "sales"] : [schema] }
+        /// The one of temporary tables is not told.
+        func schemaPath() async -> [String]? {
+            switch schema {
+            case "public": ["public", "sales"]
+            case "pg_temp_0": ["sales", "public"]
+            default: [schema]
+            }
+        }
         func restrict(to limits: ReadLimits) async throws {}
         func setSchemas(_ names: [String]) async throws { path = names }
         func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
@@ -547,6 +554,9 @@ private struct FakeServer: DatabaseDriver {
         await run("schema sales", in: pane)
         (pane.keyView as? NSTextView)?.string = "q"
         #expect(await explain(pane) == "plan q @ app.sales")
+        await run("schema pg_temp_0", in: pane)
+        (pane.keyView as? NSTextView)?.string = "q"
+        #expect(await explain(pane) == "plan q @ app.sales,public")
 
         // The session is still on the server the connection was for before.
         let other = self.pane(["connection": "t"])

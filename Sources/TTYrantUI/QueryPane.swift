@@ -518,7 +518,7 @@ final class QueryPane: NSObject, Pane {
         var schemas = target.schema.map { [$0] } ?? []
         if driver.hasSchemas, let connection, let key = try? connectionKey(driver, target), connectedTo == key,
             let path = await answer(within: .seconds(2), { await connection.schemaPath() }) ?? nil,
-            target.schema == nil || path.first == target.schema {
+            target.schema == nil || target.schema == sessionSchema {
             schemas = path
         }
         do {

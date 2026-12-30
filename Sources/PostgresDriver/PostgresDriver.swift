@@ -536,9 +536,13 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         if let whole { schemaPaths[whole] = rest }
     }
 
-    private func checkSchemaBlocking(_ name: String) throws {
+    private func mayUseSchemaBlocking(_ name: String) throws -> Bool {
         let sql = "select pg_catalog.has_schema_privilege(oid, 'USAGE') from pg_catalog.pg_namespace where nspname = \(Self.literal(name))"
-        guard try runBlocking(sql, rowLimit: 1).first?.rows.first?.first == "t" else {
+        return try runBlocking(sql, rowLimit: 1).first?.rows.first?.first == "t"
+    }
+
+    private func checkSchemaBlocking(_ name: String) throws {
+        guard try mayUseSchemaBlocking(name) else {
             throw DatabaseError(kind: .query, message: "There is no schema “\(name)” here that you may use.")
         }
     }
@@ -560,15 +564,18 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// All of them on a connection held to looking, which sets its path
-    /// anew for each reading; the first only on any other.
+    /// anew for each reading; the first only on any other. A later one that
+    /// only the other session can see or use is left out, as the statement
+    /// may not need it.
     func setSchemas(_ names: [String]) async throws {
         try await onQueue {
             guard self.limits != nil else {
                 if let first = names.first { try self.setSchemaBlocking(first) }
                 return
             }
-            for name in names { try self.checkSchemaBlocking(name) }
-            self.lookingSchemas = names
+            guard let first = names.first else { return self.lookingSchemas = [] }
+            try self.checkSchemaBlocking(first)
+            self.lookingSchemas = try [first] + names.dropFirst().filter { try self.mayUseSchemaBlocking($0) }
         }
     }
 

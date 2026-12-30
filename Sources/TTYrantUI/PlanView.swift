@@ -31,11 +31,15 @@ final class PlanLine {
     }
 
     private static func largestCost(in steps: [QueryPlan.Step]) -> Double {
-        steps.reduce(0) { max($0, $1.cost ?? 0, largestCost(in: $1.steps)) }
+        steps.reduce(0) { max($0, costOfAllRuns($1) ?? 0, largestCost(in: $1.steps)) }
+    }
+
+    private static func costOfAllRuns(_ step: QueryPlan.Step) -> Double? {
+        step.cost.map { $0 * (step.timesRun ?? 1) }
     }
 
     private static func line(_ step: QueryPlan.Step, whole: Double) -> PlanLine {
-        let share = step.cost.map { whole > 0 ? min(max($0 * (step.timesRun ?? 1) / whole, 0), 1) : 0 }
+        let share = costOfAllRuns(step).map { whole > 0 ? min(max($0 / whole, 0), 1) : 0 }
         return PlanLine(
             .step(step), lines: step.details.map { PlanLine(.detail($0)) } + step.steps.map { line($0, whole: whole) },
             share: share)

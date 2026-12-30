@@ -318,8 +318,9 @@ enum PostgresPlan {
     ]
 
     /// What keeps the rows of its first run, so that a later run costs far
-    /// less than its cost says.
-    private static let keepsRows: Set = ["Materialize", "Memoize"]
+    /// less than its cost says. One that depends on the loop's row is filled
+    /// again, which the plan does not say: it is then counted too low.
+    private static let keepsRows: Set = ["Materialize", "Memoize", "Hash"]
 
     /// A loop runs its inner side once for each row of its outer side, and
     /// the server gives that side, and all inside it, the cost of one run.
@@ -329,9 +330,10 @@ enum PostgresPlan {
         let outerRows = inside.first { $0["Parent Relationship"] as? String == "Outer" }
             .flatMap { ($0["Plan Rows"] as? NSNumber)?.doubleValue }
         func times(_ inner: [String: Any]) -> Double {
-            guard name == "Nested Loop", inner["Parent Relationship"] as? String == "Inner", let outerRows,
-                !keepsRows.contains(inner["Node Type"] as? String ?? "")
-            else { return timesRun }
+            let relationship = inner["Parent Relationship"] as? String
+            // An `InitPlan` too is run once, and its result kept.
+            if relationship == "InitPlan" || keepsRows.contains(inner["Node Type"] as? String ?? "") { return 1 }
+            guard name == "Nested Loop", relationship == "Inner", let outerRows else { return timesRun }
             return timesRun * max(outerRows, 1)
         }
         return QueryPlan.Step(

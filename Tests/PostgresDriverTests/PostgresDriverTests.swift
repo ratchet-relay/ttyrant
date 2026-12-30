@@ -2748,6 +2748,19 @@ struct PostgresPlanTests {
         let kept = try plan(inner: "Materialize")
         #expect(kept.steps[1].timesRun == nil)
         #expect(kept.steps[1].steps.map(\.timesRun) == [nil, nil])
+        // Inside a loop's inner side, a hash and an uncorrelated subquery are made once.
+        let lateral = try #require(PostgresPlan.steps(fromJSON: """
+            [{"Plan": {"Node Type": "Nested Loop", "Plans": [
+              {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Plan Rows": 400},
+              {"Node Type": "Hash Join", "Parent Relationship": "Inner", "Plans": [
+                {"Node Type": "Result", "Parent Relationship": "InitPlan", "Plan Rows": 1},
+                {"Node Type": "Index Scan", "Parent Relationship": "Outer", "Plan Rows": 5},
+                {"Node Type": "Hash", "Parent Relationship": "Inner", "Plan Rows": 9, "Plans": [
+                  {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Plan Rows": 9}]}]}]}}]
+            """).first)
+        #expect(lateral.steps[1].timesRun == 400)
+        #expect(lateral.steps[1].steps.map(\.timesRun) == [nil, 400, nil])
+        #expect(lateral.steps[1].steps[2].steps[0].timesRun == nil)
         // Only a loop runs its inner side again.
         let hash = try #require(PostgresPlan.steps(fromJSON: """
             [{"Plan": {"Node Type": "Hash Join", "Plans": [
@@ -2772,7 +2785,10 @@ struct PostgresPlanTests {
             try await looker.setSchemas(["path_one", "path_two"])
             #expect(try await looker.plan("select * from second_here", values: []).steps.first?.table == "second_here")
             #expect(try await looker.plan("select * from first_here", values: []).steps.first?.table == "first_here")
-            await #expect(throws: DatabaseError.self) { try await looker.setSchemas(["path_one", "path_nowhere"]) }
+            // A later one that only the other session has does not keep the rest from being planned.
+            try await looker.setSchemas(["path_one", "path_nowhere", "path_two"])
+            #expect(try await looker.plan("select * from first_here, second_here", values: []).steps.count == 1)
+            await #expect(throws: DatabaseError.self) { try await looker.setSchemas(["path_nowhere", "path_one"]) }
             _ = try await writer.run("drop schema path_two cascade", rowLimit: 1)
         }
     }
