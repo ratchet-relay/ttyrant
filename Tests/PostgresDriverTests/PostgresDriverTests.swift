@@ -3640,7 +3640,8 @@ struct PostgresRowEditingTests {
         for name in ["plain", "nulls", "falls"] {
             let (rows, table) = try await editable("select * from \(name) order by id", on: connection)
             let script = try await connection.script(for: rows.map { .delete(row: $0) }, in: table)
-            #expect(script.statements.map(\.change) == [2, 1, 0])
+            // What cascades goes either way, and stays as it was staged.
+            #expect(script.statements.map(\.change) == (name == "falls" ? [0, 1, 2] : [2, 1, 0]))
             #expect(try await connection.save(script).keys == [nil, nil, nil])
             #expect(try await query("select * from \(name)", on: connection).rows.isEmpty)
         }
@@ -3662,6 +3663,40 @@ struct PostgresRowEditingTests {
             _ = try await save(rows.map { .delete(row: $0) }, table, on: connection)
             #expect(try await query("select * from \(name)", on: connection).rows.isEmpty)
         }
+        await connection.close()
+    }
+
+    /// Keys that differ in what they do when the row they refer to goes.
+    @Test func eachKeyOrdersTheRowsByItsOwnRule() async throws {
+        let connection = try await connect(
+            "edit_order_mixed",
+            """
+            create table team (id int primary key, manager int, mentor int, foreign key (manager) references team (id),
+              foreign key (mentor) references team (id) on delete set null);
+            insert into team values (1, null, null), (2, null, null), (3, null, null), (4, null, 2);
+            update team set manager = 3 where id = 2; update team set manager = 4, mentor = 1 where id = 3;
+            create table task (id int primary key, parent int, needs int,
+              foreign key (parent) references task (id) on delete cascade, foreign key (needs) references task (id));
+            insert into task values (1, null, null), (2, 1, null), (3, 1, 2), (4, null, 2)
+            """)
+        let (team, people) = try await editable("select * from team order by id", on: connection)
+        // 2 is managed by 3, 3 by 4, and 4 has 2 for a mentor: only the managers count.
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+            let script = try await connection.script(for: order.map { .delete(row: team[$0]) }, in: people)
+            let places = script.statements.map { order[$0.change] }
+            #expect(places.filter { $0 != 0 } == [1, 2, 3])
+            #expect(places.firstIndex(of: 2) ?? 9 < places.firstIndex(of: 0) ?? 0)
+        }
+        // On PostgreSQL the mentor's delete would change a row that is still to go.
+        #expect(try await failure(team.map { .delete(row: $0) }, people, on: connection).change != nil)
+        #expect(try await query("select * from team order by id", on: connection).rows == team)
+        let (all, tasks) = try await editable("select * from task order by id", on: connection)
+        // 4 keeps 2 there, so it goes before 1, which would take 2 along.
+        let script = try await connection.script(for: [all[0], all[1], all[3]].map { .delete(row: $0) }, in: tasks)
+        #expect(script.statements.map(\.change) == [2, 0, 1])
+        // 3, which was not picked, keeps 2 there as well, but 1 takes both.
+        _ = try await connection.save(script)
+        #expect(try await query("select * from task", on: connection).rows.isEmpty)
         await connection.close()
     }
 

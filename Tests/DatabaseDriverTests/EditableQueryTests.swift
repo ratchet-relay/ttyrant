@@ -226,12 +226,13 @@ import Testing
     }
 
     /// The ids of `rows`, each an id and what its two columns refer to, in
-    /// the order they are deleted in.
-    private func order(_ rows: [[String?]]) throws -> [String?] {
+    /// the order they are deleted in. `onDelete` is the first column's rule.
+    private func order(_ rows: [[String?]], _ onDelete: String = "NO ACTION") throws -> [String?] {
         var table = EditableRows(
             table: CatalogObject(kind: .table, name: "t"),
             columns: ["id", "a", "b"].map { .init(name: $0, type: "text") }, key: [0])
-        table.ownReferences = [.init(columns: [1], referenced: [0]), .init(columns: [2], referenced: [0])]
+        table.ownReferences = [
+            .init(columns: [1], referenced: [0], onDelete: onDelete), .init(columns: [2], referenced: [0])]
         return try syntax.script(for: rows.map { .delete(row: $0) }, in: table, session: []).statements.map { rows[$0.change][0] }
     }
 
@@ -249,6 +250,22 @@ import Testing
         #expect(try order([["1", "2", nil], ["5", nil, nil], ["2", "1", nil]]) == ["1", "5", "2"])
         // Those around the circle still have an order: 3 refers to it, and it to 4.
         #expect(try order([["4", nil, nil], ["1", "2", "4"], ["2", "1", nil], ["3", "2", nil]]) == ["1", "4", "3", "2"])
+    }
+
+    @Test func aKeyThatCascadesHoldsNothingUp() throws {
+        // 2 falls with 1, and stays after it. 3 keeps 2 there, so it goes before both.
+        #expect(try order([["1", nil, nil], ["2", "1", nil]], "CASCADE") == ["1", "2"])
+        #expect(try order([["1", nil, nil], ["2", "1", nil], ["3", nil, "2"]], "CASCADE") == ["3", "1", "2"])
+        // Not when it falls with 1 as well.
+        #expect(try order([["1", nil, nil], ["2", "1", nil], ["3", "1", "2"]], "CASCADE") == ["1", "3", "2"])
+        // 1 and 2 keep each other there, but 2 falls with 1.
+        #expect(try order([["2", "1", nil], ["1", nil, "2"]], "CASCADE") == ["1", "2"])
+    }
+
+    @Test func aRowThatWouldOnlyBeChangedGivesWayInACircle() throws {
+        #expect(try order([["1", nil, nil], ["2", "1", nil]], "SET NULL") == ["2", "1"])
+        #expect(try order([["2", "1", nil], ["1", nil, "2"]], "SET NULL") == ["1", "2"])
+        #expect(try order([["p", nil, nil], ["x", nil, "y"], ["y", "p", "z"], ["z", "x", nil]], "SET NULL") == ["x", "y", "p", "z"])
     }
 
     @Test func aLongChainIsPutInOrder() throws {
