@@ -2051,6 +2051,28 @@ struct MySQLSettingsTests {
             MySQLDriver.withoutPassword("mysql://me:secret@db:3306/shop?ssl-mode=required&password=secret")
                 == "mysql://me@db:3306/shop?ssl-mode=required")
         #expect(MySQLDriver.withoutPassword("mysql://me@db/shop") == "mysql://me@db/shop")
+        for url in [
+            "mysql:///shop", "mariadb://db", "mysql://me@db/shop?charset=utf8mb4",
+            "mysql://me@db/shop?ssl-ca=/Users/me@work/ca.pem",
+        ] {
+            #expect(MySQLDriver.withoutPassword(url) == url)
+        }
+        #expect(MySQLDriver.withoutPassword("mysql://me:a%2Fb@db/shop?pwd=secret") == "mysql://me@db/shop")
+    }
+
+    @Test(arguments: [
+        "mysql://me:a/b@db/shop", "mysql://me:a?b@db/shop", "mysql://me:a#b@db/shop", "mysql://me:secret@db:port/shop",
+        "me:secret@db/shop", "mysql://me:1/b@db/shop", "mysql://me:1?b@db/shop", "mysql://me:1?b=c@db/shop",
+        "mysql://me:1#b@db/shop", "mysql://me:a@b/c@db/shop", "mysql://me:secret", "mysql:me:secret@db/shop",
+        "postgresql://me:secret@db/shop",
+    ])
+    func keepsNoURLThatMayStillHaveItsPassword(_ url: String) {
+        #expect(MySQLDriver().savable(ConnectionSettings(["url": url])).values.isEmpty)
+    }
+
+    @Test func losesAllOfAPasswordWithAnAtSignInIt() {
+        let kept = MySQLDriver.withoutPassword("mysql://me:one@two@db/shop")
+        #expect(kept == nil || kept == "mysql://me@db/shop")
     }
 
     @Test func theSSLFieldsWinOverTheURLWithAModeChosen() throws {

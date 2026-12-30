@@ -199,6 +199,13 @@ import TTYrantKit
         #expect(blank.savedSettings == ["driver": "mysql", "text": ""])
     }
 
+    /// A `/` in a password ends the host early, so where the password is cannot be told.
+    @Test(arguments: ["mysql": "mysql://me:a/b@db/shop", "postgres": "postgresql://me:a/b@db/shop"])
+    func itSavesNoURLThatMayStillHaveItsPassword(driver: String, url: String) {
+        let pane = QueryPane(settings: ["url": url, "text": "select 1"], appearance: Appearance())
+        #expect(pane.savedSettings == ["driver": driver, "text": "select 1"])
+    }
+
     /// Saved by a build that had a driver this one lacks: kept, not dropped.
     @Test func aTabForAnUnknownDriverKeepsWhatItHad() {
         let pane = QueryPane(settings: ["driver": "oracle", "url": "x", "text": "t"], appearance: Appearance())

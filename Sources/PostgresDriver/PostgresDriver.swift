@@ -215,33 +215,65 @@ public struct PostgresDriver: DatabaseDriver {
     }
 
     /// A URL or a `key=value` connection string with its password taken out.
-    static func withoutPassword(_ connection: String) -> String {
+    /// Nil when it is not certain that the password is out, as when libpq
+    /// cannot read what is left.
+    static func withoutPassword(_ connection: String) -> String? {
         let trimmed = connection.trimmingCharacters(in: .whitespaces)
+        let kept: String
         if let scheme = ["postgresql://", "postgres://"].first(where: { trimmed.lowercased().hasPrefix($0) }) {
-            return urlWithoutPassword(trimmed, schemeLength: scheme.count)
+            guard let url = urlWithoutPassword(trimmed, schemeLength: scheme.count) else { return nil }
+            kept = url
+        } else if trimmed.contains("=") {
+            kept = keywordsWithoutPassword(trimmed)
+        } else {
+            // libpq takes it for a database's name, but it may be a URL with no scheme.
+            return trimmed.contains { ":@".contains($0) } ? nil : connection
         }
-        return keywordsWithoutPassword(connection)
+        guard let options = options(in: kept), !options.contains(where: { isSecret($0.key) }),
+            // In `me:secret`, with no host, the password is read as the port.
+            options["port"]?.allSatisfy({ $0.isNumber || $0 == "," }) != false,
+            options["dbname"]?.contains("://") != true
+        else { return nil }
+        return kept
     }
 
-    /// `postgresql://user:secret@host/db?password=secret` loses both.
-    private static func urlWithoutPassword(_ url: String, schemeLength: Int) -> String {
-        let scheme = url.prefix(schemeLength)
-        var rest = url.dropFirst(schemeLength)
-        var query = ""
-        if let mark = rest.firstIndex(of: "?") {
-            query = String(rest[rest.index(after: mark)...])
-            rest = rest[..<mark]
+    /// What libpq reads in a URL or a connection string, or nil when it cannot.
+    private static func options(in connection: String) -> [String: String]? {
+        guard let parsed = PQconninfoParse(connection, nil) else { return nil }
+        defer { PQconninfoFree(parsed) }
+        var options: [String: String] = [:]
+        var next = parsed
+        while let keyword = next.pointee.keyword {
+            if let value = next.pointee.val { options[String(cString: keyword)] = String(cString: value) }
+            next += 1
         }
-        let authorityEnd = rest.firstIndex(of: "/") ?? rest.endIndex
+        return options
+    }
+
+    /// Whether a libpq parameter holds a secret, the password of a key's file included.
+    private static func isSecret(_ keyword: some StringProtocol) -> Bool {
+        ["password", "sslpassword", "oauth_client_secret"].contains(keyword.lowercased())
+    }
+
+    /// `postgresql://user:secret@host/db?password=secret` loses both. Nil when
+    /// an `@` comes after a `/` or `?`, which may then be in the password.
+    private static func urlWithoutPassword(_ url: String, schemeLength: Int) -> String? {
+        let scheme = url.prefix(schemeLength)
+        let rest = url.dropFirst(schemeLength)
+        let authorityEnd = rest.firstIndex { "/?".contains($0) } ?? rest.endIndex
+        let queryStart = rest.firstIndex(of: "?") ?? rest.endIndex
+        let path = rest[authorityEnd..<queryStart]
+        // With no path, libpq too looks for the user past the `?`, up to a `/`.
+        let unclear = path.isEmpty ? rest[authorityEnd...].prefix { $0 != "/" } : path
+        guard !unclear.contains("@") else { return nil }
         var authority = String(rest[..<authorityEnd])
-        let path = rest[authorityEnd...]
         if let at = authority.lastIndex(of: "@") {
             let user = authority[..<at]
             let kept = user.firstIndex(of: ":").map { user[..<$0] } ?? user
             authority = String(kept + authority[at...])
         }
-        let parameters = query.split(separator: "&", omittingEmptySubsequences: true)
-            .filter { !$0.lowercased().hasPrefix("password=") && $0.lowercased() != "password" }
+        let parameters = rest[queryStart...].dropFirst().split(separator: "&", omittingEmptySubsequences: true)
+            .filter { !isSecret($0.prefix { $0 != "=" }) }
         return scheme + authority + path + (parameters.isEmpty ? "" : "?" + parameters.joined(separator: "&"))
     }
 
@@ -268,9 +300,12 @@ public struct PostgresDriver: DatabaseDriver {
                 }
                 index = min(index + 1, characters.count)
             } else {
-                while index < characters.count, !characters[index].isWhitespace { index += 1 }
+                while index < characters.count, !characters[index].isWhitespace {
+                    index += characters[index] == "\\" ? 2 : 1
+                }
+                index = min(index, characters.count)
             }
-            if key.lowercased() != "password" { kept.append(String(characters[start..<index])) }
+            if !isSecret(key) { kept.append(String(characters[start..<index])) }
         }
         return kept.joined(separator: " ")
     }

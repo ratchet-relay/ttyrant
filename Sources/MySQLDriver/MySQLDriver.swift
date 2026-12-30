@@ -230,15 +230,22 @@ public struct MySQLDriver: DatabaseDriver {
         return kept
     }
 
-    /// `mysql://user:secret@host/db?password=secret` loses both.
-    static func withoutPassword(_ url: String) -> String {
+    /// `mysql://user:secret@host/db?password=secret` loses both. Nil when it is not certain that the password is
+    /// out: a `/`, `?` or `#` in one ends the host early, and the rest of it is then read as something else.
+    static func withoutPassword(_ url: String) -> String? {
         guard var parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
-            ["mysql", "mariadb"].contains(parts.scheme?.lowercased())
-        else { return url }
+            ["mysql", "mariadb"].contains(parts.scheme?.lowercased()),
+            let host = parts.host, !host.contains("@"), !parts.percentEncodedPath.contains("@"), parts.fragment == nil
+        else { return nil }
         parts.password = nil
-        parts.queryItems = parts.queryItems?.filter { $0.name.lowercased() != "password" }
+        parts.queryItems = parts.queryItems?.filter { !["password", "passwd", "pwd"].contains($0.name.lowercased()) }
         if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
-        return parts.string ?? url
+        // A file's path may have an `@` in it.
+        let files = ["ssl-ca", "ssl_ca", "socket"]
+        guard (parts.queryItems ?? []).allSatisfy({ item in
+            files.contains(item.name.lowercased()) || !(item.name + (item.value ?? "")).contains("@")
+        }) else { return nil }
+        return parts.string
     }
 
     public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {

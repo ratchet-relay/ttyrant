@@ -2540,6 +2540,33 @@ struct PostgresSavableSettingsTests {
         #expect(saved(["url": #"host=db password='it\'s a secret' user=me"#]) == ["url": "host=db user=me"])
         #expect(saved(["url": "host=db password = secret"]) == ["url": "host=db"])
         #expect(saved(["url": "app"]) == ["url": "app"])
+        #expect(saved(["url": #"host=db password=a\ secret user=me"#]) == ["url": "host=db user=me"])
+        #expect(saved(["url": "host=db sslpassword=secret"]) == ["url": "host=db"])
+    }
+
+    @Test(arguments: [
+        "postgresql:///app", "postgresql://", "postgresql://me@one:5432,two:5433/app", "postgresql://me@[::1]:5432/app",
+        "postgresql://db/app?user=me@work", "postgresql://db?sslrootcert=/Users/me@work/ca.pem", "user=me@work host=db",
+    ])
+    func keepsWhatHasNoPassword(_ url: String) {
+        #expect(saved(["url": url]) == ["url": url])
+    }
+
+    @Test func takesOutAPasswordWithSignsInIt() {
+        #expect(saved(["url": "postgresql://me:a#b@db/shop"]) == ["url": "postgresql://me@db/shop"])
+        #expect(saved(["url": "postgresql://me:one@two@db/shop"]) == ["url": "postgresql://me@db/shop"])
+        #expect(saved(["url": "postgresql://db/shop?sslpassword=secret"]) == ["url": "postgresql://db/shop"])
+    }
+
+    @Test(arguments: [
+        "postgresql://me:a/b@db/shop", "postgresql://me:a?b@db/shop", "postgresql://me:secret@db:port/shop",
+        "me:secret@db/shop", "me:a=b@db/shop", "postgresql://me:1/b@db/shop", "postgresql://me:a?b/c@db/shop",
+        "postgresql://me:a@b/c@db/shop", "postgresql://me:secret", "postgresql://db/shop?pass%77ord=secret",
+        "postgresql://db/shop?pwd=secret", "mysql://me:secret@db/shop", "host=db password=a secret",
+        "dbname=postgresql://me:secret@db/shop",
+    ])
+    func keepsNoURLThatMayStillHaveItsPassword(_ url: String) {
+        #expect(saved(["url": url]).isEmpty)
     }
 }
 
