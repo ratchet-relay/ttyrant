@@ -35,38 +35,91 @@ extension PostgresConnection {
         guard relation[3] == "t" || !PostgresDriver().isSystemSchema(schema) else {
             return .readOnly("“\(name)” is the server's own table")
         }
-        if try await onQueue({ self.howTextIsRead.last != "UTF8" }) {
-            return .readOnly("the session's client_encoding is not UTF8")
+        let (reading, encoding) = try await onQueue { (self.howValuesAreRead, self.howTextIsRead.last) }
+        guard encoding == "UTF8" else { return .readOnly("the session's client_encoding is not UTF8") }
+        // By a later statement of the same script.
+        guard reading == source.session else {
+            return .readOnly("the session's settings have changed since the query ran")
         }
         let table = CatalogObject(kind: .table, schema: schema, name: name)
         let columns = Dictionary(names.map { ($0[0] ?? "", $0[1]) }, uniquingKeysWith: { first, _ in first })
-        return EditableRows.editability(
+        // `money` is read by a setting the server does not report.
+        let editability = EditableRows.editability(
             of: table, try await describe(table), names: source.columns.map { $0.flatMap { columns[$0.name] ?? nil } },
-            isExact: { !["real", "double precision"].contains($0) })
+            isExact: { !["real", "double precision", "money"].contains($0) })
+        guard case .editable(var rows) = editability else { return editability }
+        rows.session = reading
+        let operators = try await keyOperators(of: oid)
+        for place in rows.key {
+            guard let column = rows.columns[place], let found = operators[column.name] else {
+                return .readOnly("the key of “\(name)” has a type that cannot be compared")
+            }
+            // Written out only where the server might not find them.
+            if !found.isBuiltIn { rows.columns[place]?.cast = column.type }
+            if found.schema != "pg_catalog" {
+                rows.columns[place]?.equals = "OPERATOR(\(SQLDialect.postgres.identifier(found.schema)).\(found.name))"
+            }
+        }
+        return .editable(rows)
+    }
+
+    /// For each column in a unique index, the operator that index says two
+    /// values are equal by, and whether the column's type is the server's own.
+    private func keyOperators(of oid: String) async throws -> [String: (schema: String, name: String, isBuiltIn: Bool)] {
+        let found = try await reading {
+            try self.rows(
+                """
+                select a.attname, n.nspname, o.oprname, t.typnamespace = 'pg_catalog'::regnamespace
+                from pg_catalog.pg_index i
+                cross join lateral generate_series(0, i.indnatts::int - 1) place
+                join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[place]
+                join pg_catalog.pg_type t on t.oid = a.atttypid
+                join pg_catalog.pg_opclass c on c.oid = i.indclass[place]
+                join pg_catalog.pg_am m on m.oid = c.opcmethod and m.amname = 'btree'
+                join pg_catalog.pg_amop p on p.amopfamily = c.opcfamily and p.amopstrategy = 3
+                  and p.amoplefttype = c.opcintype and p.amoprighttype = c.opcintype
+                join pg_catalog.pg_operator o on o.oid = p.amopopr
+                join pg_catalog.pg_namespace n on n.oid = o.oprnamespace
+                where i.indrelid = \(oid) and i.indisunique
+                order by i.indisprimary
+                """)
+        }
+        return Dictionary(
+            found.map { ($0[0] ?? "", ($0[1] ?? "", $0[2] ?? "=", $0[3] == "t")) }, uniquingKeysWith: { $1 })
     }
 
     func script(for changes: [RowChange], in rows: EditableRows) async throws -> RowScript {
-        try await onQueue { try Self.rowSyntax.script(for: changes, in: rows, session: self.howTextIsRead) }
+        try await onQueue { try Self.rowSyntax.script(for: changes, in: rows, session: self.howValuesAreRead) }
     }
 
     func save(_ script: RowScript) async throws -> SavedRows {
-        try await withTaskCancellationHandler {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
             try await onQueue {
-                do { try self.checkMayRun() } catch let error as DatabaseError { throw RowSaveError(error) }
-                guard self.howTextIsRead == script.session else {
-                    throw RowSaveError(DatabaseError(kind: .query, message: "The session has changed. Review the changes again."))
+                self.stopRequest = stop
+                defer { self.stopRequest = nil }
+                do {
+                    try stop.check()
+                    try self.checkMayRun()
+                } catch let error as DatabaseError {
+                    throw RowSaveError(error)
+                }
+                guard self.howValuesAreRead == script.rows.session else {
+                    throw RowSaveError(
+                        DatabaseError(kind: .query, message: "The session's settings have changed since the query ran. Run it again."))
                 }
                 return try self.inOneRun { try Writer(connection: self).save(script) }
             }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
 
     private static let rowSyntax = RowSyntax(
-        dialect: .postgres, rowOfDefaults: "DEFAULT VALUES", returnsKeys: true,
+        name: { SQLDialect.postgres.identifier($0) }, rowOfDefaults: "DEFAULT VALUES", returnsRows: true,
         lock: { "SELECT \($0) FROM \($1) WHERE \($2) FOR UPDATE" },
-        literal: { text, column in
+        literal: { text, column, _ in
             // It would end the statement there.
             if text.utf8.contains(0) { throw RowSyntax.BadValue("text cannot hold a NUL character.") }
             switch column.type.prefix(while: { $0 != "(" && $0 != "[" }) {
@@ -111,6 +164,9 @@ extension PostgresConnection {
             let result = try connection.runBlocking(statement.sql, rowLimit: .max).last
             guard let count = result?.rowsAffected, count == 1 else {
                 let count = result?.rowsAffected ?? 0
+                if count == 0, statement.returns != nil {
+                    throw DatabaseError(kind: .query, message: "The row is no longer there, or cannot be deleted. Nothing was saved.")
+                }
                 throw DatabaseError(kind: .query, message: "The server changed \(count) rows, not one. Nothing was saved.")
             }
             return result?.rows.first

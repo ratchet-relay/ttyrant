@@ -450,6 +450,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// Why a new connection would not serve as well, once something the
     /// server tracks for the session has changed; it does not change back.
     private var sessionChange: String?
+    /// Goes up when a statement sets something in the session.
+    private(set) var settingsVersion = 0
     /// The database the session is on, which `USE` changes.
     private var sessionDatabase: String?
     /// The result an export is reading, between `startFetch` and `endFetch`.
@@ -728,6 +730,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
             if let result = mysql_use_result(mysql) {
                 var read = read(result, rowLimit: rowLimit)
                 read.result.source = .init(sql: sql, columns: Self.sources(of: result))
+                read.result.source?.session = [String(settingsVersion)]
                 if read.isCutShort {
                     // Stop the server sending what will not be shown. Any
                     // statements sent along with it do not run.
@@ -742,6 +745,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
                 results.append(read.result)
             } else if mysql_field_count(mysql) == 0 {
                 results.append(done(mysql))
+                countSettings(mysql)
             } else {
                 throw failure(mysql, sql, results)
             }
@@ -783,6 +787,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     func checkCanceled() throws {
+        try stopRequest?.check()
         if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
     }
 
@@ -819,6 +824,17 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         while mysql_more_results(mysql) != 0, mysql_next_result(mysql) == 0 {
             mysql_free_result(mysql_use_result(mysql))
         }
+    }
+
+    /// Counts a statement that set something in the session. Only after one
+    /// without rows: after others, the library still has what it was told before.
+    private func countSettings(_ mysql: UnsafeMutablePointer<MYSQL>) {
+        var data: UnsafePointer<CChar>?
+        var length = 0
+        let isSet = [SESSION_TRACK_SYSTEM_VARIABLES, SESSION_TRACK_STATE_CHANGE].contains {
+            mysql_session_track_get_first(mysql, $0, &data, &length) == 0
+        }
+        if isSet { settingsVersion += 1 }
     }
 
     /// What the server says the last statement left in the session. `USE`

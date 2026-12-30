@@ -3335,7 +3335,7 @@ struct PostgresRowEditingTests {
             ], in: table)
         #expect(
             script.statements.map(\.sql) == [
-                "DELETE FROM edit_all.t WHERE id = 2",
+                "DELETE FROM edit_all.t WHERE id = 2 RETURNING id, \"Name\", n",
                 "UPDATE edit_all.t SET \"Name\" = 'b' WHERE id = 1 RETURNING id",
                 "UPDATE edit_all.t SET id = 30, n = NULL WHERE id = 3 RETURNING id",
                 "INSERT INTO edit_all.t (\"Name\") VALUES (E'it''s \\\\ ''new''') RETURNING id",
@@ -3476,14 +3476,118 @@ struct PostgresRowEditingTests {
         await connection.close()
     }
 
-    @Test func aScriptRunsOnlyAsTheSessionReadItThen() async throws {
-        let connection = try await connect("edit_session", "create table t (id int primary key, a text); insert into t values (1, 'a')")
+    /// Runs `setting` at each step from the query to the save: nothing is ever written.
+    @Test(arguments: ["set client_encoding = 'LATIN1'", "set datestyle = 'SQL, MDY'", "set time zone 'Asia/Tokyo'", "set intervalstyle = 'iso_8601'"])
+    func aSessionThatReadsValuesOtherwiseSavesNothing(_ setting: String) async throws {
+        let schema = "edit_session_\(abs(setting.hashValue))"
+        let connection = try await connect(
+            schema, "create table hol (d date primary key, note text); insert into hol values ('2026-01-02', ''), ('2026-02-01', '')")
+        let start = "set client_encoding = 'UTF8'; set datestyle = 'SQL, DMY'; set time zone 'UTC'; set intervalstyle = 'postgres'"
+        _ = try await connection.run(start, rowLimit: 1)
+        let select = "select * from hol order by hol.d"
+        let (rows, table) = try await editable(select, on: connection)
+        #expect(rows[0] == ["02/01/2026", ""])
+        let change = [RowChange.delete(row: rows[0])]
+        let script = try await connection.script(for: change, in: table)
+        _ = try await connection.run(setting, rowLimit: 1)
+        await #expect(throws: RowSaveError.self) { try await connection.save(script) }
+        await #expect(throws: RowSaveError.self) { try await connection.script(for: change, in: table) }
+        _ = try await connection.run(start, rowLimit: 1)
+        // Set by the same script, after the rows came.
+        let result = try #require(try await connection.run("\(select); \(setting)", rowLimit: 10).first)
+        guard case .readOnly = try await connection.editability(of: result) else {
+            Issue.record("editable")
+            return
+        }
+        _ = try await connection.run(start, rowLimit: 1)
+        #expect(try await query(select, on: connection).rows == rows)
+        #expect(try await connection.save(script).keys == [nil])
+        #expect(try await query(select, on: connection).rows == [rows[1]])
+        await connection.close()
+    }
+
+    @Test func aSaveCanceledBeforeItStartsSavesNothing() async throws {
+        let connection = try await connect("edit_early", "create table t (id int primary key); insert into t values (1)")
         let (rows, table) = try await editable("select * from t", on: connection)
         let script = try await connection.script(for: [.delete(row: rows[0])], in: table)
-        _ = try await connection.run("set client_encoding = 'LATIN1'", rowLimit: 1)
-        let error = await #expect(throws: RowSaveError.self) { try await connection.save(script) }
-        #expect(error?.description.contains("session has changed") == true)
-        #expect(try await reason("select * from t", on: connection)?.contains("client_encoding") == true)
+        let slow = Task { try await connection.run("select pg_sleep(0.5)", rowLimit: 1) }
+        try await Task.sleep(for: .milliseconds(100))
+        // It waits its turn behind the other.
+        let saving = Task { try await connection.save(script) }
+        saving.cancel()
+        let error = await #expect(throws: RowSaveError.self) { try await saving.value }
+        #expect(error?.error.kind == .canceled)
+        _ = try? await slow.value
+        #expect(try await query("select * from t", on: connection).rows == rows)
+        await connection.close()
+    }
+
+    /// To lock a row takes the right to update it.
+    @Test func whoMayOnlyDeleteCanDelete() async throws {
+        let owner = try await connect(
+            "edit_rights",
+            """
+            create table granted (id int primary key, a text); insert into granted values (1, 'a'), (2, 'b');
+            create table secured (id int primary key, a text); insert into secured values (1, 'a'), (2, 'b');
+            alter table secured enable row level security; create policy s on secured for select using (true);
+            create policy d on secured for delete using (id = 1);
+            create role edit_deleter login; grant usage on schema edit_rights to edit_deleter;
+            grant select, delete on granted to edit_deleter; grant select, update, delete on secured to edit_deleter
+            """)
+        var settings = try #require(TestServer.shared).settings
+        settings["user"] = "edit_deleter"
+        let connection = try await PostgresDriver().connect(settings)
+        for name in ["granted", "secured"] {
+            let (rows, table) = try await editable("select * from edit_rights.\(name) order by id", on: connection)
+            _ = try await owner.run("update edit_rights.\(name) set a = 'theirs' where id = 1", rowLimit: 1)
+            let changed = try await failure([.delete(row: rows[0])], table, on: connection)
+            #expect(changed.description.hasPrefix("The row has changed"))
+            _ = try await save([.delete(row: ["1", "theirs"])], table, on: connection)
+            #expect(try await query("select * from edit_rights.\(name)", on: owner).rows == [["2", "b"]])
+        }
+        let (rows, table) = try await editable("select * from edit_rights.secured", on: connection)
+        #expect(try await failure([.delete(row: rows[0])], table, on: connection).description.contains("cannot be deleted"))
+        await connection.close()
+        _ = try await owner.run("drop schema edit_rights cascade; drop role edit_deleter", rowLimit: 1)
+        await owner.close()
+    }
+
+    /// Types and operators that are not on the search path.
+    @Test func keysOfOtherTypesAreFound() async throws {
+        let connection = try await connect("edit_types", "create schema edit_ext")
+        let hasLtree = (try? await connection.run("create extension ltree schema edit_ext", rowLimit: 1)) != nil
+        let hasCitext = (try? await connection.run("create extension citext schema edit_ext", rowLimit: 1)) != nil
+        _ = try await connection.run(
+            """
+            create type edit_ext.pair as (a int, b text); create type edit_ext.mood as enum ('ok', 'bad');
+            create domain edit_ext.code as text check (value <> '')
+            """, rowLimit: 1)
+        let keys = [("pair", "(1,x)", "(2,y)"), ("mood", "ok", "bad"), ("code", "a", "b")]
+            + (hasLtree ? [("ltree", "a.b", "a.c")] : []) + (hasCitext ? [("citext", "A", "b")] : [])
+        for (type, old, new) in keys {
+            _ = try await connection.run(
+                "create table k_\(type) (k edit_ext.\(type) primary key, a text); insert into k_\(type) values ('\(old)', 'a')", rowLimit: 1)
+            let (rows, table) = try await editable("select * from k_\(type)", on: connection)
+            #expect(try await save([.update(row: rows[0], values: [.init(0, new), .init(1, "b")])], table, on: connection).keys == [[new]])
+            _ = try await save([.delete(row: [new, "b"])], table, on: connection)
+            #expect(try await query("select * from k_\(type)", on: connection).rows.isEmpty)
+        }
+        #expect(hasLtree && hasCitext, "the server has no contrib extensions: ltree and citext were not tried")
+        _ = try await connection.run("drop schema edit_types cascade; drop schema edit_ext cascade", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aDeleteThatTakesAnotherChangedRowAlongFailsTheSave() async throws {
+        let connection = try await connect(
+            "edit_cascade",
+            """
+            create table n (id int primary key, parent int references n on delete cascade, name text);
+            insert into n values (1, null, 'a'), (2, 1, 'b')
+            """)
+        let (rows, table) = try await editable("select * from n order by id", on: connection)
+        let error = try await failure([.delete(row: rows[0]), .update(row: rows[1], values: [.init(2, "x")])], table, on: connection)
+        #expect(error.change == 1)
+        #expect(try await query("select * from n order by id", on: connection).rows == rows)
         await connection.close()
     }
 }

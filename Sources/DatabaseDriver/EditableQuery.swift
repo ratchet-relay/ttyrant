@@ -100,6 +100,14 @@ package enum EditableQuery {
             "jsonb_object_agg", "max", "min", "std", "stddev", "stddev_pop", "stddev_samp", "string_agg", "sum",
             "var_pop", "var_samp", "variance", "xmlagg",
         ]
+        /// Those of PostgreSQL that give a row several times over. There are
+        /// others, the user's own among them: `RowSyntax.script` refuses to
+        /// change one row twice.
+        private static let repeating: Set = [
+            "unnest", "generate_series", "generate_subscripts", "regexp_matches", "regexp_split_to_table", "string_to_table",
+            "json_array_elements", "json_array_elements_text", "jsonb_array_elements", "jsonb_array_elements_text", "json_each",
+            "json_each_text", "jsonb_each", "jsonb_each_text", "json_object_keys", "jsonb_object_keys", "jsonb_path_query",
+        ]
 
         private var next: Piece? { pieces.indices.contains(index) ? pieces[index] : nil }
 
@@ -151,6 +159,9 @@ package enum EditableQuery {
                     let before = index > 0 ? pieces[index - 1].word : nil
                     let after = pieces.indices.contains(index + 1) ? pieces[index + 1] : nil
                     if Self.aggregates.contains(word), after == .symbol("(") { throw groups }
+                    if Self.repeating.contains(word), after == .symbol("(") {
+                        throw Refusal("the query can show a row more than once")
+                    }
                     if open.isEmpty {
                         switch word {
                         // `a is distinct from b` compares.

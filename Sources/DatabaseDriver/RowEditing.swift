@@ -19,6 +19,10 @@ public struct EditableRows: Equatable, Sendable {
         public var isNumbered: Bool
         /// Why it takes no value, to go after `Read-only: `; nil when it does.
         public var readOnlyReason: String?
+        /// How a key is compared: the operator, and the type its value is cast
+        /// to where the server would not find it by itself.
+        package var equals = "="
+        package var cast: String?
 
         public init(
             name: String, type: String, isNullable: Bool = true, isNumbered: Bool = false, readOnlyReason: String? = nil
@@ -40,6 +44,9 @@ public struct EditableRows: Equatable, Sendable {
     /// The columns a new row needs a value for that the result does not
     /// show: while there are any, no row can be added.
     public var missingFromNewRows: [String]
+    /// How the session wrote the rows: they are found and changed only in one
+    /// that reads them so too.
+    package var session: [String] = []
 
     public init(table: CatalogObject, columns: [Column?], key: [Int], missingFromNewRows: [String] = []) {
         self.table = table
@@ -81,6 +88,9 @@ public struct RowScript: Equatable, Sendable {
         public var change: Int
         /// What the key will be, as SQL: nil for a column the server fills in.
         package var key: [String?]
+        /// What the statement has to give back: a deleted row as it was shown,
+        /// where that is not compared before.
+        package var returns: [String?]?
     }
 
     /// Reads a row and holds on to it, to compare it with what was shown.
@@ -96,9 +106,16 @@ public struct RowScript: Equatable, Sendable {
     /// deleted row to another, and new rows last.
     public let statements: [Statement]
     package let locks: [Lock]
-    /// How the session read text when the statements were written. They run
-    /// only in one that reads it so too.
-    package let session: [String]
+}
+
+/// Byte for byte, as a database compares them: to Swift, an accent written in
+/// two ways is one string.
+private func isSame(_ one: [String?], _ other: [String?]) -> Bool {
+    one.count == other.count && zip(one, other).allSatisfy { isSame($0, $1) }
+}
+
+private func isSame(_ one: String?, _ other: String?) -> Bool {
+    one.map { Array($0.utf8) } == other.map { Array($0.utf8) }
 }
 
 /// What the server made of the changes.
@@ -207,25 +224,31 @@ extension EditableRows {
 
 /// What one kind of database writes in its own way in these statements.
 package struct RowSyntax: Sendable {
-    package var dialect: SQLDialect
+    /// What a value is for: some are read otherwise in a new row.
+    package enum Use: Sendable { case key, update, insert }
+
+    /// A name as SQL.
+    package var name: @Sendable (String) -> String
     /// A value for a column as SQL, whatever was typed. Throws a sentence
     /// where the server would take it for something else.
-    package var literal: @Sendable (_ text: String, _ column: EditableRows.Column) throws -> String
+    package var literal: @Sendable (_ text: String, _ column: EditableRows.Column, _ use: Use) throws -> String
     /// The query that reads the row a condition finds, and locks it.
     package var lock: @Sendable (_ columns: String, _ table: String, _ condition: String) -> String
     /// What an INSERT says after the table's name to give a row all its defaults.
     package var rowOfDefaults: String
-    /// Whether `RETURNING` gives the key of a written row.
-    package var returnsKeys: Bool
+    /// Whether `RETURNING` gives the key of a written row, and a deleted row
+    /// as it was. That one is then compared as it goes: to lock it first takes
+    /// the right to update it, which a user who may delete it can lack.
+    package var returnsRows: Bool
 
     package init(
-        dialect: SQLDialect, rowOfDefaults: String, returnsKeys: Bool,
+        name: @escaping @Sendable (String) -> String, rowOfDefaults: String, returnsRows: Bool,
         lock: @escaping @Sendable (String, String, String) -> String,
-        literal: @escaping @Sendable (String, EditableRows.Column) throws -> String
+        literal: @escaping @Sendable (String, EditableRows.Column, Use) throws -> String
     ) {
-        self.dialect = dialect
+        self.name = name
         self.rowOfDefaults = rowOfDefaults
-        self.returnsKeys = returnsKeys
+        self.returnsRows = returnsRows
         self.lock = lock
         self.literal = literal
     }
@@ -247,22 +270,26 @@ package struct RowSyntax: Sendable {
     }
 
     package func script(for changes: [RowChange], in rows: EditableRows, session: [String]) throws -> RowScript {
-        let table = ([rows.table.schema, rows.table.name] as [String?]).compactMap { $0 }.map(dialect.identifier)
-            .joined(separator: ".")
+        guard session == rows.session else {
+            throw RowSaveError(
+                DatabaseError(kind: .query, message: "The session's settings have changed since the query ran. Run it again."))
+        }
+        let table = ([rows.table.schema, rows.table.name] as [String?]).compactMap { $0 }.map(name).joined(separator: ".")
         let shown = rows.columns.indices.filter { rows.columns[$0] != nil }
-        let shownNames = shown.map { dialect.identifier(rows.columns[$0]?.name ?? "") }.joined(separator: ", ")
-        let keyNames = rows.key.map { dialect.identifier(rows.columns[$0]?.name ?? "") }
+        let shownNames = shown.map { name(rows.columns[$0]?.name ?? "") }.joined(separator: ", ")
+        let keyColumns = rows.key.compactMap { rows.columns[$0] }
+        let keyNames = keyColumns.map { name($0.name) }
 
-        func literal(_ text: String?, _ column: EditableRows.Column, _ change: Int) throws -> String {
+        func literal(_ text: String?, _ column: EditableRows.Column, _ use: Use, _ change: Int) throws -> String {
             guard let text else { return "NULL" }
             do {
-                return try self.literal(text, column)
+                return try self.literal(text, column, use)
             } catch let error as BadValue {
                 throw RowSaveError(change: change, "\(column.name): \(error.message)")
             }
         }
         /// Each column once, with what it is set to.
-        func assignments(_ values: [RowChange.Value], _ change: Int) throws -> [(place: Int, name: String, value: String)] {
+        func assignments(_ values: [RowChange.Value], _ use: Use, _ change: Int) throws -> [(place: Int, name: String, value: String)] {
             var places: Set<Int> = []
             return try values.map { value in
                 guard rows.columns.indices.contains(value.column), let column = rows.columns[value.column] else {
@@ -274,7 +301,7 @@ package struct RowSyntax: Sendable {
                 guard places.insert(value.column).inserted else {
                     throw RowSaveError(change: change, "\(column.name) is set twice.")
                 }
-                return (value.column, dialect.identifier(column.name), try literal(value.text, column, change))
+                return (value.column, name(column.name), try literal(value.text, column, use, change))
             }
         }
         /// The row's key as SQL. A row without one is found by nothing.
@@ -286,18 +313,27 @@ package struct RowSyntax: Sendable {
                 guard let column = rows.columns[place], let text = row[place] else {
                     throw RowSaveError(change: change, "The row has no key.")
                 }
-                return try literal(text, column, change)
+                return try literal(text, column, .key, change)
             }
         }
         func condition(_ key: [String]) -> String {
-            zip(keyNames, key).map { "\($0) = \($1)" }.joined(separator: " AND ")
+            zip(keyColumns, key).map { "\(name($0.name)) \($0.equals) \($1)\($0.cast.map { "::" + $0 } ?? "")" }
+                .joined(separator: " AND ")
         }
 
         var locks: [RowScript.Lock] = []
         var deletes: [RowScript.Statement] = []
         var updates: [RowScript.Statement] = []
         var inserts: [RowScript.Statement] = []
-        let returning = returnsKeys ? " RETURNING " + keyNames.joined(separator: ", ") : ""
+        let returning = returnsRows ? " RETURNING " + keyNames.joined(separator: ", ") : ""
+        /// The rows changed so far. A query can show one several times, and
+        /// of two changes to it the first would be lost.
+        var changed: Set<[[UInt8]]> = []
+        func checkIsFirst(_ row: [String?], _ change: Int) throws {
+            guard changed.insert(rows.key(of: row).map { Array(($0 ?? "").utf8) }).inserted else {
+                throw RowSaveError(change: change, "The query shows this row more than once, and it is changed in two places.")
+            }
+        }
         for (place, change) in changes.enumerated() {
             func lockRow(_ row: [String?], _ key: [String]) {
                 locks.append(.init(sql: lock(shownNames, table, condition(key)), shown: shown.map { row[$0] }, change: place))
@@ -305,13 +341,22 @@ package struct RowSyntax: Sendable {
             switch change {
             case .delete(let row):
                 let key = try key(of: row, place)
-                lockRow(row, key)
-                deletes.append(.init(sql: "DELETE FROM \(table) WHERE \(condition(key))", change: place, key: key))
+                try checkIsFirst(row, place)
+                let sql = "DELETE FROM \(table) WHERE \(condition(key))"
+                if returnsRows {
+                    deletes.append(
+                        .init(sql: "\(sql) RETURNING \(shownNames)", change: place, key: key, returns: shown.map { row[$0] }))
+                } else {
+                    lockRow(row, key)
+                    deletes.append(.init(sql: sql, change: place, key: key))
+                }
             case .update(let row, let values):
                 let key = try key(of: row, place)
                 // One put back to what it was changes nothing.
-                let set = try assignments(values.filter { !row.indices.contains($0.column) || row[$0.column] != $0.text }, place)
+                let set = try assignments(
+                    values.filter { !row.indices.contains($0.column) || !isSame(row[$0.column], $0.text) }, .update, place)
                 guard !set.isEmpty else { continue }
+                try checkIsFirst(row, place)
                 lockRow(row, key)
                 let newKey = zip(rows.key, key).map { place, old in set.first { $0.place == place }?.value ?? old }
                 let list = set.map { "\($0.name) = \($0.value)" }.joined(separator: ", ")
@@ -322,7 +367,7 @@ package struct RowSyntax: Sendable {
                     throw RowSaveError(
                         change: place, "A new row needs \(rows.missingFromNewRows.joined(separator: ", ")), which the query does not show.")
                 }
-                let set = try assignments(values, place)
+                let set = try assignments(values, .insert, place)
                 let row =
                     set.isEmpty
                     ? rowOfDefaults
@@ -333,7 +378,7 @@ package struct RowSyntax: Sendable {
                         key: rows.key.map { key in set.first { $0.place == key }.flatMap { $0.value == "NULL" ? nil : $0.value } }))
             }
         }
-        return RowScript(rows: rows, changes: changes, statements: deletes + updates + inserts, locks: locks, session: session)
+        return RowScript(rows: rows, changes: changes, statements: deletes + updates + inserts, locks: locks)
     }
 }
 
@@ -344,7 +389,8 @@ package protocol RowWriter {
     func begin() throws -> Bool
     func read(_ sql: String) throws -> [[String?]]
     /// Runs one statement, which has to change one row, and gives the row's
-    /// key as the server has it now, where that can be told.
+    /// key as the server has it now, where that can be told. For one with
+    /// `returns`, it gives what the statement gave back.
     func write(_ statement: RowScript.Statement, in rows: EditableRows) throws -> [String?]?
     /// Not to be stopped once it is sent.
     func commit() throws
@@ -358,10 +404,18 @@ package protocol RowWriter {
 }
 
 extension RowWriter {
+    private static var rowHasChanged: DatabaseError {
+        DatabaseError(kind: .query, message: "The row has changed since the query ran. Nothing was saved.")
+    }
+
     /// Saves all the changes or none. Every row is locked and compared before
-    /// the first one is written, so none is compared with what we did ourselves.
+    /// the first one is written, so none is compared with what we did
+    /// ourselves; but for one whose statement returns it, compared as it goes.
     package func save(_ script: RowScript) throws -> SavedRows {
-        guard !script.statements.isEmpty else { return SavedRows(keys: script.changes.map { _ in nil }) }
+        var keys: [[String?]?] = script.changes.map { change in
+            if case .update(let row, _) = change { script.rows.key(of: row) } else { nil }
+        }
+        guard !script.statements.isEmpty else { return SavedRows(keys: keys) }
         let isOurs: Bool
         do { isOurs = try begin() } catch let error as DatabaseError { throw RowSaveError(error) }
 
@@ -378,17 +432,13 @@ extension RowWriter {
                 guard found.count == 1 else {
                     throw DatabaseError(kind: .query, message: "The key finds \(found.count) rows, not one. Nothing was saved.")
                 }
-                guard row == lock.shown else {
-                    throw DatabaseError(kind: .query, message: "The row has changed since the query ran. Nothing was saved.")
-                }
-            }
-            var keys: [[String?]?] = script.changes.map { change in
-                if case .update(let row, _) = change { script.rows.key(of: row) } else { nil }
+                guard isSame(row, lock.shown) else { throw Self.rowHasChanged }
             }
             for statement in script.statements {
                 change = statement.change
                 try checkCanceled()
                 let key = try write(statement, in: script.rows)
+                if let shown = statement.returns, !isSame(key ?? [], shown) { throw Self.rowHasChanged }
                 if case .delete = script.changes[statement.change] { continue }
                 keys[statement.change] = key
             }

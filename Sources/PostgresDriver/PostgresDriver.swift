@@ -693,6 +693,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     func checkCanceled() throws {
+        try stopRequest?.check()
         if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
     }
 
@@ -905,6 +906,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         [PQparameterStatus(connection, "standard_conforming_strings"), PQparameterStatus(connection, "client_encoding")].map(Self.text)
     }
 
+    /// Those settings, and the ones that say what a date or a time is.
+    var howValuesAreRead: [String] {
+        howTextIsRead + ["DateStyle", "IntervalStyle", "TimeZone"].map { (name: String) in Self.text(PQparameterStatus(connection, name)) }
+    }
+
     private func sendCancel(byUser: Bool) {
         lock.withLock {
             if byUser, canceler != nil || isInScript { userCanceled = true }
@@ -927,6 +933,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                 let table = PQftable(result, column)
                 return table == 0 ? nil : .init(table: String(table), name: String(PQftablecol(result, column)))
             })
+        made.source?.session = howValuesAreRead
         return (made, (0..<count).map { PQftype(result, $0) })
     }
 

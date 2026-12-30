@@ -69,6 +69,11 @@ import Testing
         #expect(reason(sql) != nil)
     }
 
+    @Test func aFunctionThatRepeatsRowsIsRefused() {
+        #expect(reason("select id, unnest(tags) from t") == "the query can show a row more than once")
+        #expect(table("select id, (select count(*) from unnest(tags)) from t") == ["t"])
+    }
+
     /// MySQL runs what is in such a comment.
     @Test func aCommentThatRunsIsRefused() {
         #expect(reason("select * from t /*! join u */", mysql) != nil)
@@ -134,5 +139,71 @@ import Testing
         }
         #expect(rows.columns.map { $0.map { $0.readOnlyReason == nil } } == [false, false, true, false, nil])
         #expect(rows.missingFromNewRows == ["must"])
+    }
+}
+
+/// The statements, and the order they are saved in, with no server.
+@Suite struct RowSyntaxTests {
+    private let rows = EditableRows(
+        table: CatalogObject(kind: .table, name: "t"),
+        columns: [.init(name: "id", type: "text"), .init(name: "a", type: "text"), nil], key: [0])
+    private let syntax = RowSyntax(
+        name: { $0 }, rowOfDefaults: "DEFAULT VALUES", returnsRows: false,
+        lock: { "SELECT \($0) FROM \($1) WHERE \($2)" }, literal: { text, _, _ in "'\(text)'" })
+
+    /// A table of one row, which keeps what it was told to run.
+    private final class Writer: RowWriter {
+        var row: [String?]
+        var log: [String] = []
+        init(_ row: [String?]) { self.row = row }
+        func begin() throws -> Bool { true }
+        func read(_ sql: String) throws -> [[String?]] { [row] }
+        func write(_ statement: RowScript.Statement, in rows: EditableRows) throws -> [String?]? {
+            log.append(statement.sql)
+            return ["new"]
+        }
+        func commit() throws { log.append("commit") }
+        func keep() throws {}
+        func undo(isOurs: Bool) -> Bool {
+            log.append("undo")
+            return true
+        }
+        func checkCanceled() throws {}
+    }
+
+    private let composed = "\u{E9}", decomposed = "e\u{301}"
+
+    @Test func anAccentWrittenAnotherWayIsAChange() throws {
+        #expect(composed == decomposed)
+        let script = try syntax.script(for: [.update(row: ["1", composed, nil], values: [.init(1, decomposed)])], in: rows, session: [])
+        #expect(script.statements.count == 1)
+
+        let writer = Writer(["1", decomposed])
+        let error = #expect(throws: RowSaveError.self) { try writer.save(script) }
+        #expect(error?.change == 0 && writer.log == ["undo"])
+        writer.row = ["1", composed]
+        #expect(try writer.save(script).keys == [["new"]])
+    }
+
+    @Test func aRowPutBackToWhatItWasKeepsItsKey() throws {
+        let script = try syntax.script(for: [.update(row: ["1", "a", nil], values: [.init(1, "a")])], in: rows, session: [])
+        let writer = Writer([])
+        #expect(try writer.save(script).keys == [["1"]])
+        #expect(script.statements.isEmpty && writer.log.isEmpty)
+    }
+
+    @Test func oneRowIsNotChangedInTwoPlaces() throws {
+        let row = ["1", "a", nil]
+        for changes: [RowChange] in [
+            [.update(row: row, values: [.init(1, "b")]), .update(row: row, values: [.init(1, "c")])],
+            [.delete(row: row), .delete(row: row)], [.delete(row: row), .update(row: row, values: [.init(1, "b")])],
+        ] {
+            let error = #expect(throws: RowSaveError.self) { try syntax.script(for: changes, in: rows, session: []) }
+            #expect(error?.change == 1)
+        }
+    }
+
+    @Test func anotherSessionsRowsAreRefused() {
+        #expect(throws: RowSaveError.self) { try syntax.script(for: [], in: rows, session: ["other"]) }
     }
 }

@@ -27,7 +27,7 @@ extension MySQLConnection {
         }
 
         let place = Self.qualified(first.schema, first.table)
-        let (created, about, charsets) = try await reading {
+        let (created, about, session, version) = try await reading {
             (
                 try self.records("SHOW CREATE TABLE \(place)").first?["CREATE TABLE"],
                 try self.records(
@@ -36,7 +36,7 @@ extension MySQLConnection {
                     LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
                     WHERE t.TABLE_SCHEMA = \(Self.literal(first.schema)) AND t.TABLE_NAME = \(Self.literal(first.table))
                     """).first,
-                try self.readCharsets()
+                try self.readSession(), String(self.settingsVersion)
             )
         }
         guard let created else { return .readOnly("“\(name)” is a view") }
@@ -46,30 +46,42 @@ extension MySQLConnection {
         guard about?["TRANSACTIONS"] == "YES" else {
             return .readOnly("“\(name)” is a \(about?["ENGINE"] ?? "") table, which cannot undo a change that fails")
         }
-        guard charsets.allSatisfy({ $0 == "utf8mb4" }) else {
+        guard session.prefix(3).allSatisfy({ $0 == "utf8mb4" }) else {
             return .readOnly("the session's character set is not utf8mb4")
         }
+        // By a later statement of the same script.
+        guard source.session == [version] else {
+            return .readOnly("the session's settings have changed since the query ran")
+        }
         let table = CatalogObject(kind: .table, schema: first.schema, name: first.table)
-        return EditableRows.editability(
+        let editability = EditableRows.editability(
             of: table, try await describe(table), names: source.columns.map { $0?.name },
             isExact: { !$0.hasPrefix("float") && !$0.hasPrefix("double") })
+        guard case .editable(var rows) = editability else { return editability }
+        rows.session = session
+        return .editable(rows)
     }
 
     func script(for changes: [RowChange], in rows: EditableRows) async throws -> RowScript {
         try await onQueue {
             let session = try self.readSession()
             let dialect = Self.dialect(of: try self.open())
-            return try Self.rowSyntax(dialect).script(for: changes, in: rows, session: session)
+            let numbersZero = !(session.last ?? "").contains("NO_AUTO_VALUE_ON_ZERO")
+            return try Self.rowSyntax(dialect, numbersZero: numbersZero).script(for: changes, in: rows, session: session)
         }
     }
 
     func save(_ script: RowScript) async throws -> SavedRows {
-        try await withTaskCancellationHandler {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
             try await onQueue {
+                self.stopRequest = stop
+                defer { self.stopRequest = nil }
                 do {
                     try self.checkMayRun()
-                    guard try self.readSession() == script.session else {
-                        throw DatabaseError(kind: .query, message: "The session has changed. Review the changes again.")
+                    guard try self.readSession() == script.rows.session else {
+                        throw DatabaseError(
+                            kind: .query, message: "The session's settings have changed since the query ran. Run it again.")
                     }
                 } catch let error as DatabaseError {
                     throw RowSaveError(error)
@@ -78,27 +90,34 @@ extension MySQLConnection {
                 return try self.inOneRun { try Writer(connection: self, mysql: mysql).save(script) }
             }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
 
-    private func readCharsets() throws -> [String?] {
-        try runBlocking(
-            "SELECT @@character_set_client, @@character_set_connection, @@character_set_results", rowLimit: 1
-        ).first?.rows.first ?? []
-    }
-
-    /// What decides how a string in a statement is read.
+    /// What decides how a value in a statement is read: the character sets
+    /// first, and the SQL mode last.
     private func readSession() throws -> [String] {
-        let charsets = try readCharsets().map { $0 ?? "" }
-        return charsets + [String(Self.dialect(of: try open()).stringsUseBackslashEscapes)]
+        try runBlocking(
+            "SELECT @@character_set_client, @@character_set_connection, @@character_set_results, @@time_zone, @@sql_mode", rowLimit: 1
+        ).first?.rows.first?.map { $0 ?? "" } ?? []
     }
 
-    private static func rowSyntax(_ dialect: SQLDialect) -> RowSyntax {
+    /// The values an `enum` or a `set` is declared with.
+    private static func members(of type: String) -> [String] {
+        type.matches(of: /'((?:[^']|'')*)'/).map { $0.1.replacingOccurrences(of: "''", with: "'") }
+    }
+
+    /// `numbersZero`: a zero in a new row stands for the next number.
+    private static func rowSyntax(_ dialect: SQLDialect, numbersZero: Bool) -> RowSyntax {
         RowSyntax(
-            dialect: dialect, rowOfDefaults: "() VALUES ()", returnsKeys: false,
+            // Always quoted: which words are reserved grows with the version.
+            name: quoted, rowOfDefaults: "() VALUES ()", returnsRows: false,
             lock: { "SELECT \($0) FROM \($1) WHERE \($2) FOR UPDATE" },
-            literal: { text, column in
+            literal: { text, column, use in
+                if use == .insert, numbersZero, column.isNumbered, Double(text) == 0 {
+                    throw RowSyntax.BadValue("0 would become the next number.")
+                }
                 let quoted = dialect.stringsUseBackslashEscapes ? string(text) : "'" + text.escaping(["'": "''"]) + "'"
                 switch column.type.lowercased().prefix(while: \.isLetter) {
                 case "tinyint", "smallint", "mediumint", "int", "bigint", "year":
@@ -107,11 +126,21 @@ extension MySQLConnection {
                     return text
                 case "decimal", "float", "double":
                     return RowSyntax.isNumber(text) ? text : quoted
+                case "enum", "set":
+                    // Digits that are no value of it are taken for a value's place, in quotes too.
+                    let typed = column.type.lowercased().hasPrefix("set") ? text.split(separator: ",").map(String.init) : [text]
+                    let members = members(of: column.type)
+                    let isPlace = { (text: String) in RowSyntax.isWholeNumber(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    if !members.contains(text), isPlace(text) || typed.contains(where: { isPlace($0) && !members.contains($0) }) {
+                        throw RowSyntax.BadValue("“\(text)” is not one of its values.")
+                    }
+                    return quoted
                 case "bit":
                     // In quotes it would be the bits of the characters.
                     if RowSyntax.isWholeNumber(text), !text.hasPrefix("-") { return text }
                     fallthrough
-                case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob", "geometry", "vector":
+                case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob", "vector", "geometry", "point", "linestring",
+                    "polygon", "multipoint", "multilinestring", "multipolygon", "geomcollection", "geometrycollection":
                     guard text.hasPrefix("0x") || column.type.lowercased().hasPrefix("bit") else { return quoted }
                     guard text.wholeMatch(of: /0x([0-9A-Fa-f]{2})*/) != nil else {
                         throw RowSyntax.BadValue("“\(text)” is not a value in hexadecimal.")
@@ -129,13 +158,14 @@ extension MySQLConnection {
 
         /// What the server says when, without strict mode, it writes something
         /// else than it was given: no value, one out of range, cut or not of the type.
-        private static let changedValue: Set = ["1048", "1264", "1265", "1292", "1364", "1366", "1406"]
+        private static let changedValue: Set = ["1048", "1264", "1265", "1292", "1299", "1364", "1366", "1406"]
 
         func begin() throws -> Bool {
             let status = mysql.pointee.server_status
             // Without autocommit, the user ends every transaction, one not yet begun too.
             let isUsers = status & UInt32(SERVER_STATUS_IN_TRANS) != 0 || status & UInt32(SERVER_STATUS_AUTOCOMMIT) == 0
-            try connection.execute(isUsers ? "SAVEPOINT ttyrant_rows" : "START TRANSACTION", mysql)
+            // `START TRANSACTION` would let go of what the user locked with `LOCK TABLES`.
+            try connection.execute(isUsers ? "SAVEPOINT ttyrant_rows" : "SET autocommit = 0", mysql)
             return !isUsers
         }
 
@@ -144,13 +174,14 @@ extension MySQLConnection {
         }
 
         func write(_ statement: RowScript.Statement, in rows: EditableRows) throws -> [String?]? {
-            let count = try connection.send(statement.sql, mysql, rowLimit: .max).last?.rowsAffected ?? 0
+            let result = try connection.send(statement.sql, mysql, rowLimit: .max).last
+            let count = result?.rowsAffected ?? 0
             let number = mysql_insert_id(mysql)
             let warnings = mysql_warning_count(mysql)
-            // An update that leaves the row as it was counts none; that there
-            // is one row was seen when it was locked.
-            let isUpdate = statement.sql.hasPrefix("UPDATE")
-            guard count == 1 || (isUpdate && count == 0) else {
+            // An update that leaves the row as it was counts none, as does one
+            // that finds none: a delete before it can have taken the row along.
+            let isUnchanged = count == 0 && statement.sql.hasPrefix("UPDATE") && Self.matched(result?.status ?? "") == 1
+            guard count == 1 || isUnchanged else {
                 throw DatabaseError(kind: .query, message: "The server changed \(count) rows, not one. Nothing was saved.")
             }
             if warnings > 0 {
@@ -164,6 +195,12 @@ extension MySQLConnection {
             }
             if statement.sql.hasPrefix("DELETE") { return nil }
             return try key(statement, in: rows, number: number)
+        }
+
+        /// The first number of `(Rows matched: 1  Changed: 0  Warnings: 0)`,
+        /// whose words are in the server's language.
+        private static func matched(_ status: String) -> Int? {
+            status.firstMatch(of: /\([^0-9]*([0-9]+)/).flatMap { Int($0.1) }
         }
 
         /// The key as the server has it, which may be written differently.
@@ -180,14 +217,21 @@ extension MySQLConnection {
             return found.count == 1 ? found[0] : nil
         }
 
-        func commit() throws { try connection.withoutStopping { try connection.execute("COMMIT", mysql) } }
+        func commit() throws {
+            try connection.withoutStopping {
+                try connection.execute("COMMIT", mysql)
+                // It is saved by now: this fails only with the connection.
+                try? connection.execute("SET autocommit = 1", mysql)
+            }
+        }
         func keep() throws { try connection.withoutStopping { try connection.execute("RELEASE SAVEPOINT ttyrant_rows", mysql) } }
 
         func undo(isOurs: Bool) -> Bool {
             (try? connection.withoutStopping {
                 // After a deadlock the server has ended the transaction, and has no such savepoint.
                 try connection.execute(isOurs ? "ROLLBACK" : "ROLLBACK TO SAVEPOINT ttyrant_rows", mysql)
-                if !isOurs { try connection.execute("RELEASE SAVEPOINT ttyrant_rows", mysql) }
+                // Not when that failed: turning it on would commit.
+                try connection.execute(isOurs ? "SET autocommit = 1" : "RELEASE SAVEPOINT ttyrant_rows", mysql)
             }) != nil
         }
 

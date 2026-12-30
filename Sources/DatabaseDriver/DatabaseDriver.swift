@@ -281,11 +281,12 @@ public protocol DatabaseConnection: Sendable {
 
     /// Whether the rows of a result can be changed where they are, and how
     /// each is found. To be asked before anything else runs, as it looks at
-    /// the session's own tables.
+    /// the session's own tables and settings.
     func editability(of result: QueryResult) async throws -> RowEditability
 
     /// The statements that make the changes, which `save` runs. Throws a
-    /// `RowSaveError` for a value the server would take for another.
+    /// `RowSaveError` for a value the server would take for another, and when
+    /// the session's settings are not what they were for `editability`.
     func script(for changes: [RowChange], in rows: EditableRows) async throws -> RowScript
 
     /// Saves all the changes or none, in a transaction, or in the one the
@@ -385,6 +386,9 @@ public struct QueryResult: Equatable, Sendable {
         public var sql: String
         /// One for each column of the result; nil for one that is computed.
         public var columns: [Column?]
+        /// How the session wrote and read values when the rows came, in the
+        /// driver's own words.
+        package var session: [String] = []
 
         public init(sql: String, columns: [Column?]) {
             self.sql = sql
