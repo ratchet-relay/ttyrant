@@ -46,7 +46,10 @@ for arch in arm64 x86_64; do
     (
         cd "$build/openssl-$openssl"
         # /etc/ssl is where macOS keeps cert.pem, which sslrootcert=system reads.
-        ./Configure "darwin64-$arch-cc" no-shared no-tests no-apps no-docs no-module no-legacy \
+        # no-atexit: OpenSSL would free its state as the process exits, while
+        # other threads still use it or end, and that crashes. The system takes
+        # the memory back anyway.
+        ./Configure "darwin64-$arch-cc" no-shared no-tests no-apps no-docs no-module no-legacy no-atexit \
             --prefix="$build/ssl" --openssldir=/etc/ssl "-mmacosx-version-min=$macos" >/dev/null
         make -j"$jobs" build_libs >/dev/null
         make install_dev >/dev/null 2>&1
