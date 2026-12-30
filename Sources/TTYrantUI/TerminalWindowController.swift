@@ -596,6 +596,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
 
+    /// Shows the plan of the active query tab's statement.
+    func explainActiveQuery() {
+        guard let pane = activePane as? QueryPane else { return NSSound.beep() }
+        pane.explain()
+    }
+
     /// The connections whose tabs are being asked about, not to ask twice.
     private var disconnecting: Set<String> = []
 
