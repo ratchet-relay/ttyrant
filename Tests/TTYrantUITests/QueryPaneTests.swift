@@ -101,7 +101,7 @@ import TTYrantKit
             "select| * from orders\nGO\ndelete from orders", "select 1\ngo 5|", "if @x = 1 begin delete a; del|ete b; end", "select 1;\nsel|ect 2;",
             "sel|ect 1 /* a\n*/ GO\ndelete t",
         ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
-        for script in ["select| 1\nfrom go_t;", "sel|ect 'a\nGO\n'", "sel|ect 1 -- a\n/*\nGO\n*/", "declare @x int = 1\nselect| @x"] {
+        for script in ["select| 1\nfrom go_t;", "sel|ect 'a\nGO\n'", "sel|ect 1 -- a\n/*\nGO\n*/"] {
             #expect(try sql(script, dialect) != nil, "\(script)")
         }
         #expect(try sql("select| 1\nGO") != nil)
@@ -114,13 +114,24 @@ import TTYrantKit
             "merge t using u on 1 = 1 when matched then delete\ndelete| u", "alter table t drop column a\ndrop| table t",
         ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
         for script in [
-            "insert| t select * from u", "insert| into t (a)\nexec p", "insert| t exec p", "with a as (select 1 x) delete| from a", "with a as (select 1 x) insert| t select * from a",
-            "merge| t using u on 1 = 1 when matched then update set a = 1 when not matched then insert (a) values (1) when not matched by source then delete;",
-            "select| * from a inner merge join b on 1 = 1", "grant| select, insert, execute on t to u", "alter| table t drop column a", "alter| table t alter column a int",
-            "alter| table t add constraint c foreign key (a) references u (a) on delete cascade on update set null", "if @x = 1 dele|te a", "if @x = 1 delete a else dele|te b",
-            "create| trigger r on t after insert, update as delete u drop table v", "declare| c cursor for select a from t for update", "select| [delete], 'drop' from t -- exec p",
-            "create| table t (a int references u on delete cascade)", "bulk| insert t from 'x'", "drop| table if exists a, b", "exec| p 'delete'",
+            "with a as (select 1 x) delete| from a", "exec| p 'delete'", "drop| table if exists a, b", "truncate| table t", "set| nocount on",
+            "create| trigger r on t after insert, update as delete u drop table v", "select| [delete], 'drop' from t -- exec p",
+            "create| table t (a int references u on delete cascade)", "insert| t values (1), (2)", "insert| t (a) values (1)",
         ] { #expect(try sql(script, dialect) != nil, "\(script)") }
+    }
+
+    /// One statement, or harmless, but it takes knowing where a statement ends to say so.
+    @Test(arguments: [
+        "insert| t select * from u", "insert| t exec p", "with a as (select 1 x) insert| t select * from a", "select| 1\nselect 2", "declare @x int = 1\nselect| @x",
+        "merge| t using u on 1 = 1 when matched then delete;", "select| * from a inner merge join b on 1 = 1", "grant| select, insert on t to u",
+        "alter| table t drop column a", "alter| table t add constraint c foreign key (a) references u (a) on delete cascade", "alter| table t set (lock_escalation = auto)",
+        "if @x = 1 dele|te a", "if @x = 1 delete a else sel|ect 1", "declare| c cursor for select a from t for update", "bulk| insert t from 'x'",
+        "drop| table a\nif exists (select 1 from t) print 'a'", "select| 1\ndisable trigger all on t", "select| 1 as rows\nfetch next from c into @x", "sel|ect 1\nset nocount on",
+    ])
+    func whatIsNotPlainlyOneStatementHasToBeSelected(script: String) throws {
+        #expect(try atCursor(script, .sqlServer) == .partOfBatch)
+        let text = script.replacingOccurrences(of: "|", with: "")
+        #expect(QueryText.toRun(text, selection: NSRange(location: 0, length: text.utf16.count))?.sql == text)
     }
 
     /// The other way around: what is at the cursor only reads, and what would run with it does not.
@@ -141,13 +152,9 @@ import TTYrantKit
     }
 
     @Test(arguments: [
-        "insert| t select 1 union all select 2 except select 3", "insert| t (a) (select 1)", "insert| t output inserted.id into @n select a from u order by a offset 0 rows fetch next 5 rows only",
         "with a as (select 1 x) update| a set x = 2", "update| t set a = 1 from t join u on t.i = u.i", "delete| t output deleted.i into @d where i = 1",
-        "alter| database d set single_user with rollback immediate", "alter| table t set (lock_escalation = auto)", "alter| index i on t set (allow_page_locks = on)",
-        "alter| table t add constraint c foreign key (a) references u (a) on delete set null on update cascade", "create| table t with (heap) as select * from u",
-        "if @@error <> 0 roll|back", "if @x = 1 com|mit else rollback", "if @x = 1 delete a else sel|ect 1", "if @x = 1 upd|ate t set a = 1 else insert t values (1)", "sel|ect all a from t", "if @x = 1 delete a else begin select| 1 end", "begin| tran", "comm|it tran a",
-        "sel|ect * into n from t union all select * from u", "select| 1\nselect 2", "declare @x int\nset @x = 1\nselect| @x", "sp_help| 't'", "select| a from t order by a offset 0 rows fetch next 5 rows only",
-        "merge| t using u on 1 = 1 when matched and a = 1 then update set a = 1 when matched then update set a = 2;",
+        "begin| tran", "comm|it tran a", "sel|ect * into n from t union all select * from u", "sp_help| 't'", "sel|ect all a from t",
+        "select| a from t order by a offset 0 rows fetch next 5 rows only", "select| a from t union select b from u except select c from v", "update| statistics t",
     ])
     func oneStatementThatChangesSomethingStillRuns(script: String) throws {
         #expect(try sql(script, .sqlServer) != nil)

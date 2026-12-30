@@ -23,7 +23,7 @@ enum QueryText {
         /// The cursor is in or after a routine or a `DELIMITER`, and where its code ends
         /// cannot be told: anything sent might be a part of it, or too much.
         case unclear
-        /// The dialect runs whole batches, and the statement is not all of one: without the rest it could do something else.
+        /// The dialect runs whole batches, and the text is not plainly one statement: what is at the cursor cannot be told.
         case partOfBatch
     }
 
@@ -47,7 +47,7 @@ enum QueryText {
         }
         guard let found else { return nil }
         if let separator = dialect.batchSeparator,
-            statements.count > 1 || hasLine(of: separator, in: text, dialect) || hasChangeBesideAnother(outerWords(in: text, dialect)) {
+            statements.count > 1 || hasLine(of: separator, in: text, dialect) || !isPlainlyOne(outerWords(in: text, dialect)) {
             return .partOfBatch
         }
         if found.isRest && !found.isOneRoutine { return .unclear }
@@ -192,7 +192,7 @@ enum QueryText {
         let isAnotherFetch = words.indices.contains { words[$0] == "fetch" && !["row", "rows"].contains(words[max($0 - 1, 0)]) }
         // The end of a transaction gives no rows.
         let others = words.filter { !["commit", "rollback"].contains($0) }
-        guard isOneQuery, !isAnotherFetch, !words.contains("dbcc"), !hasChangeBesideAnother(others) else { return nil }
+        guard isOneQuery, !isAnotherFetch, !words.contains("dbcc"), isPlainlyOne(others) else { return nil }
         func number(at index: Int) -> String {
             guard words.indices.contains(index) else { return "all" }
             let written = words[index].trimmingCharacters(in: CharacterSet(charactersIn: "( "))
@@ -224,95 +224,38 @@ enum QueryText {
         return words
     }
 
-    /// Whether `words` are several statements and one of them can change something, which would run unseen with
-    /// another. T-SQL needs no semicolon between them, and which comes first makes no difference. These words are reserved, so what is left is to know where a statement has one itself, as
-    /// in `on delete cascade`. In doubt it is another statement, and one that is not known changes something.
-    private static func hasChangeBesideAnother(_ words: [String]) -> Bool {
-        let changing: Set = [
-            "insert", "update", "delete", "merge", "drop", "truncate", "exec", "execute", "create", "alter", "grant", "deny",
-            "revoke", "restore", "backup", "kill", "shutdown", "reconfigure", "bulk", "dbcc", "commit", "rollback", "save",
+    /// Whether `words` are plainly one statement. T-SQL needs no semicolon between two, and a change is not to run unseen
+    /// beside a query. So any other word that can start a statement makes it not plain, even where it is a part of the
+    /// first, as in `if ... else` or `insert ... select`. To let more run, know where a statement ends: no exceptions here.
+    private static func isPlainlyOne(_ words: [String]) -> Bool {
+        let starting: Set = [
+            "alter", "backup", "begin", "break", "bulk", "checkpoint", "close", "commit", "continue", "copy", "create", "dbcc", "deallocate",
+            "declare", "delete", "deny", "disable", "drop", "enable", "exec", "execute", "fetch", "get", "goto", "grant", "if", "insert", "kill",
+            "merge", "move", "open", "print", "raiserror", "readtext", "receive", "reconfigure", "rename", "restore", "return", "revert", "revoke",
+            "rollback", "save", "select", "send", "set", "setuser", "shutdown", "throw", "truncate", "update", "updatetext", "use", "waitfor",
+            "while", "writetext",
         ]
-        let others: Set = [
-            "select", "print", "set", "declare", "return", "raiserror", "goto", "waitfor", "break", "continue", "throw",
-            "use", "fetch", "open", "close", "deallocate",
-        ]
-        let openers: Set = ["with", "if", "while"]
-        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
-        func beginsTransaction(_ index: Int) -> Bool {
-            word(index) == "begin" && ["tran", "transaction", "distributed"].contains(word(index + 1))
-        }
-        guard let first = words.first else { return false }
-        // A routine or a view is all of its batch.
+        guard let first = words.first else { return true }
+        // The server takes a routine or a view only as all of its batch.
         if first == "create" || first == "alter", let kind = words.dropFirst().first(where: { $0 != "or" && $0 != "alter" }),
-            ["procedure", "proc", "function", "trigger", "view"].contains(kind) { return false }
-
-        /// The statement being read, and whether its own verb is still to come.
-        var verb = first
-        var isOpen = openers.contains(first)
-        /// Whether something so far changes something. A name alone runs a procedure.
-        var changes = beginsTransaction(0)
-            || !(others.contains(first) || isOpen || first == "begin" || first.hasPrefix("("))
-        var isLater = false
-        /// Whether it is an INSERT that has not said where its rows come from, or an UPDATE without its SET.
-        var needsRows = first == "insert"
-        var needsSet = first == "update" && word(1) != "statistics"
-        // `grant select, insert on t to someone` names them.
-        let isPermission = ["grant", "deny", "revoke"].contains(first)
-        let start = isPermission ? words.firstIndex { ["on", "to", "from"].contains($0) } ?? words.count : 1
-        for index in words.indices.dropFirst(start) {
-            let (this, before, next) = (word(index), word(index - 1), word(index + 1))
-            let isDefinition = verb == "create" || verb == "alter"
-            if this == "values" || needsRows && this.hasPrefix("(select ") {
-                isOpen = false
-                needsRows = false
+            ["procedure", "proc", "function", "trigger", "view"].contains(kind) { return true }
+        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
+        // After `with a as (...)` comes the statement it is for.
+        guard let verb = first == "with" ? words.firstIndex(where: starting.contains) : 0 else { return true }
+        var needsSet = words[verb] == "update" && word(verb + 1) != "statistics"
+        for index in words.indices.dropFirst(verb + 1) where starting.contains(words[index]) {
+            switch words[index] {
+            case "set" where needsSet: needsSet = false
+            case "select" where words[verb] == "select" && (["union", "except", "intersect"].contains(word(index - 1))
+                || word(index - 1) == "all" && word(index - 2) == "union"): continue
+            // `drop table if exists a`: the statement has its query in parentheses.
+            case "if" where words[verb] == "drop" && word(index + 1) == "exists" && !word(index + 2).isEmpty && !word(index + 2).hasPrefix("("): continue
+            // `offset 5 rows fetch next 5 rows only`, and not the FETCH of a cursor.
+            case "fetch" where words[verb] == "select" && ["row", "rows"].contains(word(index - 1)) && ["row", "rows"].contains(word(index + 3)): continue
+            default: return false
             }
-            // A SELECT that makes a table.
-            if this == "into", verb == "select" {
-                if isLater { return true }
-                changes = true
-            }
-            let isChange = changing.contains(this) || beginsTransaction(index)
-            guard isChange || others.contains(this) else { continue }
-            switch this {
-            // `union all`, but not an `all` that ends a statement: `nocheck constraint all`.
-            case "select" where ["union", "except", "intersect"].contains(before) || before == "all" && word(index - 2) == "union" || isDefinition && before == "as": continue
-            case "select" where needsRows, "exec" where needsRows, "execute" where needsRows:
-                needsRows = false
-                continue
-            // `offset 5 rows fetch next 5 rows only`.
-            case "fetch" where ["row", "rows"].contains(before): continue
-            case "set" where needsSet:
-                needsSet = false
-                continue
-            case "set" where isDefinition && ["delete", "update"].contains(before): continue
-            case "set" where verb == "alter" && (next.hasPrefix("(") || word(index - 2) == "database" && word(index - 3) == "alter"): continue
-            case "rollback" where verb == "alter" && before == "with": continue
-            case "merge" where ["join", "union"].contains(next): continue
-            // `when matched then update`, `cursor for select ... for update`, `foreign key ... on delete cascade`.
-            case "update" where before == "then":
-                needsSet = true
-                continue
-            case "insert" where before == "then" || before == "bulk", "delete" where before == "then", "update" where before == "for": continue
-            case "update" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
-            case "delete" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
-            case "drop" where verb == "alter" && ["column", "constraint", "member"].contains(next): continue
-            case "alter" where verb == "alter" && next == "column": continue
-            case "execute" where before == "with" && next == "as": continue
-            default: break
-            }
-            // What follows an `else` is a part of its `if`, which may itself come after another statement.
-            let isBranch = before == "else" || before == "begin" && word(index - 2) == "else"
-            if !isOpen, !isBranch || isLater {
-                if isChange || changes { return true }
-                isLater = true
-            }
-            verb = this
-            isOpen = false
-            changes = changes || isChange
-            needsRows = this == "insert"
-            needsSet = this == "update" && next != "statistics"
         }
-        return false
+        return true
     }
 
     /// The text with a space for each unit of a comment, and `_` for each of a string or a quoted name.

@@ -469,7 +469,7 @@ final class QueryPane: NSObject, Pane {
                 NSSound.beep()
                 return nil
             case .partOfBatch:
-                say("\(unclear): \(driver.name) runs a script in batches, and the statement at the cursor is not all of it. Select what to run.")
+                say("Please highlight the query to run.")
                 NSSound.beep()
                 return nil
             case nil:
