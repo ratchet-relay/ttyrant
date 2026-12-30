@@ -194,4 +194,54 @@ private struct RenamingServer: DatabaseDriver {
         #expect(await window.renameTable("s", database: "app", table: orders, to: "sales"))
         #expect(design.place.table == "sales" && design.isEdited && !design.canReview && design.wasRenamedInEdit)
     }
+    /// The tree's name field with "acc" typed in it.
+    private func typeHalfAName() async throws -> NSTextField {
+        let panel = TerminalWindowController.connectionsPanel
+        if !window.layout.isShowing(panel) { window.togglePanel(panel) }
+        await openTree()
+        model.beginRenaming(try #require(model.rows.first { $0.id == "\(folder)/orders" }), orders)
+        func editor() -> NSTextView? { window.window?.firstResponder as? NSTextView }
+        await wait { editor()?.delegate is NSTextField }
+        let typing = try #require(editor())
+        typing.selectAll(nil)
+        typing.insertText("acc", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(model.renaming?.name == "acc")
+        return try #require(typing.delegate as? NSTextField)
+    }
+
+    enum Closing: CaseIterable { case tabBehind, tabOnShow, otherPane, activePane }
+
+    /// As when its shell ends.
+    @Test(arguments: Closing.allCases)
+    func aTabOrPaneThatClosesByItselfLeavesAHalfTypedName(_ closing: Closing) async throws {
+        defer { window.window?.close() }
+        let first = try #require(window.layout.panes.first)
+        if closing == .tabBehind || closing == .tabOnShow { window.newTab(directory: nil) } else { window.split(.horizontal) }
+        let active = try #require(window.layout.selected?.activePane)
+        #expect(active != first)
+        let field = try await typeHalfAName()
+        window.remove(closing == .tabBehind || closing == .otherPane ? first : active)
+        #expect(window.layout.panes.count == 1)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(field.currentEditor() != nil && field.stringValue == "acc" && model.renaming?.name == "acc")
+        #expect(ran.isEmpty)
+    }
+
+    @Test func aClickElsewhereTakesTheName() async throws {
+        defer { window.window?.close() }
+        _ = try await typeHalfAName()
+        window.window?.makeFirstResponder(window.activePane?.keyView)
+        await wait { ran == ["ALTER TABLE shop.orders RENAME TO acc"] }
+        #expect(model.renaming == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func theNextPaneGetsTheKeyboardOfOneThatCloses(inATabOfItsOwn: Bool) throws {
+        defer { window.window?.close() }
+        if inATabOfItsOwn { window.newTab(directory: nil) } else { window.split(.horizontal) }
+        let active = try #require(window.layout.selected?.activePane)
+        #expect(window.window?.firstResponder === window.activePane?.keyView)
+        window.remove(active)
+        #expect(window.window?.firstResponder === window.activePane?.keyView && window.layout.panes.count == 1)
+    }
 }

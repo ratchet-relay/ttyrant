@@ -196,6 +196,9 @@ final class BroadcastBar: NSView, NSTextFieldDelegate {
         return window?.firstResponder === editor
     }
 
+    /// Drops what is typed but not sent.
+    func clearLine() { field.stringValue = "" }
+
     func takeKeyboard() {
         window?.makeFirstResponder(field)
     }
