@@ -138,6 +138,7 @@ final class QueryPane: NSObject, Pane {
     let schemaPicker = TargetPicker(label: "Schema", icon: .cube, color: CatalogIcon.schemaColor)
     private let connectionField = NSTextField()
     private let runButton = NSButton()
+    private let explainButton = NSButton()
     /// Only in a view's tab: Save and what it is of, and reading it again.
     private let viewHead = NSHostingView(rootView: ViewToolbarHead())
     private let viewReload = NSHostingView(rootView: ViewToolbarReload())
@@ -154,6 +155,11 @@ final class QueryPane: NSObject, Pane {
     private let viewStatement = StatementHead()
     private let editorScroll = NSScrollView()
     private let grid = ResultGrid()
+    /// In the grid's place after Explain, until the next run.
+    private let planOutline = PlanOutline()
+    /// The connection a plan is being made on, to stop it.
+    private var planning: (any DatabaseConnection)?
+    private var resultsTable: StackedView?
     private let resultPicker = NSPopUpButton()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
@@ -337,6 +343,7 @@ final class QueryPane: NSObject, Pane {
         editor.apply(appearance)
         viewStatement.apply(font: appearance.font, text: text, background: editor.backgroundColor)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
+        planOutline.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
         exportButton.style(text: text)
@@ -427,32 +434,122 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         followConnectionLine()
-        guard let driver else { return NSSound.beep() }
+        guard let driver, let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing ran") else { return }
+        running = Task { [weak self] in
+            await self?.run(sql, after: before, on: driver)
+        }
+        showRunning(true)
+    }
+
+    /// The selection, or the statement at the cursor when there is none, and
+    /// what the editor has before it. Nil, with a beep, when there is none.
+    private func chosenStatement(
+        all: Bool, on driver: any DatabaseDriver, unclear: String
+    ) -> (sql: String, before: String)? {
         let (text, selection) = (editor.string, editor.selectedRange())
         let sql: String
         let offset: Int
         var flashed: NSRange?
         if all || selection.length > 0 {
-            guard let found = QueryText.toRun(text, selection: all ? NSRange() : selection) else { return NSSound.beep() }
+            guard let found = QueryText.toRun(text, selection: all ? NSRange() : selection) else {
+                NSSound.beep()
+                return nil
+            }
             (sql, offset) = found
         } else {
             switch QueryText.atCursor(selection.location, in: text, dialect: driver.dialect) {
             case .statement(let found, let start, let range): (sql, offset, flashed) = (found, start, range)
             case .unclear:
-                say("Nothing ran: where the routine at or above the cursor ends is not clear. Select what to run.")
-                return NSSound.beep()
-            case nil: return NSSound.beep()
+                say("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
+                NSSound.beep()
+                return nil
+            case nil:
+                NSSound.beep()
+                return nil
             }
         }
         // The last run's error says nothing about this one.
         clearErrorMark()
         if let flashed { editor.flash(flashed) }
-        let before = (text as NSString).substring(to: offset)
         ranVersion = editor.version
+        return (sql, (text as NSString).substring(to: offset))
+    }
+
+    // MARK: Explaining
+
+    /// Whether the tab's database makes plans, as far as its driver says.
+    var canExplain: Bool { driver?.capabilities.planning != nil }
+
+    /// Shows how the server would run the selection, or the statement at the
+    /// cursor when there is none, without running it.
+    @objc func explain() {
+        guard running == nil else { return NSSound.beep() }
+        guard hasPlace else {
+            say(Self.choosing)
+            return NSSound.beep()
+        }
+        followConnectionLine()
+        guard let driver, let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain") else {
+            return
+        }
         running = Task { [weak self] in
-            await self?.run(sql, after: before, on: driver)
+            await self?.explain(sql, after: before, on: driver)
         }
         showRunning(true)
+    }
+
+    /// On a connection of its own that can change nothing, as the store's
+    /// `look` does: the tab's session is left as it is, and is not seen.
+    private func explain(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
+        idleClose?.cancel()
+        defer {
+            running = nil
+            querying = false
+            planning = nil
+            showRunning(false)
+            scheduleIdleClose()
+        }
+        wait(for: "Planning…")
+        let target = target
+        do {
+            let opened = try await driver.open(try await connectionSettings(driver, target))
+            planning = opened
+            querying = true
+            let plan: QueryPlan
+            do {
+                try await opened.restrict(to: ReadLimits())
+                if let schema = target.schema, driver.hasSchemas { try await opened.setSchema(schema) }
+                plan = try await opened.plan(sql, values: [])
+            } catch {
+                await opened.close()
+                throw error
+            }
+            await opened.close()
+            guard !Task.isCancelled else { return }
+            show(plan, unseen: await connection?.reasonToStayOpen())
+        } catch {
+            showPlan(nil)
+            guard let error = error as? DatabaseError else { return say(String(describing: error)) }
+            say(QueryText.describe(error, in: sql, after: before))
+            mark(error, in: sql, after: before)
+        }
+    }
+
+    private func show(_ plan: QueryPlan, unseen: String?) {
+        results = []
+        resultPicker.isHidden = true
+        grid.show(nil)
+        showPlan(plan)
+        say(PlanText.footer(plan, unseen: unseen))
+    }
+
+    /// Puts a plan in the grid's place, or the grid back for nil.
+    private func showPlan(_ plan: QueryPlan?) {
+        planOutline.show(plan)
+        planOutline.scrollView.isHidden = plan == nil
+        grid.scrollView.isHidden = plan != nil
+        toolbar?.isHidden = plan != nil
+        resultsTable?.needsLayout = true
     }
 
     /// `before` is what the editor has before `sql`, for pointing at an error.
@@ -709,7 +806,7 @@ final class QueryPane: NSObject, Pane {
 
     func cancel() {
         guard querying else { return NSSound.beep() }
-        connection?.cancel()
+        (planning ?? connection)?.cancel()
     }
 
     /// The open connection, or a new one when there is none or the
@@ -750,6 +847,7 @@ final class QueryPane: NSObject, Pane {
     }
 
     private func show(_ results: [QueryResult], elapsed: Duration) {
+        showPlan(nil)
         self.results = results
         self.elapsed = elapsed
         resultPicker.removeAllItems()
@@ -787,6 +885,7 @@ final class QueryPane: NSObject, Pane {
             say(String(describing: error))
             return
         }
+        showPlan(nil)
         // What ran before the statement that failed still has its results.
         if !error.resultsBefore.isEmpty {
             show(error.resultsBefore, elapsed: elapsed)
@@ -802,6 +901,11 @@ final class QueryPane: NSObject, Pane {
             dropConnection()
             sayStatus("Not connected")
         }
+        mark(error, in: sql, after: before)
+    }
+
+    /// Marks where in the editor an error is, when the server says.
+    private func mark(_ error: DatabaseError, in sql: String, after before: String) {
         // Marked, not selected: a selection would move the cursor, and the
         // next Command-Return would run only what was selected. Not in a
         // text that was edited since it ran: where the error is in that one
@@ -850,6 +954,8 @@ final class QueryPane: NSObject, Pane {
     private func showRunning(_ isRunning: Bool) {
         showRunButton(isRunning: isRunning)
         runButton.keyEquivalent = ""
+        explainButton.isEnabled = !isRunning
+        explainButton.isHidden = !canExplain
         connectionField.isEnabled = !isRunning
         for picker in pickers { picker.isEnabled = !isRunning }
         showViewBar()
@@ -1379,7 +1485,16 @@ final class QueryPane: NSObject, Pane {
         runButton.action = #selector(runOrCancel)
         runButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        let bar = RowView(leading: [viewHead] + pickers, flexible: connectionField, trailing: [runButton, viewReload], spacing: 8)
+        explainButton.title = "Explain"
+        explainButton.bezelStyle = .rounded
+        explainButton.toolTip = "Show how the server would run the selection, or the statement at the cursor, without running it"
+        explainButton.target = self
+        explainButton.action = #selector(explain)
+        explainButton.isHidden = !canExplain
+        explainButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let bar = RowView(
+            leading: [viewHead] + pickers, flexible: connectionField, trailing: [explainButton, runButton, viewReload], spacing: 8)
         self.bar = bar
 
         editor.onRun = { [weak self] in self?.run() }
@@ -1420,7 +1535,9 @@ final class QueryPane: NSObject, Pane {
         spinner.sizeToFit()
         let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [statusLabel], spacing: 10)
 
-        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: grid.scrollView)
+        planOutline.scrollView.isHidden = true
+        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView]))
+        resultsTable = table
         // The grid runs to the pane's edges; the rows around it keep the padding.
         let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
         bottomRow = bottom
@@ -1456,6 +1573,7 @@ final class QueryPane: NSObject, Pane {
         driverID = chosen.id
         driver = chosen
         sql.dialect = chosen.dialect
+        explainButton.isHidden = !canExplain
         showTarget()
     }
 
@@ -1636,6 +1754,22 @@ final class StackedView: NSView {
 extension StackedView {
     fileprivate static func height(of view: NSView, width: CGFloat) -> CGFloat {
         view.isHidden ? 0 : (view as? RowView)?.height(forWidth: width) ?? view.fittingSize.height
+    }
+}
+
+/// Views that take turns in one place, each filling it.
+final class LayeredView: NSView {
+    init(_ views: [NSView]) {
+        super.init(frame: .zero)
+        for view in views { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        for view in subviews { view.frame = bounds }
     }
 }
 

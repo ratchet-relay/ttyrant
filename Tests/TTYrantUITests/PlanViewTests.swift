@@ -1,0 +1,78 @@
+import AppKit
+import DatabaseDriver
+import Testing
+@testable import TTYrantUI
+
+@MainActor
+@Suite struct PlanViewTests {
+    private static let plan = QueryPlan(steps: [
+        .init(
+            .join, name: "Hash Join", cost: 842.5, rowCount: 1200,
+            details: [.init("Hash Cond", "(o.user_id = u.id)")],
+            steps: [
+                .init(
+                    .scan, name: "Seq Scan", table: "orders", schema: "public", cost: 610, rowCount: 48000,
+                    details: [.init("Filter", "(total > 100)\nand more")]),
+                .init(
+                    .other, name: "Hash", cost: 12, rowCount: 300,
+                    steps: [.init(.indexLookup, name: "Index Scan", table: "users", index: "users_pkey", rowCount: 300.4)]),
+            ])
+    ])
+
+    @Test func aStepHasItsDetailsBeforeTheStepsInsideIt() {
+        let lines = PlanLine.lines(of: Self.plan)
+        #expect(lines.count == 1)
+        #expect(lines[0].lines.map(\.content) == [
+            .detail(.init("Hash Cond", "(o.user_id = u.id)")), .step(Self.plan.steps[0].steps[0]),
+            .step(Self.plan.steps[0].steps[1]),
+        ])
+    }
+
+    @Test func aCostIsAPartOfTheWholePlans() {
+        let lines = PlanLine.lines(of: Self.plan)
+        #expect(lines[0].share == 1)
+        #expect(lines[0].lines[1].share == 610 / 842.5)
+        // No cost from the server: no bar, not an empty one.
+        #expect(lines[0].lines[2].lines[0].share == nil)
+        #expect(lines[0].lines[0].share == nil)
+        let free = PlanLine.lines(of: QueryPlan(steps: [.init(.scan, name: "Result", cost: 0)]))
+        #expect(free[0].share == 0)
+    }
+
+    @Test func rowCountsAreMarkedAsEstimates() {
+        #expect(PlanText.rows(48000) == "~48,000")
+        #expect(PlanText.rows(300.4) == "~300")
+        #expect(PlanText.rows(nil) == "")
+        #expect(PlanText.cost(842.5) == "842.5")
+        #expect(PlanText.cost(610) == "610")
+        #expect(PlanText.cost(nil) == "")
+    }
+
+    @Test func aStepSaysItsTableAndIndex() {
+        let scan = Self.plan.steps[0].steps[0]
+        let lookup = Self.plan.steps[0].steps[1].steps[0]
+        #expect(PlanText.place(of: scan) == "orders")
+        #expect(PlanText.fullPlace(of: scan) == "public.orders")
+        #expect(PlanText.place(of: lookup) == "users · users_pkey")
+        #expect(PlanText.place(of: Self.plan.steps[0]) == "")
+        #expect(PlanText.detail(scan.details[0]) == "Filter: (total > 100) and more")
+    }
+
+    @Test func theFooterSaysWhatAPlanIsNot() {
+        let plain = PlanText.footer(Self.plan, unseen: nil)
+        #expect(plain == "Estimated by the server, not run · Costs compare within this plan only")
+        #expect(PlanText.footer(QueryPlan(steps: [], dependsOnValues: true), unseen: nil).hasSuffix("Other values could get another plan"))
+        #expect(PlanText.footer(Self.plan, unseen: "in a transaction").contains("\nThis tab is in a transaction. The plan was made"))
+        #expect(PlanText.footer(Self.plan, unseen: "holds temporary tables").contains("\nThis tab holds temporary tables. "))
+    }
+
+    @Test func thePlanOpensWithEveryStepShowing() throws {
+        let outline = PlanOutline()
+        outline.show(Self.plan)
+        let view = try #require(outline.scrollView.documentView as? NSOutlineView)
+        // Four steps and two details.
+        #expect(view.numberOfRows == 6)
+        outline.show(nil)
+        #expect(view.numberOfRows == 0)
+    }
+}
