@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// The app's icons, all from one set: Iconaut. Each is named for what it draws;
+/// The app's icons, from one set: Iconaut. Each is named for what it draws;
 /// its raw value is its category, name and style there, with a size before the
 /// style for one that is always to use that drawing. `Tools/fetch-icons.sh`
 /// reads those values from this file and puts the drawings in
-/// `Resources/Icons`: run it after adding one.
+/// `Resources/Icons`: run it after adding one. What the set has nothing for is
+/// drawn by us, one drawing for every size, and is `own/` and its file's name
+/// in `Resources/OwnIcons`.
 enum Icon: String, CaseIterable {
     case add = "essential/plus/line"
     case addBold = "essential/plus/solid"
@@ -91,6 +93,7 @@ enum Icon: String, CaseIterable {
     case settings = "essential/settings/solid"
     case sparkle = "ai/sparkles/line"
     case sparkleFilled = "ai/sparkles/solid"
+    case sqlServer = "own/sqlserver"
     case stack = "essential/layers-2/line"
     case star = "weather/star/solid"
     case stop = "media/stop-circle/solid"
@@ -120,6 +123,7 @@ enum Icon: String, CaseIterable {
     /// The drawing for `size` points: the smallest that need not be enlarged.
     func url(size: CGFloat) -> URL? {
         let parts = rawValue.split(separator: "/")
+        if parts[0] == "own" { return Bundle.module.url(forResource: String(parts[1]), withExtension: "svg") }
         let grid = Self.grids.first { CGFloat($0) >= size } ?? Self.grids[Self.grids.count - 1]
         let drawing = parts.count == 4 ? String(parts[2]) : String(grid)
         return Bundle.module.url(forResource: "\(parts[1])_\(drawing)_\(parts[parts.count - 1])", withExtension: "svg")
@@ -130,8 +134,8 @@ enum Icon: String, CaseIterable {
         switch id {
         case "mysql": .mysql
         case "postgres": .postgresql
-        // The set has no logo of it, and as a database it would look like the ones under it.
-        case "sqlserver": .server
+        // Letters: Microsoft licenses no logo for this.
+        case "sqlserver": .sqlServer
         default: .plug
         }
     }
@@ -143,7 +147,7 @@ enum Icon: String, CaseIterable {
         case "mysql": mysqlBlue
         case "postgres": .systemBlue
         // Its own is red, which here says that something failed.
-        case "sqlserver": .systemPurple
+        case "sqlserver": .systemOrange
         default: .systemGray
         }
     }

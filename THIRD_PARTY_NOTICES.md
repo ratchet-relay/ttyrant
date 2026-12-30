@@ -38,7 +38,8 @@ the app set how a certificate is checked and cancel from another thread, by
 [`Vendor/mariadb/VERSIONS`](Vendor/mariadb/VERSIONS) and
 [`Vendor/freetds/VERSIONS`](Vendor/freetds/VERSIONS). The icons are unmodified
 files of the set, fetched by `Tools/fetch-icons.sh`; their version is recorded in
-[`Vendor/iconaut/VERSIONS`](Vendor/iconaut/VERSIONS).
+[`Vendor/iconaut/VERSIONS`](Vendor/iconaut/VERSIONS). Those in
+`Sources/TTYrantUI/Resources/OwnIcons` are TTYrant's own, not from the set.
 
 MariaDB Connector/C is under the GNU Lesser General Public License 2.1 or later, and
 FreeTDS's libraries are under version 2 or later, then called the Library General

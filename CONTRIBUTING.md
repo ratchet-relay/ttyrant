@@ -69,6 +69,7 @@ request says what failed.
   noted in `Vendor/SwiftTerm/VENDORED.md`.
 - Icons come from one set, through `Icon`. To add one, name it in
   `Sources/TTYrantUI/Icon.swift` and run `Tools/fetch-icons.sh`; no SF Symbols.
+  Draw one, in `Resources/OwnIcons`, only when the set has nothing for it.
 - A new dependency needs a reason, a license compatible with the GPL-3.0, and an
   entry in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), whose last paragraph
   says what else to update.
