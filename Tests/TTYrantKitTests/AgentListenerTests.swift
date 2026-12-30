@@ -53,8 +53,7 @@ import Testing
         hook.arguments = ["-U", path]
         hook.standardInput = input
         try hook.run()
-        input.fileHandleForWriting.write(Data("pane-1\n{\"hook_event_name\":\"Stop\"}".utf8))
-        try input.fileHandleForWriting.close()
+        try input.giveInput("pane-1\n{\"hook_event_name\":\"Stop\"}")
         hook.waitUntilExit()
         try await Task.sleep(for: .milliseconds(200))
         heard.finish()
