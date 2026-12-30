@@ -63,6 +63,8 @@ import Testing
         }
         #expect(try !batch("update t set x = 1 where y = 'tran'").mayLeaveSomething)
         #expect(try batch("sp_who").mayChangeSession && batch("select 1 commit").mayChangeSession && !batch("select 1").mayChangeSession)
+        #expect(try batch("create or alter proc p as select 1").makesModule && batch("alter view v as select 1").makesModule)
+        #expect(try !batch("create table #t (i int) exec procedure_x").makesModule)
         #expect(try batch("create table #t (i int)").mayLeaveSomething && batch("set xact_abort on").mayLeaveSomething)
         #expect(try !batch("declare @x int set @x = 1").mayLeaveSomething)
     }
@@ -135,6 +137,7 @@ import Testing
         let endpoint = try SQLServerEndpoint(ConnectionSettings(["url": "sqlserver://me:p%40ss@db.example.test:1444/shop?encrypt=strict"]))
         #expect(endpoint.host == "db.example.test" && endpoint.port == 1444 && endpoint.user == "me" && endpoint.password == "p@ss")
         #expect(endpoint.database == "shop" && endpoint.encryption == .strict)
+        #expect(try SQLServerEndpoint(ConnectionSettings(["url": "sqlserver://me@h:1433?database=shop"])).database == "shop")
         let plain = try SQLServerEndpoint(ConnectionSettings(["url": "mssql://me@db", "user": "you"]))
         #expect(plain.port == 1433 && plain.user == "you" && plain.encryption == .verify && plain.database == nil)
     }
@@ -148,6 +151,10 @@ import Testing
         #expect(problem(["host": "h", "user": "u", "ca-file": "/nonexistent.pem"])?.contains("/nonexistent.pem") == true)
         #expect(problem(["host": "h", "user": "u", "ca-file": "/nonexistent.pem", "encrypt": "trust"]) == nil)
         #expect(problem(["url": "postgres://h", "user": "u"]) != nil)
+        // As go-mssqldb writes them: the path is an instance.
+        #expect(problem(["url": "sqlserver://u@h/SQLEXPRESS?database=shop"])?.contains("instance") == true)
+        #expect(problem(["url": "sqlserver://u@h?TrustServerCertificate=true"])?.contains("TrustServerCertificate") == true)
+        #expect(problem(["url": "sqlserver://h:1433;user=sa;password=secret"])?.contains("secret") == false)
     }
 
     @Test func noPasswordIsSaved() {
@@ -155,7 +162,22 @@ import Testing
         #expect(kept["password"] == nil && kept["url"] == "sqlserver://me@h/d?encrypt=trust")
     }
 
+    /// What is not read as it was meant could hold the password anywhere.
+    @Test(arguments: [
+        "sqlserver://sa:P#ss@h/d", "sqlserver://sa:1#ss@h/d", "sqlserver://sa:P/ss@h/d", "sqlserver://sa:1/ss@h/d", "sqlserver://sa:1?ss@h/d",
+        "sqlserver://h:1433;user=sa;password=ss", "sqlserver://h;user=sa;password=ss", "sqlserver://h/d;password=ss",
+    ])
+    func aURLThatIsNotUnderstoodIsNotSaved(_ url: String) {
+        #expect(driver.savable(ConnectionSettings(["url": url]))["url"] == nil)
+    }
+
     @Test func valuesAreWrittenAsSQL() {
+        #expect(driver.literal("-0.25", type: "float") == "-0.25e0" && driver.literal("-0", type: "real") == "-0e0")
+        #expect(driver.literal("1e-07", type: "float") == "1e-07" && driver.literal("-0.25", type: "decimal(9,2)") == "-0.25")
+        #expect(driver.literal("2026-05-06 10:00:00.000", type: "datetime") == "'2026-05-06T10:00:00.000'")
+        #expect(driver.literal("2026-05-06 10:00:00", type: "datetime2") == "'2026-05-06 10:00:00'")
+        #expect(driver.literal("a\\\nb\\\r\nc\\d", type: "nvarchar(9)") == "cast(N'a\\' as nvarchar(max)) + N'\nb\\' + N'\r\nc\\d'")
+        #expect(Array(driver.literal("x'\u{301}; drop", type: "nvarchar(9)").utf8) == Array("N'x''\u{301}; drop'".utf8))
         #expect(driver.literal(nil, type: "int") == "NULL" && driver.literal("5", type: "int") == "5")
         #expect(driver.literal("0x0A", type: "varbinary(4)") == "0x0A")
         #expect(driver.literal("it's", type: "varchar(9)") == "'it''s'" && driver.literal("é", type: "nvarchar(9)") == "N'é'")

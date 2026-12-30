@@ -135,6 +135,10 @@ import TTYrantKit
         #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s\none\ntwo")
         said.messages = (1...10).map { ServerMessage(text: "\($0)") }
         #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).hasSuffix("\n7\nand 3 more lines"))
+        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).split(separator: "\n").count == QueryText.footerLines)
+        // Under an error too, which stands where the result would show them.
+        let failed = DatabaseError(kind: .query, message: "oops", position: 1, resultsBefore: [said])
+        #expect(QueryText.footer(failed, in: "x", after: "") == "oops\nAt line 1, column 1.\n1\n2\n3\n4\n5\n6\nand 4 more lines")
         var stopped = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]], isCutShort: true)
         stopped.mayHaveSkippedRest = true
         #expect(QueryText.footer(stopped, cap: byDefault, elapsed: .seconds(2)).contains("; any statements after it may not have run"))

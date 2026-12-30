@@ -2,6 +2,7 @@ import DatabaseDriver
 import Foundation
 import MySQLDriver
 import PostgresDriver
+import SQLServerDriver
 import Testing
 @testable import TTYrantUI
 
@@ -105,6 +106,27 @@ import Testing
         try writer.write(script: "AFTER;\n")
         try writer.finish()
         return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// A database with a limit of its own holds what is typed to it, and leaves what was chosen for the others.
+    @Test @MainActor func anInsertHasNoMoreRowsThanTheDatabaseTakes() {
+        let key = "ResultExportRowsPerStatement", before = UserDefaults.standard.object(forKey: "ResultExportRowsPerStatement")
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        func model(_ driver: any DatabaseDriver) -> ExportWizardModel {
+            ExportWizardModel(
+                query: QueryText.exportQuery("select 1", dialect: driver.dialect), source: "", name: "a", driver: driver, insertTable: "t",
+                connect: { throw CancellationError() })
+        }
+        UserDefaults.standard.set(5000, forKey: key)
+        #expect(model(PostgresDriver()).rowsPerStatement == 5000)
+        let limited = model(SQLServerDriver())
+        #expect(limited.rowsPerStatement == 1000)
+        limited.rowsPerStatementText = "4000"
+        limited.settleRowsPerStatement()
+        #expect(limited.rowsPerStatementText == "1000" && UserDefaults.standard.integer(forKey: key) == 5000)
+        limited.rowsPerStatementText = "20"
+        limited.settleRowsPerStatement()
+        #expect(UserDefaults.standard.integer(forKey: key) == 20)
     }
 
     @Test func writesInsertsOfSoManyRowsQuotedForTheDriver() throws {

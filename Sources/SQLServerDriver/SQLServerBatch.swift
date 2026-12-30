@@ -141,6 +141,18 @@ extension SQLServerBatch {
         return !known.contains(first) || mentions(["tran", "transaction", "commit", "rollback", "set", "use", "exec", "execute", "work"])
     }
 
+    /// Whether a statement of it may both change rows and give them back. Stopping
+    /// that one undoes it.
+    var returnsWhatItChanges: Bool { mentions(["output"]) && mentions(["insert", "update", "delete", "merge"]) }
+
+    /// Whether it makes a routine or a view, which is then all it does.
+    var makesModule: Bool {
+        let first = words.prefix(4).map(\.text)
+        guard let start = first.first, start == "create" || start == "alter" else { return false }
+        let kind = first.dropFirst().first { $0 != "or" && $0 != "alter" }
+        return kind.map(["procedure", "proc", "function", "trigger", "view"].contains) ?? false
+    }
+
     /// Whether it may leave something in the session that a new one would not have.
     var mayLeaveSomething: Bool {
         if words.contains(where: { $0.text.hasPrefix("#") }) { return true }

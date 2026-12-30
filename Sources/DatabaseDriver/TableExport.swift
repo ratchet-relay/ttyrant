@@ -9,8 +9,11 @@ public struct InsertSession: Equatable, Sendable {
     /// INSERT, each ended with a semicolon; empty when nothing is needed.
     public var opening: String
     public var closing: String
+    /// The most rows the server takes in one INSERT; nil for no such limit.
+    public var maxRows: Int?
 
-    public init(reading: [String] = [], opening: String = "", closing: String = "") {
+    public init(reading: [String] = [], opening: String = "", closing: String = "", maxRows: Int? = nil) {
+        self.maxRows = maxRows
         self.reading = reading
         self.opening = opening
         self.closing = closing

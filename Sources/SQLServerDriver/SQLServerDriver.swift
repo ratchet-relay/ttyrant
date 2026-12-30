@@ -49,41 +49,67 @@ public struct SQLServerDriver: DatabaseDriver {
         ["master", "model", "msdb", "tempdb"].contains(name.lowercased())
     }
 
-    public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(reading: [], opening: "", closing: "") }
+    public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(maxRows: 1000) }
 
     public func literal(_ value: String?, type: String) -> String {
         guard let value else { return "NULL" }
+        let isNumber = !value.isEmpty && value.utf8.allSatisfy { (0x30...0x39).contains($0) || "+-.eE".utf8.contains($0) }
         switch type.lowercased().prefix(while: { $0.isLetter || $0.isNumber }) {
-        case "tinyint", "smallint", "int", "bigint", "decimal", "numeric", "float", "real", "money", "smallmoney", "bit":
-            if isPlainNumber(value) { return value }
+        // Never as strings: in a statement of several rows one would take the type of the numbers beside it.
+        case "tinyint", "smallint", "int", "bigint", "decimal", "numeric", "money", "smallmoney", "bit":
+            if isNumber { return value }
+        case "float", "real":
+            // With an exponent it is a float, and keeps the sign of -0.
+            if isNumber { return value.lowercased().contains("e") ? value : value + "e0" }
+        case "datetime", "smalldatetime":
+            // With a space the session's DATEFORMAT says which is the day.
+            return Self.quoted(value.replacingOccurrences(of: " ", with: "T"))
         case "binary", "varbinary", "image", "timestamp", "rowversion":
             if value.hasPrefix("0x") { return value }
-        case "char", "varchar", "text", "date", "time", "datetime", "datetime2", "smalldatetime", "datetimeoffset", "uniqueidentifier":
-            if value.allSatisfy(\.isASCII) { return Self.quoted(value) }
+        case "char", "varchar", "text", "date", "time", "datetime2", "datetimeoffset", "uniqueidentifier":
+            if value.utf8.allSatisfy({ $0 < 128 }) { return Self.quoted(value) }
         default: break
         }
-        return "N" + Self.quoted(value)
+        return Self.quoted(value, prefix: "N")
     }
 
-    private static func quoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "''") + "'" }
+    /// A backslash at the end of a line joins it to the next, even in a string, so
+    /// the string is broken there. As pieces it would be cut at 8,000 bytes, but for the cast.
+    private static func quoted(_ value: String, prefix: String = "") -> String {
+        var pieces: [[UInt8]] = [[]]
+        var isAfterBackslash = false
+        for byte in value.escaping(["'": "''"]).utf8 {
+            if isAfterBackslash, byte == 10 || byte == 13 { pieces.append([]) }
+            pieces[pieces.count - 1].append(byte)
+            isAfterBackslash = byte == 0x5C
+        }
+        var literals = pieces.map { "\(prefix)'\(String(decoding: $0, as: UTF8.self))'" }
+        if literals.count > 1 { literals[0] = "cast(\(literals[0]) as \(prefix.lowercased())varchar(max))" }
+        return literals.joined(separator: " + ")
+    }
 
     public func wholeValue(of column: String, type: String) -> String { column }
 
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = withoutSecrets(settings)
-        if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }
+        kept.values["url"] = settings.values["url"].flatMap(Self.withoutPassword)
         return kept
     }
 
-    /// `sqlserver://user:secret@host/db?password=secret` loses both.
-    static func withoutPassword(_ url: String) -> String {
+    /// `sqlserver://user:secret@host/db?password=secret` loses both. Nil for one that
+    /// is not read as it was meant, where the password could be anywhere: a `#`, `/` or `?` in
+    /// it does that, and so does the form JDBC has, `;password=secret`.
+    static func withoutPassword(_ url: String) -> String? {
         guard var parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
             SQLServerDriver().urlSchemes.contains(parts.scheme?.lowercased() ?? "")
-        else { return url }
+        else { return nil }
         parts.password = nil
         parts.queryItems = parts.queryItems?.filter { $0.name.lowercased() != "password" }
         if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
-        return parts.string ?? url
+        guard parts.fragment == nil, let kept = parts.string, !kept.contains(";"),
+            !(parts.percentEncodedPath + (parts.percentEncodedQuery ?? "")).contains("@")
+        else { return nil }
+        return kept
     }
 
     public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
@@ -161,8 +187,12 @@ struct SQLServerEndpoint: Sendable {
     /// `sqlserver://user:password@host:port/database?encrypt=strict&ca-file=/path`.
     private static func values(fromURL url: String) throws -> [String: String] {
         guard let parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
-            SQLServerDriver().urlSchemes.contains(parts.scheme?.lowercased() ?? "")
-        else { throw problem("Not a SQL Server URL. Write it as sqlserver://user@host:port/database.") }
+            SQLServerDriver().urlSchemes.contains(parts.scheme?.lowercased() ?? ""), parts.fragment == nil, !url.contains(";")
+        else {
+            var error = problem("Not a SQL Server URL. Write it as sqlserver://user@host:port/database.")
+            error.hint = "In a password, write # as %23, / as %2F, ? as %3F, @ as %40 and ; as %3B."
+            throw error
+        }
         var values: [String: String] = [:]
         values["host"] = parts.host.flatMap { $0.isEmpty ? nil : $0 }
         values["port"] = parts.port.map(String.init)
@@ -171,9 +201,16 @@ struct SQLServerEndpoint: Sendable {
         let path = parts.path.drop { $0 == "/" }
         values["database"] = path.isEmpty ? nil : String(path)
         for item in parts.queryItems ?? [] {
-            guard let value = item.value, !value.isEmpty else { continue }
             let name = item.name.lowercased()
-            if ["encrypt", "ca-file", "password"].contains(name) { values[name] = value }
+            guard ["database", "encrypt", "ca-file", "password"].contains(name) else {
+                throw problem("\(item.name) in the URL is not known. It can have database, encrypt and ca-file.")
+            }
+            guard let value = item.value, !value.isEmpty else { continue }
+            if name == "database", let instance = values["database"] {
+                // Other clients have the database here, and an instance where ours is.
+                throw problem("The URL names a database twice, \(instance) and \(value). A named instance cannot be looked up: give its port.")
+            }
+            values[name] = value
         }
         return values
     }

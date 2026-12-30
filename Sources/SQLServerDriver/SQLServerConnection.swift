@@ -49,6 +49,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private struct Session {
         var transactions = 0
         var options = 0
+        /// Where names without a schema land: the user's own, which a session cannot change.
+        var schema: String?
 
         var endsTransactionWhenStopped: Bool { options & 16384 != 0 }
         var opensTransactions: Bool { options & 2 != 0 }
@@ -67,10 +69,11 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// Counts the batches sent, so that a stop that waits reaches only its own.
     private var batchNumber = 0
 
-    /// SQL Server 2025 puts off a stop that comes within some 1 ms of its batch
-    /// until the batch is done (measured; 2022 does not), and the library sends only one.
-    /// So none is sent sooner after the batch than this.
-    private static let grace = Duration.milliseconds(50)
+    /// SQL Server 2025 puts off a stop that comes before the batch has begun
+    /// until the batch is done; 2022 does not. A second one does not help, and its answer is
+    /// taken for the next query's. So none is sent sooner after the batch than this.
+    /// Measured on a busy server: 1 in 220 was lost at 50 ms, none of 6,600 at 100 ms or more.
+    private static let grace = Duration.milliseconds(250)
 
     let summary: String
     let database: String?
@@ -100,7 +103,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         set ansi_nulls, ansi_padding, ansi_warnings, arithabort, concat_null_yields_null, quoted_identifier, ansi_null_dflt_on on;
         set numeric_roundabort, implicit_transactions, cursor_close_on_commit off;
         set textsize 2147483647;
-        select cast(serverproperty('ProductVersion') as varchar(40)), cast(serverproperty('EngineEdition') as int), db_name(), @@options
+        select cast(serverproperty('ProductVersion') as varchar(40)), cast(serverproperty('EngineEdition') as int), db_name(), @@options, schema_name()
         """
 
     init(_ endpoint: SQLServerEndpoint) throws {
@@ -115,12 +118,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             connection = nil
             throw error
         }
-        guard row.count == 4 else {
+        guard row.count == 5 else {
             dbclose(opened)
             connection = nil
             throw DatabaseError(kind: .connection, message: "The server did not say what it is.")
         }
         session.options = row[3].flatMap(Int.init) ?? 0
+        session.schema = row[4]
         database = row[2]
         summary = "\(endpoint.user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
     }
@@ -141,9 +145,11 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     // MARK: What the app asks
 
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
-        try await withTaskCancellationHandler {
-            try await onQueue { try self.runScript(sql, rowLimit: rowLimit) }
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue { try self.runScript(sql, rowLimit: rowLimit, stop) }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
@@ -201,6 +207,16 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    func currentSchema() async -> String? { try? await onQueue { self.session.schema } }
+
+    /// Only the one names land in, as no other can be chosen.
+    func schemas() async throws -> [String] { await currentSchema().map { [$0] } ?? [] }
+
+    func setSchema(_ name: String) async throws {
+        guard let schema = await currentSchema(), schema != name else { return }
+        throw DatabaseError(kind: .query, message: "SQL Server cannot change the schema of a session. Names without one are in \(schema).")
+    }
+
     func isInTransaction() async -> Bool {
         (try? await onQueue { self.connection != nil && self.session.transactions > 0 }) ?? false
     }
@@ -223,9 +239,10 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         _ sql: String, batchSize: Int, limit: Int?,
         handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
     ) async throws {
+        let stop = StopRequest()
         try await withTaskCancellationHandler {
             do {
-                let columns = try await onQueue { try self.startFetch(sql) }
+                let columns = try await onQueue { try self.startFetch(sql, stop) }
                 var handed = 0
                 while true {
                     try Task.checkCancellation()
@@ -241,6 +258,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             }
             try await onQueue { self.endFetch() }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
@@ -261,10 +279,19 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private static let lost = DatabaseError(kind: .connection, message: "The connection to the server was lost.")
 
-    private func start() {
+    /// The same, when the server said why.
+    private static func lost(_ reason: DatabaseError?) -> DatabaseError {
+        guard var error = reason else { return lost }
+        error.kind = .connection
+        error.detail = lost.message
+        return error
+    }
+
+    /// `stop` is made before `cancel` is called, so one that came too early to find this running is seen here.
+    private func start(_ stop: StopRequest) {
         lock.withLock {
             isRunning = true
-            userCanceled = false
+            userCanceled = stop.isMade
             sentAt = nil
         }
     }
@@ -286,7 +313,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
     }
 
-    private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+    private func runScript(_ sql: String, rowLimit: Int, _ stop: StopRequest) throws -> [QueryResult] {
         let connection = try open()
         // The library would send only what is before it.
         guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
@@ -297,7 +324,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         var wasStopped = false
         var ran: [SQLServerBatch] = []
 
-        start()
+        start(stop)
         script: for (index, batch) in batches.enumerated() {
             ran.append(batch)
             for turn in 0..<batch.count {
@@ -305,7 +332,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                     problem = canceled([])
                     break script
                 }
-                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: stoppingEndsTransaction(ran))
+                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: batch.returnsWhatItChanges || stoppingEndsTransaction(ran))
                 results += outcome.results
                 if let error = outcome.error {
                     problem = error
@@ -338,6 +365,11 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if wasStopped, lostTransaction, let last = results.indices.last, !ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
             results[last].messages.append(ServerMessage(level: .warning, text: "Stopping at the row limit rolled back the open transaction."))
         }
+        // Without a COMMIT in it, the script was going to leave it open.
+        if wasStopped, session.transactions > before.transactions, let last = results.indices.last, ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
+            results[last].messages.append(ServerMessage(
+                level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back."))
+        }
         return results.isEmpty ? [QueryResult(status: "Done")] : results
     }
 
@@ -352,8 +384,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     private func readSession(_ connection: OpaquePointer) {
-        guard let row = try? Self.ask("select @@trancount, @@options", connection, said).last, row.count == 2 else { return }
-        session = Session(transactions: row[0].flatMap(Int.init) ?? 0, options: row[1].flatMap(Int.init) ?? 0)
+        guard let row = try? Self.ask("select @@trancount, @@options, schema_name()", connection, said).last, row.count == 3 else { return }
+        session = Session(transactions: row[0].flatMap(Int.init) ?? 0, options: row[1].flatMap(Int.init) ?? 0, schema: row[2])
     }
 
     private struct Outcome {
@@ -389,6 +421,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private func send(_ batch: SQLServerBatch, _ connection: OpaquePointer, rowLimit: Int, readsToEnd: Bool) -> Outcome {
         var outcome = Outcome()
+        /// Why the connection was lost, if it was.
+        var lastError: DatabaseError?
         /// Messages from before the first result.
         var early: [ServerMessage] = []
 
@@ -398,6 +432,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             for message in said.takeMessages() {
                 let isError = message.severity > 10
                 hasFailed = hasFailed || isError
+                if isError { lastError = Self.error(message, in: batch) }
                 if isError, outcome.error == nil {
                     outcome.error = Self.error(message, in: batch)
                     continue
@@ -463,7 +498,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if isCanceled {
             outcome.error = canceled([])
         } else if dbdead(connection) != 0 {
-            outcome.error = Self.lost
+            outcome.error = Self.lost(lastError)
         } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) }) {
             outcome.error = DatabaseError(kind: .query, message: failed.text, code: String(failed.number))
         }
@@ -474,10 +509,10 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private static let variantProblem = "sql_variant values cannot be shown. Use CAST to give them a type."
 
     private static func error(_ message: Said.Message, in batch: SQLServerBatch) -> DatabaseError {
-        var error = DatabaseError(kind: .query, message: message.text, code: String(message.number))
+        // The server ends the session after one of severity 20 or more.
+        var error = DatabaseError(kind: message.severity >= 20 ? .connection : .query, message: message.text, code: String(message.number))
         // One in a routine that the batch makes has its line in the batch, and the routine's name.
-        let isMade = ["create", "alter"].contains(batch.words.first?.text)
-        if message.procedure.isEmpty || isMade {
+        if message.procedure.isEmpty || batch.makesModule {
             error.position = batch.position(line: message.line, message: message.text).map { $0 + batch.offset }
         } else {
             error.detail = "In \(message.procedure), line \(message.line)."
@@ -535,7 +570,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     // MARK: Fetching
 
-    private func startFetch(_ sql: String) throws -> [QueryResult.Column] {
+    private func startFetch(_ sql: String, _ stop: StopRequest) throws -> [QueryResult.Column] {
         let connection = try open()
         if let refusal = SQLServerBatch.refusal(toRead: sql) { throw DatabaseError(kind: .query, message: refusal) }
         guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
@@ -543,7 +578,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         guard session.transactions == 0 else { throw DatabaseError(kind: .query, message: "A query cannot be exported in an open transaction.") }
         _ = try Self.ask("begin transaction", connection, said)
         isFetching = true
-        start()
+        start(stop)
         guard dispatch(sql, connection) else { throw canceled([]) }
         while true {
             let code = dbresults(connection)
@@ -567,12 +602,16 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private func checkFetch(_ connection: OpaquePointer, _ sql: String?) throws {
         if isCanceled { throw canceled([]) }
-        if dbdead(connection) != 0 { throw Self.lost }
-        guard let failed = said.takeMessages().first(where: { $0.severity > 10 }) else { return }
+        let errors = said.takeMessages().filter { $0.severity > 10 }
+        let isLost = dbdead(connection) != 0
+        guard let failed = isLost ? errors.last : errors.first else {
+            if isLost { throw Self.lost }
+            return
+        }
         let batch = SQLServerBatch(text: sql ?? "", offset: 0, count: 1, words: [])
         var error = Self.error(failed, in: batch)
         if sql == nil { error.position = nil }
-        throw error
+        throw isLost ? Self.lost(error) : error
     }
 
     private func endFetch() {

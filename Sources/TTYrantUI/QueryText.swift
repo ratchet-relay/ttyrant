@@ -111,13 +111,23 @@ enum QueryText {
             parts.append(result.status.isEmpty ? "Done" : result.status)
         }
         parts.append(time(elapsed))
-        return ([parts.joined(separator: " · ")] + messageLines(result.messages)).joined(separator: "\n")
+        return ([parts.joined(separator: " · ")] + messageLines(result.messages, room: footerLines - 1)).joined(separator: "\n")
     }
 
-    /// What the server said, as many lines as fit under the grid.
-    private static func messageLines(_ messages: [ServerMessage]) -> [String] {
+    /// The same for an error, with what the server said besides it: the error stands where a result would show that.
+    static func footer(_ error: DatabaseError, in sql: String, after before: String) -> String {
+        let text = describe(error, in: sql, after: before)
+        let used = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+        let said = messageLines(error.resultsBefore.flatMap(\.messages), room: max(footerLines - used, 2))
+        return ([text] + said).joined(separator: "\n")
+    }
+
+    /// The most lines under the grid.
+    static let footerLines = 9
+
+    /// What the server said, in as many lines as there is room for.
+    private static func messageLines(_ messages: [ServerMessage], room most: Int) -> [String] {
         let lines = messages.flatMap { $0.text.split(whereSeparator: \.isNewline).map(String.init) }
-        let most = 8
         guard lines.count > most else { return lines }
         return lines.prefix(most - 1) + ["and \((lines.count - most + 1).formatted()) more lines"]
     }

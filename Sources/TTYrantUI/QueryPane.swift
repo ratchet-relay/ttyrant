@@ -946,7 +946,7 @@ final class QueryPane: NSObject, Pane {
             relayoutBottom()
             grid.show(nil)
         }
-        say(QueryText.describe(error, in: sql, after: before))
+        say(QueryText.footer(error, in: sql, after: before))
         if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
             dropConnection()
@@ -1546,7 +1546,7 @@ final class QueryPane: NSObject, Pane {
         resultPicker.target = self
         resultPicker.action = #selector(showPickedResult)
         resultPicker.setContentHuggingPriority(.required, for: .horizontal)
-        footer.maximumNumberOfLines = 6
+        footer.maximumNumberOfLines = QueryText.footerLines
         footer.isSelectable = true
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.lineBreakMode = .byTruncatingMiddle

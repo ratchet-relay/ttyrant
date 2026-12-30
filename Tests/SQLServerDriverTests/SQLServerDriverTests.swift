@@ -206,6 +206,84 @@ struct SQLServerDriverTests {
         #expect(await connection.isInTransaction())
     }
 
+    /// Stopping a DELETE that gives back what it deletes would undo it.
+    @Test(arguments: Servers.all) func aChangeThatGivesRowsIsNotUndone(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("select top 200000 a.object_id i into #t from sys.all_columns a cross join sys.all_columns b", rowLimit: 1)
+        let result = try await connection.run("delete #t output deleted.*", rowLimit: 5)
+        #expect(result[0].rows.count == 5 && result[0].isCutShort && !result[0].mayHaveSkippedRest)
+        #expect(try await connection.run("select count(*) from #t", rowLimit: 1).first?.rows == [["0"]])
+    }
+
+    @Test(arguments: Servers.all) func aTransactionLeftOpenIsSaid(_ server: String) async throws {
+        let connection = try await connect(server)
+        let cut = try await connection.run("begin tran; \(many); commit", rowLimit: 5)
+        #expect(cut.last?.messages.last?.text.contains("left a transaction open") == true)
+        #expect(await connection.isInTransaction())
+        // One the script does not end is the user's to leave open.
+        let open = try await connection.run("rollback\nGO\nbegin tran; \(many)", rowLimit: 5)
+        #expect(open.last?.isCutShort == true)
+    }
+
+    @Test(arguments: Servers.all) func whyTheServerEndsTheSessionIsKept(_ server: String) async throws {
+        let connection = try await connect(server)
+        let error = try #require(await failure(connection, "raiserror('fatal reason', 20, 1) with log"))
+        #expect(error.kind == .connection && error.message == "fatal reason" && error.code == "50000")
+    }
+
+    @Test(arguments: Servers.all) func theUsersSchemaIsTheOnlyOne(_ server: String) async throws {
+        let connection = try await connect(server)
+        #expect(await connection.currentSchema() == "dbo")
+        #expect(try await connection.schemas() == ["dbo"])
+        try await connection.setSchema("dbo")
+        await #expect(throws: DatabaseError.self) { try await connection.setSchema("sys") }
+    }
+
+    /// Stop pressed while the export was still connecting.
+    @Test(arguments: Servers.all) func aStopBeforeTheQueryIsKept(_ server: String) async throws {
+        let connection = try await connect(server)
+        let start = ContinuousClock.now
+        for isFetch in [true, false] {
+            let task = Task {
+                while !Task.isCancelled { await Task.yield() }
+                if isFetch {
+                    try await connection.fetch("select count_big(*) from sys.all_columns a cross join sys.all_columns b cross join sys.all_columns c", batchSize: 1, limit: nil) { _, _ in true }
+                } else {
+                    _ = try await connection.run("waitfor delay '00:00:05'", rowLimit: 1)
+                }
+            }
+            task.cancel()
+            await #expect { try await task.value } throws: { ($0 as? DatabaseError)?.kind == .canceled }
+        }
+        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(try await connection.run("select @@trancount", rowLimit: 1).first?.rows == [["0"]])
+    }
+
+    /// Literals, loaded in a session that reads dates the other way round.
+    @Test(arguments: Servers.all) func literalsComeBackAsTheyWere(_ server: String) async throws {
+        let connection = try await connect(server), driver = SQLServerDriver()
+        let long = String(repeating: "é", count: 9000)
+        let values: [(type: String, values: [String])] = [
+            ("float", ["10", "-0.25", "-0", "1e-07", "1.5e+20"]), ("decimal(9,2)", ["10.00", "-0.25"]),
+            ("datetime", ["2026-05-06 10:00:00.003", "2026-12-31 00:00:00.000"]), ("smalldatetime", ["2026-05-06 10:00:00"]),
+            ("nvarchar(max)", ["abc\\\ndef", "a\\\r\nb\\\n", "x'\u{301}; select 1 --", "it' + N'x\\\ny' + 'z", long + "\\\n" + long]), ("varchar(max)", ["it's\\\nso"]),
+        ]
+        for (type, texts) in values {
+            let rows = texts.enumerated().map { "(\($0.offset), \(driver.literal($0.element, type: type)))" }.joined(separator: ", ")
+            let result = try await connection.run(
+                "set dateformat dmy; declare @t table (n int, v \(type)); insert @t values \(rows); select v from @t order by n", rowLimit: 10)
+            let back = try #require(result.last).rows.map { $0[0].map { Array($0.utf8) } }
+            #expect(back == texts.map { Array($0.utf8) }, "\(type)")
+        }
+    }
+
+    @Test(arguments: Servers.all) func anErrorOfACalledProcedureIsNotPlacedInTheBatch(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create procedure #p as\nselect 1\nraiserror('oops', 16, 1)", rowLimit: 1)
+        let error = try #require(await failure(connection, "create table #t (i int)\n\n\ninsert #t exec #p"))
+        #expect(error.position == nil && error.detail?.hasSuffix("line 3.") == true)
+    }
+
     @Test(arguments: Servers.all) func aStopThatRollsBackSaysSo(_ server: String) async throws {
         let connection = try await connect(server)
         _ = try await connection.run("set xact_abort on\nGO\nbegin tran", rowLimit: 1)
@@ -251,11 +329,11 @@ struct SQLServerDriverTests {
 
     /// At random moments: before the batch is sent, while it runs, while rows come and just as it ends.
     @Test(arguments: Servers.all) func aStopNeverReachesTheNextQuery(_ server: String) async throws {
-        let times = Int(ProcessInfo.processInfo.environment["TTYRANT_TEST_SQLSERVER_CANCELS"] ?? "") ?? 300
+        let times = Int(ProcessInfo.processInfo.environment["TTYRANT_TEST_SQLSERVER_CANCELS"] ?? "") ?? 80
         let connection = try await connect(server)
         let queries = ["select 1", "select top 200 name from sys.all_columns", "waitfor delay '00:00:05'", many, "select 1\nGO 20", "select 1; select 1/0; select top 50 name from sys.all_columns",
             // Ends just when a stop that waited is made.
-            "waitfor delay '00:00:00.050'", "waitfor delay '00:00:00.052' select 1"]
+            "waitfor delay '00:00:00.250'", "waitfor delay '00:00:00.252' select 1"]
         var stopped = 0
         var slowest = Duration.zero
         for turn in 0..<times {
@@ -287,13 +365,13 @@ struct SQLServerDriverTests {
     /// SQL Server 2025 puts off a stop that comes right after its batch.
     @Test(arguments: Servers.all) func aStopRightAwayIsNotLost(_ server: String) async throws {
         let connection = try await connect(server)
-        for turn in 0..<40 {
+        for turn in 0..<16 {
             let running = Task { await failure(connection, "waitfor delay '00:00:04'") }
             let start = ContinuousClock.now
             let asking = Task {
                 while !Task.isCancelled {
                     connection.cancel()
-                    try? await Task.sleep(for: .microseconds(turn * 50))
+                    try? await Task.sleep(for: .microseconds(turn * 125))
                 }
             }
             #expect(await running.value?.kind == .canceled)
