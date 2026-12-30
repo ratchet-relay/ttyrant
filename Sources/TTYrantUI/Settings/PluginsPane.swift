@@ -160,7 +160,7 @@ struct PluginInstallSheet: View {
         Label {
             Text(text)
         } icon: {
-            IconView(.warning, size: 13).foregroundStyle(Color.dialogPart(.warning))
+            IconView(.warning, size: 13).foregroundStyle(Color.part(.warning))
         }
         .fontWeight(.medium)
     }
@@ -395,7 +395,7 @@ private struct AbilityList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("•").foregroundStyle(.secondary)
                     Text(ability)
-                    if let former, !former.contains(ability) { Text("New").font(.caption.bold()).foregroundStyle(Color.dialogPart(.warning)) }
+                    if let former, !former.contains(ability) { Text("New").font(.caption.bold()).foregroundStyle(Color.part(.warning)) }
                 }
             }
         }

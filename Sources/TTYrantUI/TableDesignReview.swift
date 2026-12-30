@@ -129,7 +129,7 @@ struct TableDesignReviewSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(model.warnings, id: \.self) { Label($0, icon: .warning) }
                 }
-                .foregroundStyle(Color.dialogPart(.warning))
+                .foregroundStyle(Color.part(.warning))
                 .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
@@ -149,7 +149,7 @@ struct TableDesignReviewSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let failure = model.failure {
                 Label(failure, icon: .error)
-                    .foregroundStyle(Color.dialogPart(.failure))
+                    .foregroundStyle(Color.part(.failure))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }

@@ -215,7 +215,7 @@ final class DockAreaView: NSView {
             (place.edge == .right ? rightStrip : leftStrip).addSubview(line)
         }
         dropLine.wantsLayer = true
-        dropLine.layer?.backgroundColor = NSColor.part(.accent).cgColor
+        dropLine.layer?.backgroundColor = NSColor.part(.accent, on: .border).cgColor
         dropLine.layer?.cornerRadius = 1
         paintChrome()
     }
@@ -228,7 +228,7 @@ final class DockAreaView: NSView {
         frameLayer.fillColor = ChromeColors.shared.border.cgColor
         buttons.values.forEach { $0.refresh() }
         separators.values.forEach { $0.layer?.backgroundColor = NSColor.part(.separator, on: .border).cgColor }
-        dropLine.layer?.backgroundColor = NSColor.part(.accent).cgColor
+        dropLine.layer?.backgroundColor = NSColor.part(.accent, on: .border).cgColor
         outline()
         bottomTabs.refresh()
     }
@@ -265,7 +265,7 @@ final class DockAreaView: NSView {
 
     /// Puts a count on a panel's button in the strip, in `color`; zero
     /// takes it off.
-    func setBadge(_ count: Int, color: NSColor = NSColor.part(.unread), panel: String) {
+    func setBadge(_ count: Int, color: NSColor = NSColor.part(.unread, on: .border), panel: String) {
         buttons[panel]?.badge = count
         buttons[panel]?.badgeColor = color
     }
@@ -658,7 +658,7 @@ private final class DockStripButton: NSView {
         }
     }
     /// The color behind the count.
-    var badgeColor = NSColor.part(.unread) {
+    var badgeColor = NSColor.part(.unread, on: .border) {
         didSet {
             badgeLabel.layer?.backgroundColor = badgeColor.cgColor
             badgeLabel.textColor = badgeColor.textOver
@@ -922,7 +922,7 @@ private final class DockDividerView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard isHovered || grab != nil else { return }
-        NSColor.part(.accent).setFill()
+        NSColor.part(.accent, on: .border).setFill()
         let inset = DockAreaView.islandRadius
         let line =
             axis == .vertical
