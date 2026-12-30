@@ -62,7 +62,7 @@
  
  	return SUCCEED;
  }
-@@ -8416,3 +8420,46 @@
+@@ -8416,3 +8420,57 @@
  	return rc; /* not reached */
  }
  
@@ -99,15 +99,26 @@
 +}
 +
 +/**
-+ * Asks the server to stop, from any thread while another one waits in dbsqlok,
-+ * dbresults or dbnextrow. It only sends: the other thread reads the answer, and
-+ * calls dbcancel before it uses the connection again.
++ * Asks the server to stop, from another thread while one is in dbsqlok,
++ * dbresults or dbnextrow. It only marks the connection and wakes the reader;
++ * that thread sends the attention at its next read and reads the acknowledgment.
++ * Before the next query, wait until this has returned and then call dbcancel:
++ * a request that comes just as the query ends would cancel the next one.
 + */
 +RETCODE
 +dbrequestcancel(DBPROCESS * dbproc)
 +{
++	TDSSOCKET *tds;
++
 +	CHECK_CONN(FAIL);
-+	return TDS_FAILED(tds_send_cancel(dbproc->tds_socket)) ? FAIL : SUCCEED;
++	tds = dbproc->tds_socket;
++	/* Not tds_send_cancel: it can write from this thread, and a dbcancel in the
++	 * reading thread meanwhile leaves results pending or sends a second attention. */
++	if (tds->state != TDS_IDLE) {
++		__sync_bool_compare_and_swap(&tds->in_cancel, 0, 1);
++		tds_wakeup_send(&tds->conn->wakeup, 1);
++	}
++	return SUCCEED;
 +}
 --- a/src/tds/config.c
 +++ b/src/tds/config.c
