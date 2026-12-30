@@ -11,6 +11,7 @@
 CVE-2026-72896 Only for code that sets a CCM cipher's IV length, tag length or L after its key (EVP_CIPHER_CTX_ctrl). OpenSSL's TLS does not, by the advisory. libpq and Connector/C call no EVP cipher function (nm -u on the two .a files), and no code of ours calls OpenSSL. To be fixed in 3.5.11: update then.
 
 # Sparkle
+GHSA-x8vx-9cjg-vr2f Only when Autoupdate has no Team ID. Ours is signed with the Developer ID (Tools/sign-sparkle.sh), so Sparkle refuses clients of any other team.
 GHSA-gp69-q8j4-86h7 Fixed in Sparkle 2.11.1.
 GHSA-rw5q-p75w-q253 Fixed in Sparkle 2.11.0.
 GHSA-gcjm-h3jh-p2vc Only for updates shipped as a package. Ours is the app in a disk image (Tools/appcast.sh).
