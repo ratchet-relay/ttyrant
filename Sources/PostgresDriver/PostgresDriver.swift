@@ -89,7 +89,7 @@ public struct PostgresDriver: DatabaseDriver {
                 .init(id: "owner", label: "Owner"), .init(id: "template", label: "Template"),
                 .init(id: "encoding", label: "Encoding"), .init(id: "locale", label: "Locale", isLongList: true),
             ],
-            planning: PlanSupport(parameters: .anyValue), hasTableStatistics: true)
+            planning: PlanSupport(parameters: .anyValue), hasTableStatistics: true, hasTableList: true)
     }
 
     /// All with VERBOSE, or the server has nothing to say.

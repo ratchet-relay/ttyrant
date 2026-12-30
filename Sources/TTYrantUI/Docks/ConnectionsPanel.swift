@@ -183,6 +183,8 @@ final class ConnectionsPanelModel: HistoryPanel {
     @ObservationIgnored var onDeleteSavedQuery: (SavedQuery) -> Void = { _ in }
     /// A connection's id, its database, the schema if the table has one, and the table.
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
+    /// A connection's id, its database, and the schema if it has them, whose tables to list.
+    @ObservationIgnored var onListTables: (String, String?, String?) -> Void = { _, _, _ in }
     /// A connection's id, its database, and the object whose DDL to show.
     @ObservationIgnored var onViewDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// The same, to copy it.

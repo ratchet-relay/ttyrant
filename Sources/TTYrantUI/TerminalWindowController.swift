@@ -242,6 +242,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onDuplicateSavedQuery = { [weak self] in self?.duplicateSavedQuery($0) }
         connectionsModel.onDeleteSavedQuery = { [weak self] in self?.deleteSavedQuery($0) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
+        connectionsModel.onListTables = { [weak self] in self?.openTableList($0, database: $1, schema: $2) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onCopyDDL = { [weak self] in self?.copyDDL($0, database: $1, of: $2) }
         connectionsModel.onRenameTable = { [weak self] in
@@ -917,6 +918,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             text: QueryText.preview(schema: schema, table: table, in: dialect), runs: true)
     }
 
+    /// The tables of a schema in a tab, or the tab that already has them.
+    func openTableList(_ connection: String, database: String?, schema: String?) {
+        let place = TableListPlace(connection: connection, database: database, schema: schema)
+        if reveal(tableList: place) || app?.reveal(tableList: place) == true { return }
+        open(TableListPane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance()))
+    }
+
+    /// Brings forward the tab that lists these tables, if this window has it.
+    func reveal(tableList place: TableListPlace) -> Bool {
+        guard let id = panes.first(where: { ($0.value as? TableListPane)?.place == place })?.key else { return false }
+        return reveal(id)
+    }
+
     /// New in one of the Connections panel's folders: a statement to fill
     /// in, in a new query tab. It does not run by itself.
     func openTemplate(_ connection: String, database: String?, schema: String?, creating kind: CatalogObject.Kind) {
@@ -958,6 +972,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             }
             macro.model.onNamesNeeded = { [weak self] in
                 self?.connectionsModel.reveal($0, database: $1, named: [], current: nil)
+            }
+        }
+        if let tables = pane as? TableListPane {
+            let place = tables.place
+            tables.menu = { [weak self] in
+                self?.connectionsModel.menu(for: $0, on: place.connection, database: place.database, $1) ?? []
+            }
+            tables.onOpenTable = { [weak self] in
+                self?.openTable(place.connection, database: place.database, schema: $0.schema, table: $0.name)
+            }
+            tables.onRename = { [weak self] in
+                await self?.renameTable(place.connection, database: place.database, table: $0, to: $1) ?? false
             }
         }
         if let edited = pane as? any ReviewedPane {
@@ -1511,6 +1537,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
         {
             return ddl
+        }
+        if was?.kind == TableListPane.kind,
+            let tables = TableListPane(
+                settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        {
+            return tables
         }
         // A pane saved as a kind this build does not know, by a later one,
         // comes back as a shell in its place so the tabs and splits stay as
@@ -2485,6 +2517,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if panes[tab.activePane] is TableDesignPane { return .design }
         if panes[tab.activePane] is RoutinePane { return .routine }
         if panes[tab.activePane] is DDLPane { return .ddl }
+        if panes[tab.activePane] is TableListPane { return .tableList }
         if panes[tab.activePane] is MacroPane { return .macro }
         if panes[tab.activePane] is SubagentPane { return .subagent }
         guard let query = panes[tab.activePane] as? QueryPane else { return .terminal }

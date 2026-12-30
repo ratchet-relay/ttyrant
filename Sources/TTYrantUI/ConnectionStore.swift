@@ -129,6 +129,10 @@ final class ConnectionStore {
     /// without databases); missing means not asked for yet.
     private(set) var catalogs: [String: [String: Catalog]] = [:]
 
+    /// Bumped by each change made to a database from here, and each time its
+    /// catalog is read again, by connection id, then database.
+    private var revisions: [String: [String: Int]] = [:]
+
     @ObservationIgnored let registry: DriverRegistry
     /// The queries saved with each connection's databases.
     @ObservationIgnored let queries: SavedQueryStore
@@ -416,6 +420,18 @@ final class ConnectionStore {
         try await look(id, database: database) { try await $0.statistics(of: table) }
     }
 
+    /// The tables of a schema, with their sizes and what else the driver says of each.
+    func tables(_ id: String, database: String?, schema: String?) async throws -> TableList {
+        try await look(id, database: database) { try await $0.tables(inSchema: schema) }
+    }
+
+    /// Another number each time a database may hold something else than before.
+    func revision(_ id: String, database: String?) -> Int { revisions[id]?[database ?? Self.onlyDatabase] ?? 0 }
+
+    private func noteChange(_ id: String, database: String?) {
+        revisions[id, default: [:]][database ?? Self.onlyDatabase, default: 0] += 1
+    }
+
     /// How a statement would be run, with unqualified names in `schema` first.
     func plan(
         _ id: String, database: String?, schema: String?, _ sql: String, values: [SampleValue] = []
@@ -643,6 +659,7 @@ final class ConnectionStore {
             incoming.finish()
             await reading.value
         }
+        noteChange(id, database: database)
     }
 
     /// Gives a table another name. The tree has it at once, before the
@@ -808,6 +825,7 @@ final class ConnectionStore {
     private func reread(
         _ id: String, database: String?, on connection: @escaping @MainActor () async throws -> any DatabaseConnection
     ) {
+        noteChange(id, database: database)
         let attempt = attempts[id]
         let key = database ?? Self.onlyDatabase
         lastReread += 1

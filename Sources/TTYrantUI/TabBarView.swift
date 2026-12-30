@@ -11,6 +11,7 @@ struct TabBarItem: Equatable {
         case design
         case view
         case ddl
+        case tableList
         case subagent
         case routine
         case macro
@@ -49,6 +50,7 @@ extension TabBarItem.Kind {
         case .design: "Table"
         case .view: "View"
         case .ddl: "DDL"
+        case .tableList: "Tables"
         case .subagent: "Subagent"
         case .routine: "Function"
         case .macro: "Macro"
@@ -64,6 +66,7 @@ extension TabBarItem.Kind {
         case .design: .table
         case .view: .pictureInPicture
         case .ddl: .document
+        case .tableList: .list
         case .subagent: .stack
         case .routine: .function
         case .macro: .play

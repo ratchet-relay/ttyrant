@@ -13,6 +13,14 @@ struct ConnectionsMenuItem {
         case refresh = "r"
         /// Command-Delete, as in every panel.
         case delete = "\u{8}"
+
+        /// Nil for a key that is none of them.
+        init?(_ event: NSEvent) {
+            guard let chord = KeyChord(event: event), chord.modifiers == .command else { return nil }
+            if [51, 117].contains(event.keyCode) { self = .delete; return }
+            guard chord.key.count == 1, let key = chord.key.first else { return nil }
+            self.init(rawValue: key)
+        }
     }
 
     enum Action {
@@ -59,7 +67,8 @@ extension ConnectionsPanelModel {
                 ]
             case .folder(let folder, _):
                 [
-                    creatable(in: folder, database: row.database, schema: row.schema, on: row.connection).map { new($0, row) }
+                    (folder == .tables ? tableList(row) : [])
+                        + creatable(in: folder, database: row.database, schema: row.schema, on: row.connection).map { new($0, row) }
                         + [newQuery(row)],
                     [refresh(row)],
                 ]
@@ -135,7 +144,7 @@ extension ConnectionsPanelModel {
         // With schemas, a table is created in one of those.
         let makesTables = !hasSchemas(id) && creatable(in: .tables, database: name, schema: nil, on: id).contains(.table)
         return [
-            [newQuery(row)] + (makesTables ? [new(.table, row)] : []),
+            [newQuery(row)] + (hasSchemas(id) ? [] : tableList(row)) + (makesTables ? [new(.table, row)] : []),
             canDrop(database: name, on: id) ? [.init("Drop Database…", .delete) { self.onDropDatabase(id, name) }] : [],
             [copyName(row)],
             [
@@ -147,8 +156,21 @@ extension ConnectionsPanelModel {
         ]
     }
 
+    /// The menu a table has in the tree, for a list of them that opens,
+    /// renames and refreshes in its own way.
+    func menu(
+        for table: CatalogObject, on id: String, database: String?, _ own: TableListPane.RowActions
+    ) -> [[ConnectionsMenuItem]] {
+        let node = CatalogNode(name: table.name, kind: table.kind.rawValue)
+        let row = ConnectionsRow(
+            id: "", depth: 0, connection: id, database: database, schema: table.schema, content: .object(node))
+        return objectMenu(row, node, own).filter { !$0.isEmpty }
+    }
+
     /// Of a table, a view, a function or a procedure.
-    private func objectMenu(_ row: ConnectionsRow, _ node: CatalogNode) -> [[ConnectionsMenuItem]] {
+    private func objectMenu(
+        _ row: ConnectionsRow, _ node: CatalogNode, _ own: TableListPane.RowActions? = nil
+    ) -> [[ConnectionsMenuItem]] {
         guard let object = CatalogObject(node, schema: row.schema) else { return [[copy(row)], [refresh(row)]] }
         let (id, database) = (row.connection, row.database)
         let isTable = CatalogFolder.tables.kinds.contains(object.kind)
@@ -156,7 +178,9 @@ extension ConnectionsPanelModel {
         let kind: CatalogObject.Kind = object.kind.isRoutine ? object.kind : isTable ? .table : .view
 
         var first: [ConnectionsMenuItem] = []
-        if !object.kind.isRoutine { first.append(.init(isTable ? "Open Table" : "Open View") { self.activate(row) }) }
+        if !object.kind.isRoutine {
+            first.append(.init(isTable ? "Open Table" : "Open View") { own.map { $0.open() } ?? self.activate(row) })
+        }
         if canDesign(object, database: database, on: id) {
             first.append(.init("Design Table…", .edit) { self.onDesignTable(id, database, object) })
         }
@@ -176,7 +200,7 @@ extension ConnectionsPanelModel {
         let changes = canChange ? TableChange.choices(for: object.kind) : []
         return [
             first,
-            isTable && canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
+            isTable && canChange ? [.init("Rename") { own.map { $0.rename() } ?? self.beginRenaming(row, object) }] : [],
             changes.map { change in
                 .init(change.title(for: object.kind), change == .drop ? .delete : nil) {
                     self.onChangeTable(id, database, object, change)
@@ -185,7 +209,7 @@ extension ConnectionsPanelModel {
             duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)])
                 + (isTable && canChange ? maintain(row, object) : []),
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],
-            [refresh(row)],
+            [own.map { own in .init("Refresh", .refresh) { own.refresh() } } ?? refresh(row)],
         ]
     }
 
@@ -193,6 +217,12 @@ extension ConnectionsPanelModel {
 
     private func newQuery(_ row: ConnectionsRow) -> ConnectionsMenuItem {
         .init("New Query") { self.onOpenQuery(row.connection, row.database, row.schema) }
+    }
+
+    /// Of the schema the row is in, or of its database where there are none.
+    private func tableList(_ row: ConnectionsRow) -> [ConnectionsMenuItem] {
+        guard store.saved.connection(row.connection).flatMap(store.driver)?.capabilities.hasTableList == true else { return [] }
+        return [.init("Table List") { self.onListTables(row.connection, row.database, row.schema) }]
     }
 
     private func new(_ kind: CatalogObject.Kind, _ row: ConnectionsRow) -> ConnectionsMenuItem {

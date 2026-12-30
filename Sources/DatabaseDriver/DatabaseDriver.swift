@@ -214,6 +214,11 @@ public protocol DatabaseConnection: Sendable {
     /// How much a table holds. Only on a connection held to looking.
     func statistics(of table: CatalogObject) async throws -> TableStatistics
 
+    /// The tables of a schema, or of the database for a driver without
+    /// schemas, all read at once. One that is locked is in the list, without
+    /// what the lock keeps from being read. Only on a connection held to looking.
+    func tables(inSchema schema: String?) async throws -> TableList
+
     /// How the server would run one statement, which it does not run; it may
     /// still run functions and subqueries in it to plan. Only on a connection
     /// held to looking. `DriverCapabilities.planning` says which statements
@@ -292,6 +297,7 @@ extension DatabaseConnection {
     public func setSchema(_ name: String) async throws {}
     public func restrict(to limits: ReadLimits) async throws { throw Self.cannotLook }
     public func statistics(of table: CatalogObject) async throws -> TableStatistics { throw Self.cannotLook }
+    public func tables(inSchema schema: String?) async throws -> TableList { throw Self.cannotLook }
     public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
     private static var cannotLook: DatabaseError {
         var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
