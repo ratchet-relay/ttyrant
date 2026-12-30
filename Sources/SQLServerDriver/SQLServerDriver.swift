@@ -300,7 +300,12 @@ struct SQLServerEndpoint: Sendable {
         if let unreachable = said.libraryErrors.first(where: { $0.number == Int32(SYBECONN) }), unreachable.reason > 0 {
             return Self.problem("\(place) could not be reached: \(String(cString: strerror(unreachable.reason))).")
         }
-        if numbers.contains(Int32(SYBETIME)) { return Self.problem("\(place) did not answer in time.") }
+        if numbers.contains(Int32(SYBETIME)) {
+            var error = Self.problem("\(place) did not answer in time.")
+            // Azure can also hold the sign-in to a paused database until it is awake, which takes longer than we wait.
+            if host.lowercased().hasSuffix(".database.windows.net") { error.hint = "The database may be waking up. Try again in a minute." }
+            return error
+        }
         var error = Self.problem("The server at \(place) did not complete the sign-in.")
         if encryption == .strict { error.hint = "It may not support strict encryption." }
         return error

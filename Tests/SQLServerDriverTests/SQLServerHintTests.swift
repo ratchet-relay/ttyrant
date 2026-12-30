@@ -1,3 +1,4 @@
+import CFreeTDS
 import DatabaseDriver
 import Testing
 
@@ -26,6 +27,19 @@ import Testing
         #expect(paused.hint == "It may be waking up. Try again in a minute.")
         #expect(paused.kind == .connection && paused.code == "40613")
         #expect(try failure(ofSignIn: 18456).hint == nil)
+    }
+
+    /// Seen on Azure: three sign-ins of 10 seconds each ended so, and the next one got in.
+    @Test func aSignInHeldWhileADatabaseWakesSaysToTryAgain() throws {
+        func hint(_ host: String) throws -> String? {
+            let said = Said()
+            said.hearLibrary(Int32(SYBETIME), "timed out", reason: 0)
+            let error = try SQLServerEndpoint(ConnectionSettings(["host": host, "user": "me"])).failure(said)
+            #expect(error.message == "\(host):1433 did not answer in time.")
+            return error.hint
+        }
+        #expect(try hint("db.database.windows.net") == "The database may be waking up. Try again in a minute.")
+        #expect(try hint("db.example.test") == nil)
     }
 
     /// Only then is the current database all there is to list. After a failure that passes, the others are still there.
