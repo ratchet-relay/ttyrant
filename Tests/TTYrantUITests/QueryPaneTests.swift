@@ -240,7 +240,7 @@ import TTYrantKit
         for sql in [
             "select top 2000 * from t", "SELECT DISTINCT TOP (2000) a from t;\nGO", "with c as (select top 5 a from t) select top 2000 * from c",
             "select a from t order by a offset 0 rows fetch next 2000 rows only", "select a from t union all select b from u order by 1 offset 5 rows fetch first (2000) rows only option (recompile)",
-            "select top 2000 [top], 'select' from t -- select top 5",
+            "select top 2000 [top], 'select' from t -- select top 5", ";with c as (select 1 a) select top 2000 * from c",
         ] { #expect(cap(sql) == asked, "\(sql)") }
         for sql in ["select top 500000 * from t", "select top 10 percent * from t", "select top (@n) * from t", "select top 5 with ties * from t order by a", "select top (10 + 5) a from t"] {
             #expect(cap(sql) == all, "\(sql)")

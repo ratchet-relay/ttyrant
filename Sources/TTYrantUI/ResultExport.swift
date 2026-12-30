@@ -167,12 +167,12 @@ struct InsertStyle {
     var batchEnd: String? { driver.dialect.batchSeparator.map { $0.uppercased() + "\n" } }
 
     func head(_ columns: [QueryResult.Column]) -> String {
-        let names = columns.map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
+        let names = columns.filter { !$0.refusesValues }.map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
         return "INSERT INTO \(table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
     }
 
     func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
-        "(" + zip(row, columns).map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
+        "(" + zip(row, columns).filter { !$1.refusesValues }.map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
     }
 }
 
@@ -268,6 +268,8 @@ final class ExportWriter {
             case .excel: text = XLSX.sheetStart + ResultExport.xlsxRow(columns.map(\.name), columns: columns, isHeader: true)
             case .sql:
                 guard inserts != nil else { throw ExportFailure(message: "There is no table to write INSERT statements for.") }
+                let columns = columns.filter { !$0.refusesValues }
+                guard !columns.isEmpty else { throw ExportFailure(message: "The query has no column an INSERT can give a value.") }
                 var seen: Set<String> = []
                 if let twice = columns.first(where: { !seen.insert($0.name.lowercased()).inserted }) {
                     throw ExportFailure(

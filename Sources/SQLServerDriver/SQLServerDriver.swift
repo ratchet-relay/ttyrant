@@ -76,7 +76,9 @@ public struct SQLServerDriver: DatabaseDriver {
         case "binary", "varbinary", "image", "timestamp", "rowversion", "udt":
             if value.hasPrefix("0x") { return value }
         case "char", "varchar", "text", "date", "time", "datetime2", "datetimeoffset", "uniqueidentifier":
-            if value.utf8.allSatisfy({ $0 < 128 }) { return Self.quoted(value) }
+            // A longer one beside one of the last line's would be cut at 4,000: the column of the statement is then
+            // `nvarchar(4000)`. With the N it is `nvarchar(max)`.
+            if value.utf8.count <= 4000, value.utf8.allSatisfy({ $0 < 128 }) { return Self.quoted(value) }
         default: break
         }
         return Self.quoted(value, prefix: "N")

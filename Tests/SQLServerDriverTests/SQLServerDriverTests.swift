@@ -32,6 +32,51 @@ func aSQLServerIsThere() async throws {
     for server in Servers.all { await (try SQLServerDriver().connect(Servers.settings(server))).close() }
 }
 
+/// Passes one connection on to a server, until it is told to go silent without closing it.
+private final class SilencingProxy: Sendable {
+    let port: UInt16
+    private let listener: Int32
+    private let isSilent = Mutex(false)
+
+    init(to server: ConnectionSettings) throws {
+        func address(_ port: UInt16) -> sockaddr_in {
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            return address
+        }
+        func with(_ address: inout sockaddr_in, _ body: (UnsafeMutablePointer<sockaddr>, inout socklen_t) -> Int32) -> Int32 {
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            return withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, &size) } }
+        }
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        var own = address(0), target = address(try #require(UInt16(server["port"] ?? "")))
+        try #require(with(&own) { bind(listener, $0, $1) } == 0 && listen(listener, 1) == 0)
+        try #require(with(&own) { getsockname(listener, $0, &$1) } == 0)
+        self.listener = listener
+        port = UInt16(bigEndian: own.sin_port)
+        let far = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(with(&target) { connect(far, $0, $1) } == 0)
+        Thread.detachNewThread { [self] in
+            let near = accept(listener, nil, nil)
+            for (from, to) in [(near, far), (far, near)] {
+                Thread.detachNewThread { [self] in
+                    var buffer = [UInt8](repeating: 0, count: 65536)
+                    while case let count = read(from, &buffer, buffer.count), count > 0 {
+                        if isSilent.withLock({ $0 }) { continue }
+                        guard write(to, buffer, count) == count else { break }
+                    }
+                    shutdown(to, SHUT_RDWR)
+                }
+            }
+        }
+    }
+
+    func silence() { isSilent.withLock { $0 = true } }
+    func close() { Darwin.close(listener) }
+}
+
 @Suite(.enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
 struct SQLServerDriverTests {
     private func connect(_ server: String, _ change: (inout ConnectionSettings) -> Void = { _ in }) async throws -> any DatabaseConnection {
@@ -299,6 +344,86 @@ struct SQLServerDriverTests {
         let connection = try await connect(server)
         _ = try await connection.run("select top 3 name from sys.all_columns", rowLimit: 10)
         #expect(try await connection.run("select @@rowcount", rowLimit: 1).first?.rows == [["3"]])
+    }
+
+    /// Reading the session would replace it, and the SET of an UPDATE is no reason to.
+    @Test(arguments: Servers.all) func theRowCountOfAnUpdateIsLeft(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("select top 7 object_id i, 0 n into #t from sys.all_columns", rowLimit: 1)
+        for sql in [
+            "update #t set n = 1", "declare @n int; set @n = 2; update #t set n = @n",
+            "merge #t t using (select 1 x) s on 1 = 1 when matched then update set n = 3;",
+        ] {
+            _ = try await connection.run(sql, rowLimit: 1)
+            #expect(try await connection.run("select @@rowcount", rowLimit: 1).first?.rows == [["7"]], "\(sql)")
+        }
+    }
+
+    @Test(arguments: Servers.all) func aProcedureGivesTheCountsOfItsStatements(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("""
+            create table #t (i int)
+            GO
+            create procedure #none as delete #t where i = 99; return 0
+            GO
+            create procedure #two as insert #t values (1), (2), (3); select i from #t; insert #t values (4), (5); return 0
+            GO
+            create procedure #quiet as set nocount on; insert #t values (6); return 0
+            """, rowLimit: 1)
+        #expect(try await connection.run("exec #none", rowLimit: 5).map(\.status) == ["0 rows affected"])
+        #expect(try await connection.run("exec #two", rowLimit: 5).map(\.status) == ["3 rows affected", "3 rows", "2 rows affected"])
+        #expect(try await connection.run("exec #quiet", rowLimit: 5).map(\.status) == ["Done"])
+        #expect(try await connection.run("exec('insert #t values (7), (8)')", rowLimit: 5).map(\.status) == ["2 rows affected"])
+    }
+
+    @Test(arguments: Servers.all) func anErrorInDynamicSQLIsNotPlacedInTheBatch(_ server: String) async throws {
+        let connection = try await connect(server)
+        for run in ["exec('select 1/0')", "declare @s nvarchar(50) = N'select 1/0'; exec (@s)", "exec sp_executesql N'select 1/0'"] {
+            let error = try #require(await failure(connection, "select 1 as first\n\n\(run)"))
+            #expect(error.code == "8134" && error.position == nil && error.detail?.hasPrefix("At line 1 ") == true, "\(run)")
+        }
+    }
+
+    /// The short form of TRANSACTION.
+    @Test(arguments: Servers.all) func anIsolationLevelIsKept(_ server: String) async throws {
+        let connection = try await connect(server)
+        #expect(await connection.reasonToStayOpen() == nil)
+        _ = try await connection.run("set tran isolation level serializable", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() != nil)
+    }
+
+    @Test(arguments: Servers.all) func aLongTextIsNotCutBesideAnother(_ server: String) async throws {
+        let connection = try await connect(server), driver = SQLServerDriver()
+        for type in ["varchar(8000)", "text"] {
+            for count in [3999, 4000, 4001, 8000] {
+                let rows = [String(repeating: "x", count: count), "é"].map { "(\(driver.literal($0, type: type)))" }.joined(separator: ", ")
+                let back = try await connection.run("declare @t table (v \(type)); insert @t values \(rows); select max(datalength(v)) from @t", rowLimit: 5)
+                #expect(back.last?.rows == [["\(count)"]], "\(type)")
+            }
+        }
+    }
+
+    @Test(arguments: Servers.all) func aRowVersionIsToldFromBytes(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create table #t (i int, b binary(8), r rowversion); insert #t (i, b) values (1, 0x01)", rowLimit: 1)
+        let columns = try #require(try await connection.run("select * from #t", rowLimit: 5).first).columns
+        #expect(columns.map(\.typeName) == ["int", "binary(8)", "rowversion"] && columns.map(\.refusesValues) == [false, false, true])
+    }
+
+    /// A network that takes what is sent and gives nothing back, as after a VPN is dropped.
+    @Test(arguments: Servers.all) func aStopOnASilentNetworkEnds(_ server: String) async throws {
+        let proxy = try SilencingProxy(to: Servers.settings(server))
+        defer { proxy.close() }
+        let connection = try await connect(server) { $0["host"] = "127.0.0.1"; $0["port"] = String(proxy.port) }
+        #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
+        let running = Task { await failure(connection, "waitfor delay '00:00:30'") }
+        try await Task.sleep(for: .milliseconds(500))
+        proxy.silence()
+        let start = ContinuousClock.now
+        connection.cancel()
+        // Lost, not only canceled, so that the tab connects again.
+        #expect(await running.value?.kind == .connection)
+        #expect(ContinuousClock.now - start < .seconds(15))
     }
 
     /// Where a count is checked before the commit.

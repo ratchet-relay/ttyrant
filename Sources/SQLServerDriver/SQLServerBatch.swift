@@ -16,6 +16,8 @@ struct SQLServerBatch: Equatable {
     var startsWithQuotedName = false
     /// Whether a name in quotes in it is a temporary one: `[#t]`.
     var hasQuotedTemporaryName = false
+    /// Whether it runs a text as SQL, as `exec('...')` does. An error in that has a line of the text, and does not say so.
+    var runsText = false
 
     struct Word: Equatable {
         var text: String
@@ -50,9 +52,11 @@ struct SQLServerBatch: Equatable {
                 counted += 1
             }
             guard let first = bare[start..<end].first(where: { !isSpace($0) && $0 != commentUnit && $0 != 0x3B }) else { return }
+            let words = words(in: bare[start..<end])
             batches.append(SQLServerBatch(
-                text: String(decoding: units[start..<end], as: UTF16.self), offset: offset, count: count, words: words(in: bare[start..<end]),
-                startsWithQuotedName: first == nameUnit || first == 0x2E, hasQuotedTemporaryName: temporary.contains { (start..<end).contains($0) }))
+                text: String(decoding: units[start..<end], as: UTF16.self), offset: offset, count: count, words: words,
+                startsWithQuotedName: first == nameUnit || first == 0x2E, hasQuotedTemporaryName: temporary.contains { (start..<end).contains($0) },
+                runsText: runsText(bare[start..<end], words)))
         }
 
         var lineStart = 0
@@ -82,6 +86,13 @@ struct SQLServerBatch: Equatable {
         guard parts.first?.lowercased() == "go", parts.count <= 2 else { return nil }
         guard parts.count == 2 else { return 1 }
         return parts[1].allSatisfy { $0.isASCII && $0.isNumber } ? Int(parts[1]) : nil
+    }
+
+    private static func runsText(_ bare: ArraySlice<UInt16>, _ words: [Word]) -> Bool {
+        if words.contains(where: { $0.text == "sp_executesql" }) { return true }
+        guard words.contains(where: { ["exec", "execute"].contains($0.text) }) else { return false }
+        // The 1 is `commentUnit`.
+        return String(decoding: bare, as: UTF16.self).range(of: #"\bexec(ute)?[\s\x01]*\("#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func words(in bare: ArraySlice<UInt16>) -> [Word] {
@@ -174,8 +185,8 @@ extension SQLServerBatch {
         guard !startsWithQuotedName else { return true }
         guard let first = words.first?.text else { return false }
         let known: Set = ["select", "with", "insert", "update", "delete", "merge", "create", "alter", "drop", "truncate", "print", "declare", "if"]
-        // Anything else that comes first can be a procedure's name.
-        return !known.contains(first) || mentions(["tran", "transaction", "commit", "rollback", "set", "use", "exec", "execute", "work"])
+        // Anything else that comes first can be a procedure's name. The SET of an UPDATE is not one of an option.
+        return !known.contains(first) || setsOption || mentions(["tran", "transaction", "commit", "rollback", "use", "exec", "execute", "work"])
     }
 
     /// Whether a statement of it may both change rows and give some back. Stopping
@@ -199,10 +210,14 @@ extension SQLServerBatch {
         // A key or a cursor that is open is the session's.
         if mentions(["symmetric", "cursor"]) { return true }
         if mentions(["sp_set_session_context", "context_info", "sp_getapplock", "sp_setapprole", "setuser"]) { return true }
-        return zip(words, words.dropFirst()).contains { word, next in
-            (word.text == "set" && Self.options.contains(next.text)) || (["exec", "execute"].contains(word.text) && next.text == "as")
-                || (word.text == "open" && next.text == "master")
+        return setsOption || zip(words, words.dropFirst()).contains { word, next in
+            (["exec", "execute"].contains(word.text) && next.text == "as") || (word.text == "open" && next.text == "master")
         }
+    }
+
+    /// Whether it has a `SET` of the session's: not that of an `UPDATE`, nor of a variable.
+    private var setsOption: Bool {
+        zip(words, words.dropFirst()).contains { $0.text == "set" && Self.options.contains($1.text) }
     }
 
     private static let options: Set<String> = [
@@ -210,7 +225,7 @@ extension SQLServerBatch {
         "arithignore", "concat_null_yields_null", "cursor_close_on_commit", "datefirst", "dateformat", "deadlock_priority",
         "fmtonly", "forceplan", "identity_insert", "implicit_transactions", "language", "lock_timeout", "nocount", "noexec",
         "numeric_roundabort", "parseonly", "query_governor_cost_limit", "quoted_identifier", "rowcount", "showplan_all",
-        "showplan_text", "showplan_xml", "statistics", "textsize", "transaction", "xact_abort",
+        "showplan_text", "showplan_xml", "statistics", "textsize", "tran", "transaction", "xact_abort",
     ]
 
     /// Why this may not run where nothing may be changed; nil when it may. It

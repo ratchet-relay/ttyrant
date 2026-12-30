@@ -350,11 +350,14 @@ public struct QueryResult: Equatable, Sendable {
         public var typeName: String
         /// Whether the server numbers the rows with it and takes no value for it, unless told to.
         public var isIdentity: Bool
+        /// Whether the server fills it in and never takes a value for it, so that an INSERT has to leave it out.
+        public var refusesValues: Bool
 
-        public init(name: String, typeName: String, isIdentity: Bool = false) {
+        public init(name: String, typeName: String, isIdentity: Bool = false, refusesValues: Bool = false) {
             self.name = name
             self.typeName = typeName
             self.isIdentity = isIdentity
+            self.refusesValues = refusesValues
         }
     }
 

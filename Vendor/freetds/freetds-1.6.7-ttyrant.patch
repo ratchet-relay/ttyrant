@@ -73,7 +73,17 @@
  					return SUCCEED;
  					break;
  				default:
-@@ -1864,6 +1868,8 @@
+@@ -1860,10 +1864,18 @@
+ 				case _DB_RES_INIT:  
+ 				case _DB_RES_NEXT_RESULT: 
+ 					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
++					/* Added for TTYrant, 2026-12-30: the count of a statement in a procedure is
++					 * a result too. The one that ends the procedure says nothing of them. */
++					if (tds->rows_affected != TDS_NO_COUNT && !(done_flags & TDS_DONE_ERROR)) {
++						tds_free_all_results(tds);
++						return SUCCEED;
++					}
+ 					break;
  				case _DB_RES_RESULTSET_EMPTY :
  				case _DB_RES_RESULTSET_ROWS : 
  					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
@@ -82,10 +92,12 @@
  					return SUCCEED;
  					break;
  				case _DB_RES_NO_MORE_RESULTS:
-@@ -2184,12 +2190,20 @@
+@@ -2182,14 +2194,18 @@
+ 
+ 	} else {
  		const int mask = TDS_STOPAT_ROWFMT|TDS_RETURN_DONE|TDS_RETURN_ROW|TDS_RETURN_COMPUTE;
- 		TDS_INT8 row_count = TDS_NO_COUNT;
- 		bool rows_set = false;
+-		TDS_INT8 row_count = TDS_NO_COUNT;
+-		bool rows_set = false;
 +		/* Added for TTYrant, 2026-12-29: when the statement failed after its last row, this
 +		 * returns FAIL and not NO_MORE_ROWS, which would pass for a whole result. The server
 +		 * mostly says why in a message, but not always. dbresults goes on as before. */
@@ -94,9 +106,8 @@
  		buffer_save_row(dbproc);
  
  		/* Get the row from the TDS stream.  */
- again:
+-again:
 -		switch (tds_process_tokens(tds, &res_type, NULL, mask)) {
-+		done_flags = 0;
 +		switch (tds_process_tokens(tds, &res_type, &done_flags, mask)) {
  		case TDS_SUCCESS:
 +			if (done_flags & (TDS_DONE_ERROR | TDS_DONE_SRVERROR))
@@ -104,7 +115,19 @@
  			if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
  				if (res_type == TDS_COMPUTE_RESULT)
  					computeid = tds->current_results->computeid;
-@@ -2213,7 +2227,7 @@
+@@ -2203,25 +2219,18 @@
+ #endif
+ 				break;
+ 			}
+-			/* allows to process trailing tokens */
+-			if (res_type == TDS_DONEINPROC_RESULT) {
+-				if (!rows_set)
+-					row_count = tds->rows_affected;
+-				rows_set = true;
+-				goto again;
+-			}
++			/* Changed for TTYrant, 2026-12-30: a DONEINPROC ends these rows, as a DONE does.
++			 * This read on past it, and the counts of the statements after it were lost. */
  			/* fall through */
  		case TDS_NO_MORE_RESULTS:
  			dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
@@ -113,7 +136,15 @@
  			break;
  		default:
  			tdsdump_log(TDS_DBG_FUNC, "unexpected: leaving dbnextrow() returning FAIL\n");
-@@ -3462,6 +3476,10 @@
+ 			return FAIL;
+ 			break;
+ 		}
+-		if (rows_set)
+-			tds->rows_affected = row_count;
+ 	}
+ 
+ 	if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
+@@ -3462,6 +3471,10 @@
  
  	tds_send_cancel(tds);
  	tds_process_cancel(tds);
@@ -124,6 +155,18 @@
  
  	return SUCCEED;
  }
+@@ -4969,6 +4982,11 @@
+ 				return SUCCEED;
+ 				break;
+ 			case TDS_DONEINPROC_RESULT:
++				/* Added for TTYrant, 2026-12-30: as in dbresults, which gives this one next. */
++				if (tds->rows_affected != TDS_NO_COUNT && !(done_flags & TDS_DONE_ERROR)) {
++					dbproc->dbresults_state = _DB_RES_SUCCEED;
++					return return_code;
++				}
+ 				break;
+ 			case TDS_DONE_RESULT:
+ 			case TDS_DONEPROC_RESULT:
 @@ -8414,5 +8432,85 @@
  	}
  	exit(EXIT_FAILURE);
@@ -146,8 +189,8 @@
 +		return FAIL;
 +	}
 +	return tds_dstr_copy(&login->tds_login->cafile, path ? path : "") ? SUCCEED : FAIL;
-+}
-+
+ }
+ 
 +/**
 + * The name the server's certificate has to be for, when the connection goes to
 + * another address than the server's own, as through an SSH tunnel to 127.0.0.1.
@@ -161,8 +204,8 @@
 +		return FAIL;
 +	}
 +	return tds_dstr_copy(&login->tds_login->certificate_host_name, host ? host : "") ? SUCCEED : FAIL;
- }
- 
++}
++
 +/**
 + * Asks the server to stop, from another thread while one is in dbsqlok,
 + * dbresults or dbnextrow. It only marks the connection and wakes the reader;

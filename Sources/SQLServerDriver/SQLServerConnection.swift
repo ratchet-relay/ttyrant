@@ -73,6 +73,15 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     /// Counts the batches sent, so that a stop that waits reaches only its own.
     private var batchNumber = 0
+    /// The last of them that a stop was asked for.
+    private var stoppedNumber = 0
+    /// Whether the session has something the user would lose with it.
+    private var holdsState = false
+
+    /// How long the server may take to answer a stop, before the connection is given up. When the network has gone
+    /// silent no answer comes, and the reader would wait for it without end. But a server that undoes a large
+    /// change is as silent, so it gets longer where the session is worth waiting for.
+    private static let patience = Duration.seconds(10), patienceWithState = Duration.seconds(60)
 
     /// SQL Server 2025 puts off a stop that comes before the batch has begun
     /// until the batch is done; 2022 does not. A second one does not help, and its answer is
@@ -173,16 +182,22 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// With the lock held. Before the batch is sent there is nothing to stop: `dispatch` sees to it.
     private func requestStop() {
         guard let connection, let sentAt else { return }
-        let early = Self.grace - (ContinuousClock.now - sentAt)
-        guard early > .zero else {
-            dbrequestcancel(connection)
-            return
-        }
+        let early = max(.zero, Self.grace - (ContinuousClock.now - sentAt))
+        if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else { dbrequestcancel(connection) }
+        guard stoppedNumber != batchNumber else { return }
+        stoppedNumber = batchNumber
+        // The read then ends, and the connection counts as lost.
+        whileThisRuns(after: early + (holdsState ? Self.patienceWithState : Self.patience)) { shutdown(dbiordesc($0), SHUT_RDWR) }
+    }
+
+    /// Does something later, with the lock held, if the batch that runs now still does. Called with the lock held.
+    private func whileThisRuns(after delay: Duration, _ body: @escaping @Sendable (OpaquePointer) -> Void) {
         let number = batchNumber
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + early / .seconds(1)) {
-            self.lock.withLock {
-                guard self.isRunning, self.batchNumber == number, let connection = self.connection else { return }
-                dbrequestcancel(connection)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay / .seconds(1)) { [weak self] in
+            guard let self else { return }
+            lock.withLock {
+                guard self.isRunning, self.sentAt != nil, self.batchNumber == number, let connection = self.connection else { return }
+                body(connection)
             }
         }
     }
@@ -298,6 +313,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             isRunning = true
             userCanceled = stop.isMade
             sentAt = nil
+            holdsState = false
         }
     }
 
@@ -318,6 +334,10 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
     }
 
+    /// A lost connection, not only a stop, so that the next run makes a new one.
+    private static let stoppedAndLost = DatabaseError(
+        kind: .connection, message: "The query was stopped, and the connection was lost.", detail: "The server did not answer the stop.")
+
     private func runScript(_ sql: String, rowLimit: Int, _ stop: StopRequest) throws -> [QueryResult] {
         let connection = try open()
         // The library would send only what is before it.
@@ -328,16 +348,27 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         var problem: DatabaseError?
         var wasStopped = false
         var ran: [SQLServerBatch] = []
+        // Of all batches so far, kept as they come: a script can have thousands.
+        var mayLeave = leftSomething
+        var mayAbort = session.endsTransactionWhenStopped
+        var mayBeInTransaction = session.transactions > 0 || session.opensTransactions
 
         start(stop)
         script: for (index, batch) in batches.enumerated() {
             ran.append(batch)
+            mayLeave = mayLeave || batch.mayLeaveSomething
+            mayAbort = mayAbort || batch.mentions(["xact_abort"])
+            mayBeInTransaction = mayBeInTransaction || batch.mentions(["tran", "transaction", "implicit_transactions"])
+            lock.withLock { holdsState = mayLeave || mayBeInTransaction }
+            // With XACT_ABORT on, stopping a batch rolls back the transaction it is in, the user's too. Then what is past
+            // the row limit is read and thrown away. The answer of a procedure is always read, as it can do both by itself.
+            let readsToEnd = batch.runsProcedure || (mayAbort && mayBeInTransaction)
             for turn in 0..<batch.count {
                 if isCanceled {
                     problem = canceled([])
                     break script
                 }
-                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: batch.runsProcedure || stoppingEndsTransaction(ran), into: &gathered)
+                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: readsToEnd, into: &gathered)
                 if let error = outcome.error {
                     problem = error
                     break script
@@ -354,13 +385,14 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         finish(connection)
         var results = gathered.results
 
-        leftSomething = leftSomething || ran.contains(where: \.mayLeaveSomething)
+        leftSomething = mayLeave
         // Not asked when nothing can have changed: it would replace the @@ROWCOUNT the
         // user's next statement may be about. An error can end a transaction.
         if dbdead(connection) == 0, wasStopped || (before.transactions > 0 && problem != nil) || before.opensTransactions || ran.contains(where: \.mayChangeSession) {
             readSession(connection)
         }
-        let lostTransaction = before.transactions > 0 && session.transactions == 0
+        // The server rolls back what a lost connection had open.
+        let lostTransaction = before.transactions > 0 && (session.transactions == 0 || dbdead(connection) != 0)
         if var problem {
             problem.resultsBefore = results
             // Words of the script's own may have ended it.
@@ -376,16 +408,6 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back."))
         }
         return results.isEmpty ? [QueryResult(status: "Done")] : results
-    }
-
-    /// With XACT_ABORT on, stopping a batch rolls back the transaction it is in,
-    /// the user's too. Then what is past the row limit is read and
-    /// thrown away. The answer of a procedure is always read, as it can do both by itself.
-    private func stoppingEndsTransaction(_ ran: [SQLServerBatch]) -> Bool {
-        let aborts = session.endsTransactionWhenStopped || ran.contains { $0.mentions(["xact_abort"]) }
-        let isInOne = session.transactions > 0 || session.opensTransactions
-            || ran.contains { $0.mentions(["tran", "transaction", "implicit_transactions"]) }
-        return aborts && isInOne
     }
 
     private func readSession(_ connection: OpaquePointer) {
@@ -508,7 +530,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             guard dbnumcols(connection) > 0 else {
                 isPastFirst = true
                 // One for a SELECT without columns, a SET or a DECLARE is of a variable that was given a value.
-                if dbiscount(connection) != 0, dbdonecommand(connection) != Self.selectCommand {
+                // One for a procedure is of its RETURN, always 1: those of its statements came before it.
+                if dbiscount(connection) != 0, ![Self.selectCommand, Self.procedureCommand].contains(dbdonecommand(connection)) {
                     let count = Int(dbcount(connection))
                     add(QueryResult(status: Gathered.affected(count), rowsAffected: count))
                 }
@@ -550,7 +573,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
 
         if isCanceled {
-            outcome.error = canceled([])
+            outcome.error = dbdead(connection) != 0 ? Self.stoppedAndLost : canceled([])
         } else if dbdead(connection) != 0 {
             outcome.error = Self.lost(lastError)
         } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) && !Self.isReplaced($0.number) }) {
@@ -569,6 +592,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     /// A SELECT, as the server's count for it says.
     private static let selectCommand: DBINT = 0xc1
+    /// The end of a procedure.
+    private static let procedureCommand: DBINT = 0xe0
 
     /// Whether it is what `FOR JSON` or `FOR XML` makes: one text, which the server sends in
     /// pieces of some 2,000 characters, each a row.
@@ -599,7 +624,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         // The server ends the session after one of severity 20 or more.
         var error = DatabaseError(kind: message.severity >= 20 ? .connection : .query, message: message.text, code: String(message.number))
         // One in a routine that the batch makes has its line in the batch, and the routine's name.
-        if message.procedure.isEmpty || batch.makesModule {
+        if message.procedure.isEmpty, batch.runsText, !batch.makesModule {
+            error.detail = "At line \(message.line) of the batch, or of the text it runs with EXEC."
+        } else if message.procedure.isEmpty || batch.makesModule {
             error.position = batch.position(line: message.line, message: message.text).map { $0 + batch.offset }
         } else {
             error.detail = "In \(message.procedure), line \(message.line)."
@@ -613,7 +640,11 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         while count > 1, dbcolhidden(connection, count) != 0 { count -= 1 }
         var columns = (1...count).map { index in
             let (type, isIdentity) = declaration(connection, index)
-            return QueryResult.Column(name: dbcolname(connection, index).map { String(cString: $0) } ?? "", typeName: type, isIdentity: isIdentity)
+            // The server declares a rowversion as binary(8). Only this tells them apart.
+            let isRowVersion = dbcolutype(connection, index) == Self.rowVersion
+            return QueryResult.Column(
+                name: dbcolname(connection, index).map { String(cString: $0) } ?? "", typeName: isRowVersion ? "rowversion" : type,
+                isIdentity: isIdentity, refusesValues: isRowVersion)
         }
         // The server gives `count(*)` no name, and an INSERT cannot do without.
         var taken = Set(columns.map { $0.name.lowercased() })
@@ -625,6 +656,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
         return columns
     }
+
+    /// The user type of a rowversion, or timestamp, column.
+    private static let rowVersion: DBINT = 80
 
     /// The type as the server declares it, such as `nvarchar(50)`, and whether the server numbers the rows with it.
     private static func declaration(_ connection: OpaquePointer, _ index: Int32) -> (type: String, isIdentity: Bool) {
@@ -744,8 +778,10 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private func endFetch() {
         guard isFetching, let connection else { return }
         isFetching = false
+        // Rows still to come are stopped, not read. While this waits for the server, a stop can still give the connection up.
+        dbcancel(connection)
         lock.withLock { isRunning = false }
-        // Rows still to come are stopped, not read.
+        // Takes off the mark of a stop that came just now, as `finish` does.
         dbcancel(connection)
         guard dbdead(connection) == 0 else { return }
         _ = try? Self.ask("if @@trancount > 0 rollback transaction", connection, said)

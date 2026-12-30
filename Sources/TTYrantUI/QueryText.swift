@@ -542,15 +542,20 @@ extension QueryText {
             end = line
             trim()
         }
-        let hasSeveral = blank.substring(to: end).contains(";")
-        let body = original.substring(to: end)
+        // One before it, as in `;with`, ends nothing.
+        var start = 0
+        while start < end, let unit = UnicodeScalar(blank.character(at: start)), unit == ";" || Character(unit).isWhitespace { start += 1 }
+        if !blank.substring(to: start).contains(";") { start = 0 }
+        let range = NSRange(start..<max(start, end))
+        let hasSeveral = blank.substring(with: range).contains(";")
+        let body = original.substring(with: range)
         let pattern = #"(?i)(?:^|\s)((?:limit\s+(?:\d+|all)(?:\s+offset\s+\d+(?:\s+rows?)?)?|offset\s+\d+(?:\s+rows?)?(?:\s+limit\s+(?:\d+|all))?))$"#
         let regex = try! NSRegularExpression(pattern: pattern)
-        guard !hasSeveral, let match = regex.firstMatch(in: blank.substring(to: end), range: NSRange(location: 0, length: end)) else {
+        guard !hasSeveral, let match = regex.firstMatch(in: blank as String, range: range) else {
             return ExportQuery(sql: body, withoutLimit: body, limitClause: nil, hasSeveralStatements: hasSeveral)
         }
         let clause = match.range(at: 1)
-        let without = original.substring(to: clause.location).trimmingCharacters(in: .whitespacesAndNewlines)
+        let without = original.substring(with: NSRange(start..<clause.location)).trimmingCharacters(in: .whitespacesAndNewlines)
         return ExportQuery(sql: body, withoutLimit: without, limitClause: original.substring(with: clause), hasSeveralStatements: false)
     }
 }

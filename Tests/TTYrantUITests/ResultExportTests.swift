@@ -201,6 +201,23 @@ import Testing
         #expect(!QueryText.exportQuery("select ';' as semi;", dialect: dialect).hasSeveralStatements)
     }
 
+    @Test func aSemicolonBeforeTheQueryEndsNothing() {
+        for sql in [";with a as (select 1 x) select * from a", " ;\n; with a as (select 1 x) select * from a;", "-- a\n;with a as (select 1 x) select * from a"] {
+            let query = QueryText.exportQuery(sql, dialect: .sqlServer)
+            #expect(query.sql == "with a as (select 1 x) select * from a" && !query.hasSeveralStatements, "\(sql)")
+        }
+        #expect(QueryText.exportQuery(";select 1; select 2", dialect: .sqlServer).hasSeveralStatements)
+        #expect(QueryText.exportQuery("/*+ a */ select 1", dialect: .mysql).sql == "/*+ a */ select 1")
+        #expect(QueryText.exportQuery(";select 1 limit 5", dialect: .postgres).withoutLimit == "select 1")
+        #expect(QueryText.exportQuery(" ; ", dialect: .sqlServer).sql.isEmpty)
+    }
+
+    @Test func anInsertLeavesOutWhatTheServerFillsIn() throws {
+        let columns: [QueryResult.Column] = [.init(name: "id", typeName: "int"), .init(name: "r", typeName: "rowversion", refusesValues: true)]
+        #expect(try inserts(columns, [[["1", "0x01"]]], rows: 5, driver: SQLServerDriver()).contains("INSERT INTO t (id) VALUES\n(1);"))
+        #expect(throws: ExportFailure.self) { try self.inserts([columns[1]], [[["0x01"]]], rows: 5, driver: SQLServerDriver()) }
+    }
+
     @Test func aNameOrAStringAtTheEndIsAPartOfTheQuery() {
         for (dialect, sql) in [
             (SQLDialect.sqlServer, "select * from [dbo].[Orders]"), (.sqlServer, "select * from t where region = 'EU'"),
