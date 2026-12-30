@@ -149,9 +149,9 @@ extension SharedThemeTests {
         #expect(try count(in: plain.accentFills(), isRed) == 0)
         let row = SidebarList(items: [SettingsSection.general], selection: .constant(.general))
         #expect(try count(in: row.accentFills(), isRed) > 200)
-        // The connection dialog has the same list, and a sheet over Settings takes over what is set there.
-        #expect(try count(in: row, isRed) == 0)
-        #expect(try count(in: row.systemFills().accentFills(), isRed) == 0)
+        // The connection dialog has the same list, on a background of its own.
+        #expect(try count(in: row.themedDialog(), isRed) > 200)
+        #expect(try count(in: plain.themedDialog(), isRed) == 0)
     }
 
     /// An imported theme can have an accent that is nearly its panels' color.

@@ -185,7 +185,7 @@ struct TableChangeSheet: View {
 
     @MainActor
     static func window(_ model: TableChangeModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: TableChangeSheet(model: model)))
+        let window = NSWindow(contentViewController: NSHostingController(rootView: TableChangeSheet(model: model).themedDialog()))
         window.styleMask = [.titled]
         return window
     }
@@ -232,7 +232,7 @@ struct TableChangeSheet: View {
 
             if let failure = model.failure {
                 Label(failure, icon: .error)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.part(.failure))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
@@ -247,6 +247,7 @@ struct TableChangeSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.phase == .stopping)
                 Button(model.change.rawValue, role: model.change.isDestructive ? .destructive : nil) { model.run() }
+                    .accentButton()
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canRun)
             }

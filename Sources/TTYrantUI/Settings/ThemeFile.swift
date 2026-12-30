@@ -61,6 +61,7 @@ struct ThemeChoiceSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { answer([]) }.keyboardShortcut(.cancelAction)
                 Button("Import") { answer(picked.sorted().compactMap { try? choice.themes[$0].theme.get() }) }
+                    .accentButton()
                     .keyboardShortcut(.defaultAction)
                     .disabled(picked.isEmpty)
             }

@@ -14,6 +14,8 @@ final class ChromeColors {
     /// The frame around the panels, the strip under the tabs, the selected
     /// tab and the status bar.
     private(set) var border = NSColor.black
+    /// Behind the panels, Settings and the dialogs.
+    private(set) var panel = NSColor.black
     /// Whether the panels are light: system parts in them turn light too.
     private(set) var isLight = false
     /// Every part on every background, worked out once for a theme: rows ask often.
@@ -40,6 +42,7 @@ final class ChromeColors {
         guard colors != self.colors else { return }
         self.colors = colors
         border = NSColor(hex: colors.appBorder) ?? .black
+        panel = NSColor(hex: colors.panelBackground) ?? .black
         isLight = colors.background(of: .panel).isLight
         var parts: [ThemeSurface: [ThemePart: PartColor]] = [:]
         for surface in ThemeSurface.allCases {
@@ -149,7 +152,7 @@ extension EnvironmentValues {
     /// What a view that is used both in the panels and in the center is drawn on.
     @Entry var surface = ThemeSurface.panel
     /// What Settings fills selected rows and switches with, and text on that.
-    /// The system's accent color where nothing else is set, as in dialogs.
+    /// The system's accent color where nothing else is set.
     @Entry var fillAccent = Color.accentColor
     @Entry var textOverAccent = Color.white
 }
@@ -166,13 +169,21 @@ extension View {
             .toggleStyle(AccentToggleStyle())
     }
 
-    /// Puts the system's colors back, for a sheet over such a view.
-    func systemFills() -> some View {
-        environment(\.fillAccent, .accentColor).environment(\.textOverAccent, .white).toggleStyle(.automatic)
-    }
+    /// Gives what a dialog shows the theme's background and accent color, as
+    /// Settings has them. Light or dark comes from the window it is on.
+    func themedDialog() -> ModifiedContent<Self, ThemedDialog> { modifier(ThemedDialog()) }
 
     /// Tints one control, such as a slider, as `accentFills` does switches.
     func accentFill() -> some View { modifier(AccentFill()) }
+}
+
+/// A modifier, so that an open dialog follows a change of the theme.
+struct ThemedDialog: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .accentFills()
+            .background { Color(nsColor: ChromeColors.shared.panel).ignoresSafeArea() }
+    }
 }
 
 private struct AccentFill: ViewModifier {

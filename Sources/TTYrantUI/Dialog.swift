@@ -62,6 +62,7 @@ struct Dialog<Fields: View, Extras: View>: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(!canCancel)
                 Button(action, action: act)
+                    .accentButton()
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canAct)
             }
@@ -90,8 +91,8 @@ private struct OutcomeText: View {
     var body: some View {
         Group {
             switch outcome {
-            case .success(let text): Label(text, icon: .checkmarkCircleFilled).foregroundStyle(.green)
-            case .failure(let text): Label(text, icon: .error).foregroundStyle(.red)
+            case .success(let text): Label(text, icon: .checkmarkCircleFilled).foregroundStyle(Color.part(.success))
+            case .failure(let text): Label(text, icon: .error).foregroundStyle(Color.part(.failure))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -151,7 +152,7 @@ struct ProblemText: View {
 
     var body: some View {
         if let problem {
-            Text(problem).font(.callout).foregroundStyle(.red)
+            Text(problem).font(.callout).foregroundStyle(Color.part(.failure))
         }
     }
 }
@@ -197,7 +198,7 @@ final class DialogSheet {
     }
 
     private init(_ dialog: some View, titled title: String, on parent: NSWindow) {
-        let content = NSHostingController(rootView: dialog)
+        let content = NSHostingController(rootView: dialog.themedDialog())
         // Else it leaves room for the title bar, which a sheet does not show.
         content.safeAreaRegions = []
         let sheet = NSWindow(contentViewController: content)

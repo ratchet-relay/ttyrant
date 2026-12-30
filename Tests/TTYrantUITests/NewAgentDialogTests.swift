@@ -7,7 +7,7 @@ import Testing
 @Suite struct NewAgentDialogTests {
     private func model(in window: NSWindow) throws -> NewAgentModel {
         let sheet = try #require(window.attachedSheet)
-        return try #require(sheet.contentViewController as? NSHostingController<NewAgentSheet>).rootView.model
+        return try #require(sheet.shownDialog(NewAgentSheet.self)).model
     }
 
     /// The dialog in any directory, and the agent in the same terminal.

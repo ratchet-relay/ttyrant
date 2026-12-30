@@ -265,8 +265,8 @@ private struct SmallButton: ButtonStyle {
     }
 }
 
-/// What is behind the welcome screen, and the dialogs drawn like it.
-struct WelcomeBackground: View {
+/// What is behind the welcome screen.
+private struct WelcomeBackground: View {
     var body: some View {
         ZStack {
             LinearGradient(
