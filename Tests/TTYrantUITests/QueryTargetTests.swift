@@ -303,6 +303,15 @@ private struct FakeServer: DatabaseDriver {
         panel.show("b/app", under: ["b", "b/app"])
         #expect(panel.rows.contains { if case .notReadable = $0.content { true } else { false } })
         #expect(!panel.rows.contains { if case .readingFailed = $0.content { true } else { false } })
+        // Nor does reading again, by hand or after a change, try to: that would fail, in a login for each database.
+        let reads = log.catalogReads
+        store.refresh("b")
+        var changes = CatalogChanges()
+        changes.databases = ["app"]
+        store.reread("b", changes)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.catalog("b", database: "app") == .unavailable("bare databases cannot be browsed yet."))
+        #expect(log.catalogReads == reads && log.connections <= before + 1)
     }
 
     @Test func aTabLeavesReadingToThePanelAndReadsForAURL() async throws {

@@ -836,6 +836,7 @@ final class ConnectionStore {
         _ id: String, database: String?, on connection: @escaping @MainActor () async throws -> any DatabaseConnection
     ) {
         noteChange(id, database: database)
+        guard saved.connection(id).flatMap(driver)?.capabilities.hasCatalog != false else { return }
         let attempt = attempts[id]
         let key = database ?? Self.onlyDatabase
         lastReread += 1

@@ -47,7 +47,7 @@ enum QueryText {
         }
         guard let found else { return nil }
         if let separator = dialect.batchSeparator,
-            statements.count > 1 || hasLine(of: separator, in: text, dialect) || changesAfterFirstStatement(outerWords(in: text, dialect)) {
+            statements.count > 1 || hasLine(of: separator, in: text, dialect) || hasChangeBesideAnother(outerWords(in: text, dialect)) {
             return .partOfBatch
         }
         if found.isRest && !found.isOneRoutine { return .unclear }
@@ -190,7 +190,9 @@ enum QueryText {
         let selects = words.indices.filter { words[$0] == "select" }
         let isOneQuery = selects.count { $0 == 0 || !["union", "all", "except", "intersect"].contains(words[$0 - 1]) } == 1
         let isAnotherFetch = words.indices.contains { words[$0] == "fetch" && !["row", "rows"].contains(words[max($0 - 1, 0)]) }
-        guard isOneQuery, !isAnotherFetch, !words.contains("dbcc"), !changesAfterFirstStatement(words) else { return nil }
+        // The end of a transaction gives no rows.
+        let others = words.filter { !["commit", "rollback"].contains($0) }
+        guard isOneQuery, !isAnotherFetch, !words.contains("dbcc"), !hasChangeBesideAnother(others) else { return nil }
         func number(at index: Int) -> String {
             guard words.indices.contains(index) else { return "all" }
             let written = words[index].trimmingCharacters(in: CharacterSet(charactersIn: "( "))
@@ -222,55 +224,90 @@ enum QueryText {
         return words
     }
 
-    /// Whether a statement that can change something starts after the first one, in T-SQL, which needs no
-    /// semicolon between them. These words are reserved, so what is left is to know where the first
-    /// statement has one itself, as in `on delete cascade`. In doubt it is another.
-    private static func changesAfterFirstStatement(_ words: [String]) -> Bool {
+    /// Whether `words` are several statements and one of them can change something, which would run unseen with
+    /// another. T-SQL needs no semicolon between them, and which comes first makes no difference. These words are reserved, so what is left is to know where a statement has one itself, as
+    /// in `on delete cascade`. In doubt it is another statement, and one that is not known changes something.
+    private static func hasChangeBesideAnother(_ words: [String]) -> Bool {
         let changing: Set = [
             "insert", "update", "delete", "merge", "drop", "truncate", "exec", "execute", "create", "alter", "grant", "deny",
-            "revoke", "restore", "backup", "kill", "shutdown", "reconfigure", "bulk",
+            "revoke", "restore", "backup", "kill", "shutdown", "reconfigure", "bulk", "dbcc", "commit", "rollback", "save",
         ]
         let others: Set = [
-            "select", "print", "set", "declare", "return", "raiserror", "goto", "waitfor", "break", "continue", "throw", "commit",
-            "rollback", "save", "use", "dbcc", "fetch", "open", "close", "deallocate",
+            "select", "print", "set", "declare", "return", "raiserror", "goto", "waitfor", "break", "continue", "throw",
+            "use", "fetch", "open", "close", "deallocate",
         ]
+        let openers: Set = ["with", "if", "while"]
+        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
+        func beginsTransaction(_ index: Int) -> Bool {
+            word(index) == "begin" && ["tran", "transaction", "distributed"].contains(word(index + 1))
+        }
         guard let first = words.first else { return false }
-        let isDefinition = first == "create" || first == "alter"
         // A routine or a view is all of its batch.
-        if isDefinition, let kind = words.dropFirst().first(where: { $0 != "or" && $0 != "alter" }),
+        if first == "create" || first == "alter", let kind = words.dropFirst().first(where: { $0 != "or" && $0 != "alter" }),
             ["procedure", "proc", "function", "trigger", "view"].contains(kind) { return false }
-        /// Whether the statement's own verb is still to come.
-        var isOpen = ["with", "if", "while"].contains(first)
-        /// Whether it is an INSERT that has not said where its rows come from.
+
+        /// The statement being read, and whether its own verb is still to come.
+        var verb = first
+        var isOpen = openers.contains(first)
+        /// Whether something so far changes something. A name alone runs a procedure.
+        var changes = beginsTransaction(0)
+            || !(others.contains(first) || isOpen || first == "begin" || first.hasPrefix("("))
+        var isLater = false
+        /// Whether it is an INSERT that has not said where its rows come from, or an UPDATE without its SET.
         var needsRows = first == "insert"
+        var needsSet = first == "update" && word(1) != "statistics"
         // `grant select, insert on t to someone` names them.
         let isPermission = ["grant", "deny", "revoke"].contains(first)
         let start = isPermission ? words.firstIndex { ["on", "to", "from"].contains($0) } ?? words.count : 1
         for index in words.indices.dropFirst(start) {
-            let (word, before) = (words[index], words[index - 1])
-            let next = index + 1 < words.count ? words[index + 1] : ""
-            if others.contains(word) || word == "values" {
+            let (this, before, next) = (word(index), word(index - 1), word(index + 1))
+            let isDefinition = verb == "create" || verb == "alter"
+            if this == "values" || needsRows && this.hasPrefix("(select ") {
                 isOpen = false
                 needsRows = false
             }
-            guard changing.contains(word) else { continue }
-            switch word {
-            case "merge" where ["join", "union"].contains(next): continue
-            // `when matched then update`, `cursor for select ... for update`, `foreign key ... on delete cascade`.
-            case "insert" where before == "then" || before == "bulk", "delete" where before == "then", "update" where before == "then" || before == "for": continue
-            case "update" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
-            case "delete" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
-            case "drop" where first == "alter" && ["column", "constraint", "member"].contains(next): continue
-            case "alter" where first == "alter" && next == "column": continue
-            case "exec" where needsRows, "execute" where needsRows:
+            // A SELECT that makes a table.
+            if this == "into", verb == "select" {
+                if isLater { return true }
+                changes = true
+            }
+            let isChange = changing.contains(this) || beginsTransaction(index)
+            guard isChange || others.contains(this) else { continue }
+            switch this {
+            case "select" where ["union", "all", "except", "intersect"].contains(before) || isDefinition && before == "as": continue
+            case "select" where needsRows, "exec" where needsRows, "execute" where needsRows:
                 needsRows = false
                 continue
+            // `offset 5 rows fetch next 5 rows only`.
+            case "fetch" where ["row", "rows"].contains(before): continue
+            case "set" where needsSet:
+                needsSet = false
+                continue
+            case "set" where isDefinition && ["delete", "update"].contains(before): continue
+            case "set" where verb == "alter" && (next.hasPrefix("(") || word(index - 2) == "database" && word(index - 3) == "alter"): continue
+            case "rollback" where verb == "alter" && before == "with": continue
+            case "merge" where ["join", "union"].contains(next): continue
+            // `when matched then update`, `cursor for select ... for update`, `foreign key ... on delete cascade`.
+            case "update" where before == "then":
+                needsSet = true
+                continue
+            case "insert" where before == "then" || before == "bulk", "delete" where before == "then", "update" where before == "for": continue
+            case "update" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
+            case "delete" where isDefinition && before == "on" && ["cascade", "no", "set"].contains(next): continue
+            case "drop" where verb == "alter" && ["column", "constraint", "member"].contains(next): continue
+            case "alter" where verb == "alter" && next == "column": continue
             case "execute" where before == "with" && next == "as": continue
             default: break
             }
-            guard isOpen || before == "else" else { return true }
+            if !isOpen, before != "else", !(before == "begin" && word(index - 2) == "else") {
+                if isChange || changes { return true }
+                isLater = true
+            }
+            verb = this
             isOpen = false
-            needsRows = word == "insert"
+            changes = changes || isChange
+            needsRows = this == "insert"
+            needsSet = this == "update" && next != "statistics"
         }
         return false
     }

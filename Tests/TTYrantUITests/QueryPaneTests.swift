@@ -123,6 +123,40 @@ import TTYrantKit
         ] { #expect(try sql(script, dialect) != nil, "\(script)") }
     }
 
+    /// The other way around: what is at the cursor only reads, and what would run with it does not.
+    @Test(arguments: [
+        "delete from orders where id = 5\n\nsel|ect * from orders", "update t set a = 1\nselect| 1", "update t set a = 1\nset| nocount on", "truncate table t\nselect| 1",
+        "drop table t\nselect| 1", "insert t values (1)\nselect| 1", "insert t select 1\nselect| 1", "insert t (a) (select 1)\nselect| 1", "insert t exec p\nselect| 1",
+        "insert t select 1 union all select 2\nselect| 1", "merge t using u on 1 = 1 when matched then update set a = 1\nselect| 1", "exec p\nselect| 1", "exec p\nprint| 'a'",
+        "sp_rename 'a', 'b'\nselect| * from b", "[dbo].[p] 1\nselect| 1", "with a as (select 1 x) delete from a\nselect| 1", "if @x = 1 delete a\nselect| 1",
+        "create table t (a int)\nselect| * from t", "alter table t drop column a\nset| nocount on", "alter database d set recovery simple\nset| nocount on",
+        "update statistics t\nset| nocount on", "grant select on t to u\nselect| 1", "dbcc checkident (t, reseed, 0)\nselect| 1", "select * into n from t\nselect| * from n",
+        "sel|ect 1\nselect * into n from t", "sel|ect * from orders\n\nrollback", "sel|ect * from orders\ncommit tran", "rollback\nselect| 1", "commit\nselect| 1",
+        "begin tran\nselect| 1", "sel|ect 1\nbegin transaction", "sel|ect 1\nsave tran a", "if @x = 1 rollback\nselect| 1",
+    ])
+    func aQueryDoesNotRunWithAChangeBesideIt(script: String) throws {
+        #expect(try atCursor(script, .sqlServer) == .partOfBatch)
+    }
+
+    @Test(arguments: [
+        "insert| t select 1 union all select 2 except select 3", "insert| t (a) (select 1)", "insert| t output inserted.id into @n select a from u order by a offset 0 rows fetch next 5 rows only",
+        "with a as (select 1 x) update| a set x = 2", "update| t set a = 1 from t join u on t.i = u.i", "delete| t output deleted.i into @d where i = 1",
+        "alter| database d set single_user with rollback immediate", "alter| table t set (lock_escalation = auto)", "alter| index i on t set (allow_page_locks = on)",
+        "alter| table t add constraint c foreign key (a) references u (a) on delete set null on update cascade", "create| table t with (heap) as select * from u",
+        "if @@error <> 0 roll|back", "if @x = 1 com|mit else rollback", "if @x = 1 delete a else sel|ect 1", "if @x = 1 delete a else begin select| 1 end", "begin| tran", "comm|it tran a",
+        "sel|ect * into n from t union all select * from u", "select| 1\nselect 2", "declare @x int\nset @x = 1\nselect| @x", "sp_help| 't'", "select| a from t order by a offset 0 rows fetch next 5 rows only",
+        "merge| t using u on 1 = 1 when matched and a = 1 then update set a = 1 when matched then update set a = 2;",
+    ])
+    func oneStatementThatChangesSomethingStillRuns(script: String) throws {
+        #expect(try sql(script, .sqlServer) != nil)
+    }
+
+    @Test func theEndOfATransactionLeavesTheTopOfAQuery() {
+        for end in ["commit", "rollback tran"] {
+            #expect(QueryText.rowCap(for: "select top 5000 * from t\n" + end, dialect: .sqlServer, rowLimit: 1_000, maxRows: 100_000).count == 5_000)
+        }
+    }
+
     @Test func anErrorsLineIsTheEditors() {
         let error = DatabaseError(kind: .query, message: "no", position: 8)
         #expect(QueryText.describe(error, in: "select x", after: "select '😀';\n\n") == "no\nAt line 3, column 8.")
