@@ -2,8 +2,9 @@ import Testing
 @testable import DatabaseDriver
 
 @Suite struct ErrorPositionTests {
-    @Test(arguments: [true, false]) func aPositionInAScriptIsOneInAStatement(isAtomic: Bool) throws {
-        let script = TableScript(statements: ["DROP 'é👍🏽'", "CREATE it"], isAtomic: isAtomic)
+    @Test(arguments: [true, false], ["BEGIN", "BEGIN TRANSACTION"]) func aPositionInAScriptIsOneInAStatement(isAtomic: Bool, start: String) throws {
+        let script = TableScript(statements: ["DROP 'é👍🏽'", "CREATE it"], isAtomic: isAtomic, start: start)
+        #expect(script.sql.hasPrefix(isAtomic ? start + ";\n" : "DROP"))
         for (index, statement) in script.statements.enumerated() {
             for position in 1...(statement.unicodeScalars.count + 1) {
                 let found = try #require(script.statement(at: script.position(position, inStatement: index)))

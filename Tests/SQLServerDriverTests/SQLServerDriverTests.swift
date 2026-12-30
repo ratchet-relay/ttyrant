@@ -122,6 +122,42 @@ struct SQLServerDriverTests {
         #expect(await failure(connection, "select 1")?.kind == .connection)
     }
 
+    /// A name without brackets is taken as it is written, and every word that is refused as one gets them.
+    @Test(arguments: Servers.all) func aNameWithoutBracketsIsTaken(_ server: String) async throws {
+        let connection = try await connect(server)
+        let dialect = SQLDialect.sqlServer
+        let words = dialect.unreservedKeywords.union(dialect.typeNames).union(dialect.functions).union(dialect.tableFunctions)
+            .union(["CustomerID", "Order", "Order Details", "é", "a]b", "_a1", "#a"])
+        // An alias of a column, a name of a table and one of a column.
+        let columns = words.sorted().map { "\(dialect.identifier($0)) int" }.joined(separator: ", ")
+        _ = try await connection.run("declare @t table (\(columns)); select a.CustomerID from @t a", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test(arguments: Servers.all) func aScriptsTransactionStarts(_ server: String) async throws {
+        let connection = try await connect(server)
+        let script = TableScript(
+            statements: ["create table #a (a int)", "insert #a values (1)"], isAtomic: true, start: SQLDialect.sqlServer.transactionStart)
+        _ = try await connection.run(script.sql, rowLimit: 1)
+        #expect(try await connection.run("select @@trancount, count(*) from #a", rowLimit: 1).last?.rows == [["0", "1"]])
+        let wrong = TableScript(statements: ["create table #b (a int)", "select nope from #a"], isAtomic: true, start: script.start)
+        let position = try #require(await failure(connection, wrong.sql)?.position)
+        #expect(try #require(wrong.statement(at: position)) == (1, 8))
+        await connection.close()
+    }
+
+    /// Batches, variables and a procedure: an error is at its own line of the script.
+    @Test(arguments: Servers.all) func anErrorInAScriptIsAtItsLine(_ server: String) async throws {
+        let connection = try await connect(server)
+        let start = "declare @a int = 1\nselect @a\nGO 2\n/* GO\nGO */\ncreate procedure #p @b int as\nbegin\n  select @b\nend\nGO\nexec #p 1\ngo\n"
+        #expect(try await connection.run(start, rowLimit: 10).filter { !$0.columns.isEmpty }.count == 3)
+        let script = start.replacingOccurrences(of: "#p", with: "#q") + "declare @c int = 2\n\nselect @c,\n  nope from sys.objects\nGO\nselect 2"
+        let error = try #require(await failure(connection, script))
+        let place = script.unicodeScalars.prefix(try #require(error.position) - 1)
+        #expect(String(String.UnicodeScalarView(place)).hasSuffix("select @c,\n  "))
+        await connection.close()
+    }
+
     @Test(arguments: Servers.all) func aRefusedSignInSaysWhy(_ server: String) async throws {
         await #expect { try await connect(server) { $0["password"] = "wrong" } } throws: { ($0 as? DatabaseError)?.code == "18456" }
         await #expect { try await connect(server) { $0["database"] = "nosuch" } } throws: { ($0 as? DatabaseError)?.refusesOnlyDatabase == true }

@@ -42,6 +42,7 @@ struct SQLBlockReader {
     /// The word that opened the block which `closer`, the first word of the
     /// line at `start`, closes. Nil when it closes none there.
     static func opener(of closer: String, at start: Int, in text: String, _ document: CodeDocument, dialect: SQLDialect) -> NSRange? {
+        if let statements = dialect.statementsWithBegin { return opener(at: start, document, notBefore: statements) }
         var reader = SQLBlockReader(closer, in: text, dialect: dialect)
         var answer = Answer.goOn
         document.codeAbove(start, longest: "conflict".utf16.count) { part in
@@ -53,6 +54,24 @@ struct SQLBlockReader {
         if case .goOn = answer { answer = reader.read(nil) }
         if case .opener(let range) = answer { return range }
         return nil
+    }
+
+    /// The same for T-SQL, where `begin`, `case` and `end` are reserved, so none of them is a name, and any `BEGIN` opens a
+    /// block that is not one of the statements that start with it.
+    private static func opener(at start: Int, _ document: CodeDocument, notBefore statements: Set<String>) -> NSRange? {
+        var closed = 0
+        var next: String?
+        var found: NSRange?
+        document.codeAbove(start, longest: "conversation".utf16.count) { part in
+            defer { next = part.word }
+            guard part.isKeyword, let word = part.word else { return true }
+            if word == "end", next != "conversation" { closed += 1 }
+            guard word == "case" || (word == "begin" && !(next.map(statements.contains) ?? false)) else { return true }
+            closed -= 1
+            if closed < 0 { found = part.range }
+            return closed >= 0
+        }
+        return found
     }
 
     /// Takes the part before those read so far, and judges the one after it.

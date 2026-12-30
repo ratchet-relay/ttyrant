@@ -78,9 +78,12 @@ struct SQLCompletion: Equatable {
         let units = Array(text.utf16)
         guard cursor >= 0, cursor <= units.count else { return nil }
         // In the middle of a word there is no telling what is to be replaced.
-        if cursor < units.count, SQLWords.isWord(units[cursor]) { return nil }
+        if cursor < units.count, SQLWords.isWord(units[cursor], dialect) { return nil }
         // Each side on its own: a quote still open would take in all the rest.
-        guard var before = SQLWords.words(in: Array(units[..<cursor]), dialect: dialect, of: .last) else { return nil }
+        let batch = batch(around: cursor, in: units, dialect: dialect)
+        // What is before the batch as spaces, so that each place stays what it is.
+        let above = Array(repeating: 0x20, count: batch.lowerBound) + units[batch.lowerBound..<cursor]
+        guard var before = SQLWords.words(in: above, dialect: dialect, of: .last) else { return nil }
         var rest = cursor
         var range = NSRange(location: cursor, length: 0)
         var typed = ""
@@ -108,6 +111,8 @@ struct SQLCompletion: Equatable {
                 {
                     return nil
                 }
+            case .variable(let name):
+                return variables(name, at: last.range, in: units, batch, dialect: dialect)
             case .other:
                 return nil
             case .mark:
@@ -126,14 +131,98 @@ struct SQLCompletion: Equatable {
         guard isAsked || isQuoted || !typed.isEmpty || !qualifiers.isEmpty else { return nil }
 
         before = Array(before[(before.lastIndex { $0.isMark(";") }.map { $0 + 1 } ?? 0)...])
-        let after = SQLWords.words(in: Array(units[rest...]), dialect: dialect, of: .first) ?? []
+        var after = SQLWords.words(in: Array(units[rest..<max(rest, batch.upperBound)]), dialect: dialect, of: .first) ?? []
+        if dialect.batchSeparator != nil {
+            before = Array(before[lastStatement(in: before)...])
+            after = Array(after[..<firstStatement(in: after)])
+        }
         let place = SQLPlace(before: before, after: after, dialect: dialect)
         var finder = Finder(typed: typed, isQuoted: isQuoted, dialect: dialect, names: names, place: place)
         finder.locals = names.routineSyntax.flatMap { RoutineLocal.known(at: cursor, in: text, dialect: dialect, syntax: $0) }
         finder.hasParenthesis = rest < units.count && units[rest] == 40
+        if place.takesTable, dialect.nameMarks.contains("#") {
+            finder.temporaryTables = temporaryTables(in: units, dialect: dialect, apartFrom: range)
+        }
         finder.find(after: qualifiers, before: before)
         let items = finder.ranked()
         return items.isEmpty ? nil : SQLCompletion(range: range, typed: typed, items: items)
+    }
+
+    // MARK: Scripts in batches
+
+    /// Where the batch is that `cursor` is in; all of the text where the dialect has none.
+    private static func batch(around cursor: Int, in units: [UInt16], dialect: SQLDialect) -> Range<Int> {
+        guard dialect.batchSeparator != nil else { return 0..<units.count }
+        func separators(_ part: ArraySlice<UInt16>) -> [SQLScript.Separator] {
+            let part = Array(part)
+            return SQLScript.separators(in: part, tokens: SQLTokenizer.tokens(in: part, dialect: dialect), dialect: dialect)
+        }
+        let start = separators(units[..<cursor]).last?.line.upperBound ?? 0
+        return start..<(separators(units[cursor...]).first.map { cursor + $0.line.lowerBound } ?? units.count)
+    }
+
+    /// Where the last query of `words` starts that none before it can hold, as nothing need end a statement. Each
+    /// `select` outside of parentheses is one, but for the second of a `union`.
+    private static func lastStatement(in words: [SQLWord]) -> Int {
+        var (depth, start) = (0, 0)
+        for index in words.indices {
+            if words[index].isMark("(") { depth += 1 }
+            if words[index].isMark(")") { depth -= 1 }
+            if depth == 0, startsQuery(index, in: words) { start = index }
+        }
+        return start
+    }
+
+    /// Where the next such query starts, after a cursor that may be in parentheses.
+    private static func firstStatement(in words: [SQLWord]) -> Int {
+        var depth = 0
+        for index in words.indices {
+            if words[index].isMark("(") { depth += 1 }
+            if words[index].isMark(")") { depth -= 1 }
+            if depth <= 0, index > 0, startsQuery(index, in: words) { return index }
+        }
+        return words.count
+    }
+
+    private static func startsQuery(_ index: Int, in words: [SQLWord]) -> Bool {
+        guard words[index].word == "select" else { return false }
+        let before = index > 0 ? words[index - 1].word : nil
+        return !["union", "except", "intersect"].contains(before) && !(before == "all" && index > 1 && words[index - 2].word == "union")
+    }
+
+    /// The variables of the batch, in the order they are named, and then the server's own. `range` is the one being typed.
+    private static func variables(_ typed: String, at range: NSRange, in units: [UInt16], _ batch: Range<Int>, dialect: SQLDialect) -> SQLCompletion? {
+        let text = Array(units[batch])
+        let tokens = SQLTokenizer.tokens(in: text, dialect: dialect)
+        func written(_ range: NSRange) -> String { String(decoding: text[range.location..<NSMaxRange(range)], as: UTF16.self) }
+        var seen: Set<String> = []
+        var items: [Item] = []
+        func add(_ name: String, type: String?) {
+            guard name.lowercased().hasPrefix(typed.lowercased()), seen.insert(name.lowercased()).inserted, items.count < limit else { return }
+            items.append(Item(
+                kind: .object(CatalogNode(name: name, kind: RoutineLocal.Kind.variable.rawValue)), title: name, detail: type, text: name))
+        }
+        for (index, token) in tokens.enumerated() where token.kind == .parameter {
+            let name = written(token.range)
+            // Only where it is declared does a type follow it.
+            guard name.count > 1, !name.hasPrefix("@@"), token.range.location + batch.lowerBound != range.location else { continue }
+            let next = tokens[(index + 1)...].first { $0.kind != .keyword || written($0.range).lowercased() != "as" }
+            let type = next.flatMap { $0.kind == .typeName ? written($0.range) : nil }
+            add(name, type: type)
+        }
+        for name in dialect.globalVariables.sorted() { add(name, type: nil) }
+        // The one that is typed whole is first.
+        if let whole = items.firstIndex(where: { $0.text.caseInsensitiveCompare(typed) == .orderedSame }) { items.insert(items.remove(at: whole), at: 0) }
+        return items.isEmpty ? nil : SQLCompletion(range: range, typed: typed, items: items)
+    }
+
+    /// The temporary tables that a script names, which outlive their batch.
+    private static func temporaryTables(in units: [UInt16], dialect: SQLDialect, apartFrom typed: NSRange) -> [String] {
+        var seen: Set<String> = []
+        return (SQLWords.words(in: units + [10], dialect: dialect) ?? []).compactMap { word in
+            guard let name = word.name, name.hasPrefix("#"), name.count > 1, word.range != typed, seen.insert(name.lowercased()).inserted else { return nil }
+            return name
+        }
     }
 
     /// Whether accepting would write what is there already.
@@ -147,6 +236,8 @@ struct SQLWord {
     enum Kind {
         /// Its quotes taken off. `isOpen` when it has no closing one yet.
         case name(String, quoted: Bool, isOpen: Bool)
+        /// As written, with its mark: `@id`.
+        case variable(String)
         case mark(Character)
         /// A string, a number or a parameter.
         case other
@@ -169,7 +260,14 @@ enum SQLWords {
         }
     }
 
-    static func isWord(_ unit: UInt16) -> Bool { isWordStart(unit) || (48...57).contains(unit) || unit == 36 }
+    static func isWord(_ unit: UInt16, _ dialect: SQLDialect) -> Bool {
+        isWordStart(unit) || (48...57).contains(unit) || unit == 36 || isMark(unit, dialect)
+    }
+
+    /// Whether names can have it in them besides: `#` of `#orders`.
+    private static func isMark(_ unit: UInt16, _ dialect: SQLDialect) -> Bool {
+        unit < 128 && !dialect.nameMarks.isEmpty && dialect.nameMarks.contains(Character(UnicodeScalar(UInt8(unit))))
+    }
 
     /// Which statements to give the words of.
     enum Statements {
@@ -185,7 +283,7 @@ enum SQLWords {
         let tokens = SQLTokenizer.tokens(in: units, dialect: dialect, opensBodies: true)
         if let last = tokens.last, last.kind == .comment, NSMaxRange(last.range) >= units.count { return nil }
         // Strings are made at the end, only for the words that are asked for.
-        enum Piece { case bare, quoted, mark(Character), other }
+        enum Piece { case bare, quoted, variable, mark(Character), other }
         var pieces: [(piece: Piece, range: Range<Int>)] = []
         var index = 0
         var next = 0
@@ -201,6 +299,9 @@ enum SQLWords {
                 case .comment:
                     index = end
                     continue
+                case .parameter where isMark(units[index], dialect):
+                    add(.variable, to: end)
+                    continue
                 case .string, .number, .parameter:
                     add(.other, to: end)
                     continue
@@ -211,9 +312,9 @@ enum SQLWords {
                     break
                 }
             }
-            if isWordStart(units[index]) {
+            if isWordStart(units[index]) || isMark(units[index], dialect) {
                 var end = index
-                while end < units.count, isWord(units[end]) { end += 1 }
+                while end < units.count, isWord(units[end], dialect) { end += 1 }
                 add(.bare, to: end)
             } else if let mark = UnicodeScalar(units[index]).map(Character.init), !mark.isWhitespace {
                 if mark == ";" {
@@ -233,6 +334,7 @@ enum SQLWords {
             case .quoted:
                 let (name, isOpen) = unquoted(text, dialect)
                 kind = .name(name, quoted: true, isOpen: isOpen)
+            case .variable: kind = .variable(text)
             case .mark(let mark): kind = .mark(mark)
             case .other: kind = .other
             }
@@ -359,6 +461,9 @@ private struct SQLPlace {
                         expectsTable = true
                         isRead = word(index - 1) != "delete"
                     }
+                case "apply" where ["cross", "outer"].contains(word(index - 1)), "merge" where dialect.batchSeparator != nil && word(index + 1) != "into":
+                    expectsTable = true
+                    isRead = current == "apply"
                 case "join", "straight_join":
                     expectsTable = true
                     isRead = true
@@ -413,6 +518,8 @@ private struct Finder {
     var hasParenthesis = false
     /// The arguments and variables known here; nil outside of a body.
     var locals: [RoutineLocal]?
+    /// The `#orders` that the text names.
+    var temporaryTables: [String] = []
     /// After `execute function`, where only a trigger's can stand.
     private var takesTriggerFunction = false
 
@@ -441,7 +548,7 @@ private struct Finder {
 
     mutating func find(after qualifiers: [String], before: [SQLWord]) {
         takesTriggerFunction = ["function", "procedure"].contains(before.last?.word) && before.dropLast().last?.word == "execute"
-        guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: before.last?.word == "call") }
+        guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: callsProcedure(before.last)) }
         if place.takesTable {
             // `select ... into` sets variables in a body, `insert into` does not.
             if locals != nil, before.last?.word == "into", !Self.beforeIntoTable.contains(before.dropLast().last?.word ?? "") {
@@ -459,7 +566,10 @@ private struct Finder {
             // `total := 1`.
             return addLocals()
         }
-        if last.word == "call" { return addRoutines(.procedure) }
+        if callsProcedure(last) { return addRoutines(.procedure) }
+        if case .variable = last.kind, declares(before) { return addTypes() }
+        // `convert(int, a)`, where MySQL has the type last.
+        if isTransact, last.isMark("("), ["convert", "try_convert"].contains(place.opener) { return addTypes() }
         if takesTriggerFunction { return addRoutines(.function) }
 
         let first = before.first?.word
@@ -468,7 +578,7 @@ private struct Finder {
         if ["returns", "setof"].contains(last.word) { return addTypes() }
         if last.word == "as" {
             // A name of the user's own goes here, unless it is a cast or what a view is made of.
-            if place.opener == "cast" { return addTypes() }
+            if ["cast", "try_cast", "parse", "try_parse"].contains(place.opener) { return addTypes() }
             if definesTable { addKeywords() }
             return
         }
@@ -494,6 +604,21 @@ private struct Finder {
         addKeywords(except: dialect.functions)
     }
 
+    private var isTransact: Bool { dialect.batchSeparator != nil }
+
+    /// Whether the name of a procedure comes after `word`.
+    private func callsProcedure(_ word: SQLWord?) -> Bool {
+        word?.word == "call" || (isTransact && ["exec", "execute"].contains(word?.word))
+    }
+
+    /// Whether the variable that `before` ends in is being declared there, so that its type comes next.
+    private func declares(_ before: [SQLWord]) -> Bool {
+        guard ["declare", "create", "alter"].contains(before.first?.word), let last = before.dropLast().last else { return false }
+        if before.first?.word == "declare" { return last.word == "declare" || last.isMark(",") }
+        // The arguments of a routine are before its `as`.
+        return !before.contains { $0.word == "as" }
+    }
+
     private static let beforeIntoTable: Set<String> = [
         "insert", "ignore", "low_priority", "high_priority", "delayed", "replace", "merge",
     ]
@@ -502,7 +627,7 @@ private struct Finder {
     /// a keyword or an alias can follow.
     private func endsValue(_ last: SQLWord, before: [SQLWord]) -> Bool {
         switch last.kind {
-        case .other: return true
+        case .other, .variable: return true
         case .name(_, let quoted, _):
             guard !quoted, let word = last.word else { return true }
             // Such as `loop`, which is a plain name outside of a body.
@@ -649,6 +774,7 @@ private struct Finder {
     /// Where a value goes (`isValue`), without the schemas and without the
     /// tables the query names, which are offered there as it knows them.
     private mutating func addTables(isValue: Bool = false) {
+        for name in isValue ? [] : temporaryTables { add(CatalogNode(name: name, kind: "table"), detail: "temporary table") }
         let named = isValue ? place.tables.compactMap { table in node(of: table).map { (schema: schema(of: table.names)?.name, name: $0.name) } } : []
         guard names.hasSchemas else {
             for table in tables(in: names.catalog) where !named.contains(where: { $0.name == table.name }) {
@@ -690,7 +816,7 @@ private struct Finder {
     private static let common = [
         "select", "from", "where", "and", "or", "order", "group", "by", "join", "left", "inner", "on", "as", "insert",
         "into", "update", "set", "delete", "values", "limit", "having", "in", "is", "not", "null", "like", "distinct",
-        "create", "table", "alter", "drop", "with", "case", "when", "then", "else", "end", "desc", "asc",
+        "create", "table", "alter", "drop", "with", "case", "when", "then", "else", "end", "desc", "asc", "top", "exec",
     ]
 
     /// The user's own, those of other schemas with the schema before them.
@@ -720,6 +846,8 @@ private struct Finder {
         let detail = [owner, arguments].compactMap { $0 }.joined(separator: " · ")
         let count = found.count
         add(routine, detail: detail, owner: owner)
+        // `exec p 1, 2` has none.
+        if isTransact, routine.kind == "procedure" { return }
         if found.count > count { call(count, takesArguments: !signature.isEmpty) }
     }
 

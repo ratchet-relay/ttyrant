@@ -325,7 +325,7 @@ struct SQLServerEndpoint: Sendable {
 }
 
 extension SQLDialect {
-    /// The words a query is colored with. Completion and the rest of T-SQL are issue 673's.
+    /// T-SQL. The functions are SQL Server 2022's, and at the end of the list those that came with 2025.
     public static let sqlServer = SQLDialect(
         keywords: Set(
             """
@@ -343,13 +343,53 @@ extension SQLDialect {
             view waitfor when where while with within writetext
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         unreservedKeywords: Set(
-            "apply catch go isolation nolock output partition returns throw try".split(separator: " ").map(String.init)),
+            """
+            after apply catch committed conversation dialog encryption fast_forward following go include instead isolation matched
+            maxrecursion next nocount nolock offset only out output partition persisted preceding readonly readpast recompile
+            repeatable returns row rowlock rows schemabinding scroll sequence serializable snapshot sparse synonym tablock throw
+            ties try unbounded uncommitted updlock using xact_abort
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        // `regexp_like` since SQL Server 2025.
+        reservedWords: Set(
+            "regexp_like semantickeyphrasetable semanticsimilaritydetailstable semanticsimilaritytable try_convert"
+                .split(separator: " ").map(String.init)),
         typeNames: Set(
             """
             bigint binary bit char date datetime datetime2 datetimeoffset decimal float geography geometry hierarchyid image int json
             money nchar ntext numeric nvarchar real rowversion smalldatetime smallint smallmoney sql_variant sysname text time timestamp tinyint
             uniqueidentifier varbinary varchar vector xml
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functions: Set(
+            """
+            avg checksum_agg count count_big grouping grouping_id max min percentile_cont percentile_disc stdev stdevp string_agg sum
+            var varp first_value lag last_value lead ntile ascii char charindex concat concat_ws difference format left len lower
+            ltrim nchar patindex quotename replace replicate reverse right rtrim soundex space str string_escape stuff substring
+            translate trim unicode upper cast choose coalesce convert greatest iif isnull least nullif parse try_cast try_convert
+            try_parse date_bucket dateadd datediff datediff_big datefromparts datename datepart datetime2fromparts
+            datetimefromparts datetimeoffsetfromparts datetrunc day eomonth isdate month smalldatetimefromparts switchoffset
+            timefromparts todatetimeoffset year abs acos asin atan atn2 bit_count ceiling cos cot degrees exp floor log log10 power
+            radians rand round sign sin sqrt square tan isjson json_array json_modify json_object json_path_exists json_query
+            json_value binary_checksum checksum compress decompress hashbytes isnumeric col_length col_name columnproperty
+            databasepropertyex db_id db_name formatmessage has_perms_by_name ident_current indexproperty object_definition
+            object_id object_name object_schema_name objectproperty parsename schema_id schema_name serverproperty session_context
+            sql_variant_property suser_id suser_name suser_sname trigger_nestlevel type_id type_name user_id user_name
+            json_arrayagg json_objectagg regexp_count regexp_instr regexp_like regexp_replace regexp_substr vector_distance
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functionsWithoutArguments: Set(
+            """
+            app_name cume_dist current_timezone dense_rank error_line error_message error_number error_procedure error_severity
+            error_state getdate getutcdate host_name newid newsequentialid original_login percent_rank pi rank row_number
+            scope_identity sysdatetime sysdatetimeoffset sysutcdatetime xact_state
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        tableFunctions: ["generate_series", "openjson", "regexp_matches", "regexp_split_to_table", "string_split"],
         identifierQuotes: [QuotePair("[", "]"), QuotePair("\"", "\"")],
-        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true)
+        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true, nameMarks: ["@", "#"],
+        globalVariables: Set(
+            """
+            @@connections @@cursor_rows @@datefirst @@dbts @@error @@fetch_status @@identity @@langid @@language @@lock_timeout
+            @@max_connections @@max_precision @@nestlevel @@options @@procid @@rowcount @@servername @@servicename @@spid
+            @@textsize @@trancount @@version
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        stringPrefixes: ["N", "n"], bareNamesKeepCase: true, transactionStart: "BEGIN TRANSACTION",
+        statementsWithBegin: ["tran", "transaction", "distributed", "dialog", "conversation"])
 }

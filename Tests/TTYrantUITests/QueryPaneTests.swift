@@ -94,11 +94,49 @@ import TTYrantKit
         #expect(try sql("|" + script.replacingOccurrences(of: "|", with: ""), .mysql) == "select 0;")
     }
 
-    /// A script for SQL Server goes in batches, and a part of one could do something else by itself.
-    @Test func onlyAWholeBatchRunsFromTheCursor() throws {
+    /// A script for SQL Server goes in batches. What runs by itself is what semicolons and `GO` lines show the ends of.
+    @Test(arguments: [
+        ("select| * from orders\nGO\ndelete from orders", "select * from orders"), ("select 1\ngo 5|", "select 1"),
+        ("select 1\nGO\ndel|ete from t\ngo", "delete from t"), ("select 1\nGO -- one\n|\nselect 2", "select 1"),
+        ("select 1;\nsel|ect 2;", "select 2;"), ("select 1;|\ndelete t", "select 1;"), ("delete t; -- why\nselect| 1", "-- why\nselect 1"),
+        (";with a as (select 1 x) sel|ect * from a; delete t", "with a as (select 1 x) select * from a;"),
+        ("begin tran; del|ete t; commit", "delete t;"), ("begin transaction;| delete t", "begin transaction;"),
+        ("begin try; delete t; end try begin catch throw; end catch; sel|ect 1", "select 1"),
+        ("select case when a = 1 then 2 end from t; sel|ect 2", "select 2"),
+        ("declare @a int = 1; exec| p @a = 1, @b = 'x'; delete t", "exec p @a = 1, @b = 'x';"),
+        ("dec|lare @a int = f(1), @b int; select @a", "declare @a int = f(1), @b int;"), ("select 1; select| @@rowcount", "select @@rowcount"),
+        ("delete t; in|sert t (a) output inserted.a select a from u union all select 2; delete u", "insert t (a) output inserted.a select a from u union all select 2;"),
+        ("merge| t using u on 1 = 1 when matched then update set a = 1 when not matched then insert (a) values (1); delete t",
+            "merge t using u on 1 = 1 when matched then update set a = 1 when not matched then insert (a) values (1);"),
+        // All of its batch is the routine's code.
+        ("select 1\nGO\ncreate or alter procedure p @a int as\nbegin\ndelete t; sel|ect @a; end\nexec q\nGO\nselect 2",
+            "create or alter procedure p @a int as\nbegin\ndelete t; select @a; end\nexec q"),
+        ("create view v as select| 1;\nGO\ndrop view v", "create view v as select 1;"), ("drop| view v; create view v as select 1", "drop view v;"),
+    ])
+    func aStatementOfABatchRunsWhereItsEndsAreClear(marked: String, expected: String) throws {
+        #expect(try sql(marked, .sqlServer) == expected)
+    }
+
+    @Test(arguments: [
+        // A variable lives for its batch.
+        "declare @a int = 1; sel|ect @a", "declare @a int = 1; declare| @b int = @a", "declare @a int; exec| @a = p", "declare @a int; exec| p @x = @a",
+        "declare @a int; exec| p @a", "declare @a int; sel|ect 1 where 1 in (@a)", "declare @t table (a int); insert| @t select 1",
+        // Nothing runs that a condition or a block is around.
+        "if @x = 1 delete a; el|se delete b;", "if 1 = 0 begin; delete a; dele|te b; end; select 1", "begin try delete a; del|ete b; end try begin catch; end catch",
+        "while 1 = 1 begin; delete| a; end", "begin; begin tran; del|ete a; commit; end", "begin delete a; sel|ect 1",
+        "select 1; create view v as sel|ect 1", "select 1; create procedure p as select 1; del|ete t",
+        // Two of them with no semicolon between.
+        "select 1; sel|ect 2 delete t; select 3", "select 1; insert| t values (1) select 2; select 3", "select 1; in|sert t default values select 2",
+        "insert| t select 1 select 2;", "insert| t (a) (select 1) select 2;", "merge| t using u on 1 = 1 when matched then delete",
+    ])
+    func aPartOfABatchThatNeedsTheRestHasToBeSelected(script: String) throws {
+        #expect(try atCursor(script, .sqlServer) == .partOfBatch)
+    }
+
+    @Test func aBatchThatIsNotPlainlyOneStatementHasToBeSelected() throws {
         let dialect = SQLDialect.sqlServer
         for script in [
-            "select| * from orders\nGO\ndelete from orders", "select 1\ngo 5|", "if @x = 1 begin delete a; del|ete b; end", "select 1;\nsel|ect 2;",
+            "if @x = 1 begin delete a; del|ete b; end",
             "sel|ect 1 /* a\n*/ GO\ndelete t",
         ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
         for script in ["select| 1\nfrom go_t;", "sel|ect 'a\nGO\n'", "sel|ect 1 -- a\n/*\nGO\n*/"] {
@@ -122,8 +160,8 @@ import TTYrantKit
 
     /// One statement, or harmless, but it takes knowing where a statement ends to say so.
     @Test(arguments: [
-        "insert| t select * from u", "insert| t exec p", "with a as (select 1 x) insert| t select * from a", "select| 1\nselect 2", "declare @x int = 1\nselect| @x",
-        "merge| t using u on 1 = 1 when matched then delete;", "select| * from a inner merge join b on 1 = 1", "grant| select, insert on t to u",
+        "insert| t exec p", "select| 1\nselect 2", "declare @x int = 1\nselect| @x",
+        "select| * from a inner merge join b on 1 = 1", "grant| select, insert on t to u",
         "alter| table t drop column a", "alter| table t add constraint c foreign key (a) references u (a) on delete cascade", "alter| table t set (lock_escalation = auto)",
         "if @x = 1 dele|te a", "if @x = 1 delete a else sel|ect 1", "declare| c cursor for select a from t for update", "bulk| insert t from 'x'",
         "drop| table a\nif exists (select 1 from t) print 'a'", "select| 1\ndisable trigger all on t", "select| 1 as rows\nfetch next from c into @x", "sel|ect 1\nset nocount on",
@@ -165,6 +203,7 @@ import TTYrantKit
         "select| a from t order by a offset 0 rows fetch next 5 rows only", "select| a from t union select b from u except select c from v", "update| statistics t",
         "alter| table t add a int", "alter| table t add signature int, [add] int", "alter| table t add sensitivity int", "end| conversation @h", "add| signature to p by certificate c",
         "select| case a when 1 then 2 end from t", "select| t.enable, u.[delete], [x].send, t1.a from t", "select| $action, a1delete, @1delete from t",
+        "insert| t select * from u", "with a as (select 1 x) insert| t select * from a", "merge| t using u on 1 = 1 when matched then delete;",
     ])
     func oneStatementThatChangesSomethingStillRuns(script: String) throws {
         #expect(try sql(script, .sqlServer) != nil)
