@@ -44,10 +44,17 @@ struct EntraToken: Sendable {
     }
 
     static func failure(_ errors: String, tenant: String?) -> DatabaseError {
-        let words = errors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }.joined(separator: "\n")
+        let lines = errors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            // What went wrong is above it.
+            .filter { !$0.isEmpty }.prefix { !$0.hasPrefix("Traceback ") }
+        let words = lines.joined(separator: "\n")
         let detail = words.isEmpty ? nil : String(words.prefix(1000))
-        // For no account, one whose sign-in has run out, and one that has to prove itself again.
+        // When Entra refuses, az gives the command with the tenant and the scope, and without those a tenant that wants
+        // another proof goes on refusing. It gives the same for what no sign-in mends, such as a tenant that is not there.
+        if let command = lines.first(where: { $0.hasPrefix("az login") }) {
+            return problem("Entra ID gave no sign-in for Azure SQL.", detail: detail, hint: "Run “\(command)” in a terminal, then connect again.")
+        }
+        // For no account.
         if words.contains("az login") {
             let command = tenant.map { "az login --tenant \($0)" } ?? "az login"
             return problem("The az command is not signed in to Azure, or has to sign in again.", detail: detail, hint: "Run “\(command)” in a terminal, then connect again.")

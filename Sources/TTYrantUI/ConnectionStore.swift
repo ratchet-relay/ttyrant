@@ -147,6 +147,8 @@ final class ConnectionStore {
     /// Bumped by every connect and disconnect, so a connect that finishes
     /// after the user gave up on it is closed and not shown.
     @ObservationIgnored private var attempts: [String: Int] = [:]
+    /// What `connect` is doing for each, to stop when that is not wanted any more.
+    @ObservationIgnored private var connecting: [String: Task<Void, Never>] = [:]
     /// The latest reread of each catalog, by connection id, then database.
     @ObservationIgnored private var rereads: [String: [String: Int]] = [:]
     /// The latest reread of each connection's list of databases.
@@ -325,7 +327,8 @@ final class ConnectionStore {
         attempts[id] = attempt
         catalogs[id] = nil
         states[id] = .connecting
-        Task { [weak self] in
+        connecting[id]?.cancel()
+        connecting[id] = Task { [weak self] in
             do {
                 guard let settings = try await self?.settings(for: id), self?.attempts[id] == attempt else { return }
                 let opened = try await Self.connectToBrowse(driver, settings)
@@ -928,6 +931,7 @@ final class ConnectionStore {
     /// of their connections. A tab connects again when it next runs.
     func disconnect(_ id: String) {
         attempts[id] = (attempts[id] ?? 0) + 1
+        connecting.removeValue(forKey: id)?.cancel()
         states[id] = nil
         catalogs[id] = nil
         dropUsers(id, database: nil)

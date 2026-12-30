@@ -45,6 +45,23 @@ import Testing
             let error = await failure(token, tenant: "example.test")
             #expect(error?.message.contains("not signed in") == true && error?.hint?.contains("az login --tenant example.test") == true)
         }
+        // As its `aad_error_handler` puts it, for one that has to prove itself again.
+        try await withAz("""
+            cat >&2 <<'END'
+            ERROR: AADSTS50076: You must use multi-factor authentication.
+            Run the command below to authenticate interactively; additional arguments may be added as needed:
+            az logout
+            az login --tenant "t" --scope "https://database.windows.net//.default"
+            END
+            exit 1
+            """) { token, _ in
+            let error = await failure(token)
+            #expect(error?.hint == #"Run “az login --tenant "t" --scope "https://database.windows.net//.default"” in a terminal, then connect again."#)
+            #expect(error?.message.contains("not signed in") == false && error?.detail?.contains("AADSTS50076") == true)
+        }
+        try await withAz("printf 'ERROR: no such tenant\\nTraceback (most recent call last):\\n  File x\\n' >&2; exit 1") { token, _ in
+            #expect(await failure(token)?.detail == "ERROR: no such tenant")
+        }
         try await withAz("echo 'ERROR: no network' >&2; exit 1") { token, _ in
             #expect(await failure(token)?.detail == "ERROR: no network")
         }

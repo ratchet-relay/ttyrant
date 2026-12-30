@@ -19,6 +19,10 @@ private struct FakeServer: DatabaseDriver {
         var isDown = false
         /// How many times it was connected to.
         var connects = 0
+        /// Holds each connect until it is canceled, as a database that wakes does. `true` lets it in all the same.
+        var holds: Bool?
+        var canceledConnects = 0
+        var closes = 0
     }
     let state = OSAllocatedUnfairLock(initialState: State())
     let id = "fake"
@@ -33,6 +37,11 @@ private struct FakeServer: DatabaseDriver {
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.connects += 1 }
         if state.withLock({ $0.isDown }) { throw DatabaseError(kind: .connection, message: "down") }
+        if let letsIn = state.withLock({ $0.holds }) {
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+            state.withLock { $0.canceledConnects += 1 }
+            if !letsIn { throw CancellationError() }
+        }
         return Connection(database: settings["db"] ?? "app", server: self)
     }
 
@@ -62,7 +71,7 @@ private struct FakeServer: DatabaseDriver {
         }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
         func ddl(for object: CatalogObject) async throws -> String { "select * from \(object.name)" }
-        func close() async {}
+        func close() async { server.state.withLock { $0.closes += 1 } }
     }
 }
 
@@ -147,6 +156,31 @@ private struct FakeServer: DatabaseDriver {
         await wait { if case .connected = store.state("s") { true } else { false } }
         store.loadCatalog("s", database: database)
         await wait { if case .loaded = store.catalog("s", database: database) { true } else { false } }
+    }
+
+    /// By the tab's Cancel or by the panel, also when the server lets it in at that moment.
+    @Test(arguments: [false, true], [false, true]) func aTabThatConnectsCanBeStopped(byPanel: Bool, letsIn: Bool) async {
+        server.state.withLock { $0.holds = letsIn }
+        let window = window()
+        let pane = window.newQueryTab(connection: "s", text: "select 1")
+        await run("select 1", in: pane, waits: false)
+        await wait { server.state.withLock { $0.connects } == 1 }
+        if byPanel { store.disconnect("s") } else { pane.cancel() }
+        await wait { !pane.isBusy }
+        #expect(server.state.withLock { ($0.canceledConnects, $0.closes) } == (1, letsIn ? 1 : 0))
+        #expect(pane.card.state == "Canceled" && pane.card.lines == ["Canceled."], "\(pane.card)")
+        #expect(pane.connectedDatabase == nil)
+        finish(window)
+    }
+
+    @Test func thePanelStopsConnectingWhenItIsTurnedOff() async {
+        server.state.withLock { $0.holds = false }
+        store.connect("s")
+        await wait { server.state.withLock { $0.connects } == 1 }
+        store.disconnect("s")
+        await wait { server.state.withLock { $0.canceledConnects } == 1 }
+        #expect(store.state("s") == .disconnected)
+        finish()
     }
 
     @Test func aDatabaseTakesItsTabsAndNoOthers() async {
