@@ -1224,7 +1224,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Takes a pane out of its tab. The tab goes with its last pane, and the
     /// window with its last tab. A tab the user closed is remembered, to be
-    /// reopened; one whose shell ended by itself is not.
+    /// reopened; one whose shell ended by itself is not, and leaves the
+    /// keyboard where it is.
     func remove(_ id: PaneID, remember: Bool = false) {
         guard let tab = layout.tab(containing: id) else { return }
         guard tab.panes.count > 1 else {
@@ -1234,7 +1235,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.update(tab.id) { $0.close(id) }
         panes.removeValue(forKey: id)?.terminate()
         unseenCommands[id] = nil
-        refresh()
+        refresh(leavingKeyboard: !remember)
     }
 
     func focusNeighbor(offset: Int) {
@@ -1326,7 +1327,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if layout.allTabs.isEmpty {
             window?.close()
         } else {
-            refresh()
+            refresh(leavingKeyboard: !remember)
         }
     }
 
@@ -2353,8 +2354,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// Makes the window match the layout model.
-    private func refresh() {
+    /// Makes the window match the layout model. The active pane gets the
+    /// keyboard, unless it is to be left with what has it: taking it from a
+    /// name being typed in a panel would send the name.
+    private func refresh(leavingKeyboard: Bool = false) {
         guard let tab = layout.selected else { return }
         layout.noteShown()
         let there = Set(layout.panes)
@@ -2370,7 +2373,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
         placeInCenter(tree, bar: broadcasts[tab.id]?.isOpen == true)
         tab.panes.forEach { panes[$0]?.viewDidAttach() }
-        focusActivePane()
+        // The window itself has it when the view that had it is gone.
+        if !(leavingKeyboard && window?.firstResponder is NSView) { focusActivePane() }
         updateTitles()
     }
 
