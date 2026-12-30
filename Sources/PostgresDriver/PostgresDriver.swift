@@ -672,6 +672,30 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     var transactionStatus: PGTransactionStatusType { PQtransactionStatus(connection) }
 
+    /// How the session reads strings now.
+    var sessionDialect: SQLDialect {
+        var dialect = SQLDialect.postgres
+        if Self.text(PQparameterStatus(connection, "standard_conforming_strings")) == "off" {
+            dialect.stringsUseBackslashEscapes = true
+        }
+        return dialect
+    }
+
+    /// Runs several statements as one thing to stop: a stop that comes
+    /// between two of them is seen by `checkCanceled`.
+    func inOneRun<T>(_ body: () throws -> T) rethrows -> T {
+        lock.withLock {
+            isInScript = true
+            userCanceled = false
+        }
+        defer { lock.withLock { isInScript = false } }
+        return try body()
+    }
+
+    func checkCanceled() throws {
+        if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
+    }
+
     /// Runs what was typed so that a query past the row limit takes nothing
     /// else with it. To the server the stop is an error, which undoes the
     /// transaction it is in, so in one a query gets a savepoint to go back to.
@@ -680,10 +704,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     /// no way to put a savepoint in. They are sent one at a time, in a
     /// transaction of ours that keeps them all or nothing.
     private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
-        var dialect = SQLDialect.postgres
-        if Self.text(PQparameterStatus(connection, "standard_conforming_strings")) == "off" {
-            dialect.stringsUseBackslashEscapes = true
-        }
+        let dialect = sessionDialect
         let statements = SQLScript.statements(in: sql, dialect: dialect)
         guard statements.count > 1 || transactionStatus == PQTRANS_INTRANS else {
             return try runBlocking(sql, rowLimit: rowLimit, readsToEnd: statements.first.map(Self.writesRows) ?? false)
@@ -699,9 +720,6 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         var isOurs = false
         var resultsBeforeOurs = 0
         func command(_ sql: String) throws { _ = try runBlocking(sql, rowLimit: 0, isCancelable: false) }
-        func checkCanceled() throws {
-            if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
-        }
         do {
             for statement in statements {
                 try checkCanceled()
@@ -807,7 +825,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             let status = PQresultStatus(result)
             switch status {
             case PGRES_TUPLES_CHUNK, PGRES_TUPLES_OK:
-                var current = open ?? columns(of: result)
+                var current = open ?? columns(of: result, sql)
                 let rows = Int(PQntuples(result))
                 let room = max(0, rowLimit - current.result.rows.count)
                 for row in 0..<min(rows, room) { current.result.rows.append(values(of: result, row: Int32(row))) }
@@ -898,10 +916,18 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    private func columns(of result: OpaquePointer) -> (result: QueryResult, types: [Oid]) {
+    private func columns(of result: OpaquePointer, _ sql: String) -> (result: QueryResult, types: [Oid]) {
         let count = PQnfields(result)
         let columns = (0..<count).map { QueryResult.Column(name: Self.text(PQfname(result, $0)), typeName: "") }
-        return (QueryResult(columns: columns), (0..<count).map { PQftype(result, $0) })
+        var made = QueryResult(columns: columns)
+        // By number: the server gives no names, and `editability` asks for them.
+        made.source = .init(
+            sql: sql,
+            columns: (0..<count).map { column in
+                let table = PQftable(result, column)
+                return table == 0 ? nil : .init(table: String(table), name: String(PQftablecol(result, column)))
+            })
+        return (made, (0..<count).map { PQftype(result, $0) })
     }
 
     private func values(of result: OpaquePointer, row: Int32) -> [String?] {

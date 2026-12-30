@@ -1,0 +1,138 @@
+@testable import DatabaseDriver
+import Testing
+
+@Suite struct EditableQueryTests {
+    private let postgres = SQLDialect(
+        keywords: ["select"], hasDollarQuotedStrings: true, blockCommentsNest: true, foldsBareNames: true)
+    private let mysql = SQLDialect(
+        keywords: ["select"], identifierQuotes: [.init("`", "`")], stringQuotes: ["'", "\""],
+        stringsUseBackslashEscapes: true, lineCommentStarts: ["--", "#"])
+
+    private func table(_ sql: String, _ dialect: SQLDialect? = nil) -> [String]? {
+        try? EditableQuery.table(in: sql, dialect: dialect ?? postgres)
+    }
+
+    private func reason(_ sql: String, _ dialect: SQLDialect? = nil) -> String? {
+        do {
+            _ = try EditableQuery.table(in: sql, dialect: dialect ?? postgres)
+            return nil
+        } catch {
+            return (error as? EditableQuery.Refusal)?.reason
+        }
+    }
+
+    @Test(arguments: [
+        "select * from users", "SELECT id FROM users;", "select id from only users u", "select id from users as u where u.id in (1, 2);;",
+        "select id, (select max(x) from other o join third t on true) from users",
+        "select id from users where id in (select id from a join b using (id) group by id)",
+        "select a is distinct from b, a is not distinct from b from users",
+        "select extract(year from made) from users order by id limit 5 offset 2",
+        "select id as union, users.group from users where users.having > 1", "select id from users for update",
+        "select id -- from a join b\n /* , c */ from users where name = ' union ' and x = $$ join $$",
+        "select upper(name), coalesce(a, 'b') from users fetch first 5 rows only",
+    ])
+    func aPlainQueryOfOneTableIsRead(_ sql: String) {
+        #expect(table(sql) == ["users"])
+    }
+
+    @Test func namesAreReadWithoutTheirQuotes() {
+        #expect(table("select * from public.\"Odd \"\"name\" t") == ["public", "Odd \"name"])
+        #expect(table("select * from \"join\"") == ["join"])
+        #expect(table("select * from `db`.`from``x` use index (a, b) where a = \"x\"", mysql) == ["db", "from`x"])
+        #expect(table("select * from t partition (p0) as x force index for order by (i) order by id", mysql) == ["t"])
+    }
+
+    @Test(arguments: [
+        "select * from a, b", "select * from a x, b", "select * from a join b using (id)", "select x.id, y.a from t x join t y on true",
+        "select * from a natural join b", "select * from a x left join b on true", "select * from a cross join b",
+    ])
+    func joinsAreRefused(_ sql: String) {
+        #expect(reason(sql) == "the query joins tables")
+    }
+
+    @Test(arguments: [
+        "select distinct id from t", "select distinct on (id) id from t", "select id from t group by id", "select count(*) from t",
+        "select id, coalesce(max(a), 0) from t", "select id from t union all select id from t",
+        "select id from t where true union select 1", "select id from t having true", "select id from t order by id intersect select 1",
+    ])
+    func rowsThatAreCombinedAreRefused(_ sql: String) {
+        #expect(reason(sql) == "the query combines rows")
+    }
+
+    @Test(arguments: [
+        "with s as (select 1) select * from s", "select * from (select * from t) s", "select * from f(1)", "select * from lateral f(1)",
+        "insert into t values (1) returning *", "update t set a = 1 returning *", "delete from t returning id", "table t", "call p()",
+        "select 1", "", "select * into b from t", "select id, row_number() over (order by id) from t", "(select * from t)",
+        "select * from t; delete from t", "select * from t a b", "select * from a.b.c.d", "select * from", "select * from 'x'",
+    ])
+    func whatIsNotCertainIsRefused(_ sql: String) {
+        #expect(reason(sql) != nil)
+    }
+
+    /// MySQL runs what is in such a comment.
+    @Test func aCommentThatRunsIsRefused() {
+        #expect(reason("select * from t /*! join u */", mysql) != nil)
+        #expect(reason("select sql_calc_found_rows * from t", mysql) != nil)
+    }
+}
+
+@Suite struct EditableRowsTests {
+    private let table = CatalogObject(kind: .table, name: "users")
+
+    private func editability(_ description: TableDescription, _ names: [String?]) -> RowEditability {
+        EditableRows.editability(of: table, description, names: names, isExact: { $0 != "real" })
+    }
+
+    private func key(_ editability: RowEditability) -> [Int]? {
+        if case .editable(let rows) = editability { rows.key } else { nil }
+    }
+
+    @Test func theKeyHasToBeInTheResult() {
+        let description = TableDescription(
+            columns: [
+                .init(name: "a", type: "integer", isNullable: false), .init(name: "b", type: "integer", isNullable: false),
+                .init(name: "email", type: "text", isNullable: false), .init(name: "nick", type: "text"),
+            ],
+            primaryKey: .init(name: "pk", columns: ["a", "b"]),
+            uniqueConstraints: [.init(name: "n", columns: ["nick"]), .init(name: "e", columns: ["email"])])
+        #expect(key(editability(description, ["nick", "b", nil, "a"])) == [3, 1])
+        // Another key serves as well, unless it can be NULL.
+        #expect(key(editability(description, ["email", "nick"])) == [0])
+        #expect(editability(description, ["nick"]) == .readOnly("add “a” and “b” to the query to edit these rows"))
+        #expect(editability(description, ["nick", "a"]) == .readOnly("add “b” to the query to edit these rows"))
+    }
+
+    @Test func onlyAWholeUniqueIndexIsAKey() {
+        func made(_ index: TableDescription.Index) -> RowEditability {
+            editability(
+                TableDescription(
+                    columns: [.init(name: "a", type: "integer", isNullable: false), .init(name: "r", type: "real", isNullable: false)],
+                    indexes: [index]), ["a", "r"])
+        }
+        let none = RowEditability.readOnly("“users” has no primary key or non-null unique key")
+        #expect(key(made(.init(name: "i", parts: [.init(.column("a"))], isUnique: true, method: "btree"))) == [0])
+        #expect(made(.init(name: "i", parts: [.init(.column("a"))], method: "btree")) == none)
+        #expect(made(.init(name: "i", parts: [.init(.column("a"))], isUnique: true, method: "btree", predicate: "a > 1")) == none)
+        #expect(made(.init(name: "i", parts: [.init(.expression("abs(a)"))], isUnique: true, method: "btree")) == none)
+        #expect(made(.init(name: "i", parts: [.init(.column("a"))], isUnique: true, method: "btree", isInUse: false)) == none)
+        #expect(
+            made(.init(name: "i", parts: [.init(.column("r"))], isUnique: true, method: "btree"))
+                == .readOnly("the key of “users” has a type whose values are rounded"))
+    }
+
+    @Test func aColumnSaysWhyItTakesNoValue() throws {
+        let description = TableDescription(
+            columns: [
+                .init(name: "id", type: "integer", isNullable: false, generation: .identity(always: true)),
+                .init(name: "sum", type: "integer", generation: .expression("1", isStored: true)),
+                .init(name: "must", type: "text", isNullable: false),
+                .init(name: "may", type: "text", isNullable: false, defaultValue: "'x'"),
+            ], primaryKey: .init(name: "pk", columns: ["id"]))
+        guard case .editable(let rows) = editability(description, ["id", "sum", "may", "may", nil]) else {
+            Issue.record("not editable")
+            return
+        }
+        #expect(rows.columns.map { $0.map { $0.readOnlyReason == nil } } == [false, false, true, false, nil])
+        #expect(rows.missingFromNewRows == ["must"])
+    }
+}

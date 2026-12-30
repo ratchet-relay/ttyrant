@@ -720,13 +720,14 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         return try send(sql, mysql, rowLimit: rowLimit)
     }
 
-    private func send(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>, rowLimit: Int) throws -> [QueryResult] {
+    func send(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>, rowLimit: Int) throws -> [QueryResult] {
         var results: [QueryResult] = []
         let bytes = Array(sql.utf8)
         guard mysql_real_query(mysql, bytes, UInt(bytes.count)) == 0 else { throw failure(mysql, sql, results) }
         while true {
             if let result = mysql_use_result(mysql) {
-                let read = read(result, rowLimit: rowLimit)
+                var read = read(result, rowLimit: rowLimit)
+                read.result.source = .init(sql: sql, columns: Self.sources(of: result))
                 if read.isCutShort {
                     // Stop the server sending what will not be shown. Any
                     // statements sent along with it do not run.
@@ -756,6 +757,33 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
                 return results
             }
         }
+    }
+
+    private static func sources(of result: UnsafeMutablePointer<MYSQL_RES>) -> [QueryResult.Source.Column?] {
+        (0..<mysql_num_fields(result)).map { index in
+            let field = mysql_fetch_field_direct(result, index).pointee
+            let (table, name) = (text(field.org_table), text(field.org_name))
+            return table.isEmpty || name.isEmpty ? nil : .init(schema: text(field.db), table: table, name: name)
+        }
+    }
+
+    /// Runs several statements as one thing to stop: a stop that comes
+    /// between two of them is seen by `checkCanceled`.
+    func inOneRun<T>(_ body: () throws -> T) rethrows -> T {
+        startRunning()
+        defer { lock.withLock { isRunning = false } }
+        return try body()
+    }
+
+    /// In `inOneRun`, what is not to be stopped once it is sent.
+    func withoutStopping(_ body: () throws -> Void) rethrows {
+        lock.withLock { isRunning = false }
+        defer { lock.withLock { isRunning = true } }
+        try body()
+    }
+
+    func checkCanceled() throws {
+        if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
     }
 
     /// Up to `rowLimit` rows, marked cut short when there were more.
@@ -854,7 +882,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         try? execute("ROLLBACK", mysql)
     }
 
-    private func execute(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>) throws {
+    func execute(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>) throws {
         guard mysql_query(mysql, sql) == 0 else { throw failure(mysql, sql, []) }
         mysql_free_result(mysql_store_result(mysql))
     }

@@ -279,6 +279,20 @@ public protocol DatabaseConnection: Sendable {
         handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
     ) async throws
 
+    /// Whether the rows of a result can be changed where they are, and how
+    /// each is found. To be asked before anything else runs, as it looks at
+    /// the session's own tables.
+    func editability(of result: QueryResult) async throws -> RowEditability
+
+    /// The statements that make the changes, which `save` runs. Throws a
+    /// `RowSaveError` for a value the server would take for another.
+    func script(for changes: [RowChange], in rows: EditableRows) async throws -> RowScript
+
+    /// Saves all the changes or none, in a transaction, or in the one the
+    /// user has open, which stays open. A row that is gone or not what the
+    /// result showed fails them all. Throws a `RowSaveError`.
+    func save(_ script: RowScript) async throws -> SavedRows
+
     func close() async
 }
 
@@ -351,6 +365,33 @@ public struct QueryResult: Equatable, Sendable {
         }
     }
 
+    /// Where a result came from, for `DatabaseConnection.editability`.
+    public struct Source: Equatable, Sendable {
+        /// The table's column that a column shows as it is, each in the
+        /// driver's own words.
+        public struct Column: Equatable, Sendable {
+            public var schema: String
+            public var table: String
+            public var name: String
+
+            public init(schema: String = "", table: String, name: String) {
+                self.schema = schema
+                self.table = table
+                self.name = name
+            }
+        }
+
+        /// The statement, as it was sent.
+        public var sql: String
+        /// One for each column of the result; nil for one that is computed.
+        public var columns: [Column?]
+
+        public init(sql: String, columns: [Column?]) {
+            self.sql = sql
+            self.columns = columns
+        }
+    }
+
     /// Empty for a statement that returns no rows.
     public var columns: [Column]
     /// Each value as the database's own client would print it; nil is NULL.
@@ -363,6 +404,8 @@ public struct QueryResult: Equatable, Sendable {
     public var status: String
     /// The rows a statement changed, when it says.
     public var rowsAffected: Int?
+    /// Nil where the driver does not say.
+    public var source: Source?
 
     public init(
         columns: [Column] = [], rows: [[String?]] = [], isCutShort: Bool = false, status: String = "",
