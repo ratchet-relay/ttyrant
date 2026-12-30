@@ -70,6 +70,16 @@ import Testing
         #expect(PlanText.detail(scan.details[0]) == "Filter: (total > 100) and more")
     }
 
+    /// A condition can list thousands of values.
+    @Test func aLongDetailIsCutForItsLineAndItsTooltip() {
+        let long = QueryPlan.Step.Detail("Filter", String(repeating: "1234567,\n", count: 20_000))
+        let line = PlanText.detail(long)
+        #expect(line.count == "Filter: ".count + 501 && line.hasSuffix("…") && !line.contains(where: \.isNewline))
+        #expect(PlanText.detailHelp(long).count == "Filter: ".count + 4001)
+        let short = QueryPlan.Step.Detail("Filter", "(total > 100)")
+        #expect(PlanText.detail(short) == "Filter: (total > 100)" && PlanText.detailHelp(short) == PlanText.detail(short))
+    }
+
     @Test func theFooterSaysWhatAPlanIsNot() {
         let plain = PlanText.footer(Self.plan, unseen: nil)
         #expect(plain == "Estimated by the server, not run · Costs compare within this plan only")

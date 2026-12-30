@@ -66,9 +66,19 @@ enum PlanText {
         return [table, step.index].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// On one line, as a row has no more.
-    static func detail(_ detail: QueryPlan.Step.Detail) -> String {
-        let value = detail.value.split(whereSeparator: \.isNewline).joined(separator: " ")
+    /// On one line, as a row has no more, and no longer than a grid's cell:
+    /// a condition can list thousands of values, and a line of them is slow
+    /// to draw.
+    static func detail(_ detail: QueryPlan.Step.Detail) -> String { line(detail, limit: 500) }
+
+    /// More of it for a tooltip, but not all: that is as slow to lay out.
+    static func detailHelp(_ detail: QueryPlan.Step.Detail) -> String { line(detail, limit: 4000) }
+
+    private static func line(_ detail: QueryPlan.Step.Detail, limit: Int) -> String {
+        // Cut first: what is cut off is not worth going through.
+        let start = detail.value.prefix(limit + 1)
+        let value = (start.count > limit ? start.prefix(limit) + "…" : start)
+            .split(whereSeparator: \.isNewline).joined(separator: " ")
         return detail.label.isEmpty ? value : "\(detail.label): \(value)"
     }
 
@@ -216,7 +226,9 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         if let line = item as? PlanLine, case .detail(let detail) = line.content {
             // Across every column: what a server says of a step can be long.
             let indent = CGFloat(outlineView.level(forItem: item) + 1) * outlineView.indentationPerLevel
-            row.showDetail(PlanText.detail(detail), indent: indent, font: font, color: textColor.withAlphaComponent(0.6))
+            row.showDetail(
+                PlanText.detail(detail), help: PlanText.detailHelp(detail), indent: indent, font: font,
+                color: textColor.withAlphaComponent(0.6))
         }
         return row
     }
@@ -252,10 +264,10 @@ final class PlanRowView: NSTableRowView {
     private var detail: GridCell?
     private var indent: CGFloat = 0
 
-    func showDetail(_ text: String, indent: CGFloat, font: NSFont, color: NSColor) {
+    func showDetail(_ text: String, help: String, indent: CGFloat, font: NSFont, color: NSColor) {
         let cell = GridCell()
         cell.show(text, font: font, color: color)
-        cell.toolTip = text
+        cell.toolTip = help
         addSubview(cell)
         detail = cell
         self.indent = indent
