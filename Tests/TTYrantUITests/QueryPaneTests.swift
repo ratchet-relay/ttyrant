@@ -177,6 +177,25 @@ import TTYrantKit
         #expect(cap("select * from customers", rowLimit: 5_000, maxRows: 2_000) == RowCap(count: 2_000, reason: .maximum))
     }
 
+    @Test func aTopSetsTheRowCapForSQLServer() {
+        func cap(_ sql: String) -> RowCap { QueryText.rowCap(for: sql, dialect: .sqlServer, rowLimit: 1_000, maxRows: 100_000) }
+        let byDefault = RowCap(count: 1_000, reason: .byDefault(maxRows: 100_000), isTop: true)
+        let asked = RowCap(count: 2_000, reason: .query, isTop: true), all = RowCap(count: 100_000, reason: .maximum, isTop: true)
+        for sql in [
+            "select top 2000 * from t", "SELECT DISTINCT TOP (2000) a from t;\nGO", "with c as (select top 5 a from t) select top 2000 * from c",
+            "select a from t order by a offset 0 rows fetch next 2000 rows only", "select a from t union all select b from u order by 1 offset 5 rows fetch first (2000) rows only option (recompile)",
+            "select top 2000 [top], 'select' from t -- select top 5",
+        ] { #expect(cap(sql) == asked, "\(sql)") }
+        for sql in ["select top 500000 * from t", "select top 10 percent * from t", "select top (@n) * from t", "select top 5 with ties * from t order by a", "select top (10 + 5) a from t"] {
+            #expect(cap(sql) == all, "\(sql)")
+        }
+        for sql in [
+            "select * from t", "select * from (select top 5 * from t) x", "select top 2000 * from t union all select * from u", "select top 5 * from t; select * from u",
+            "select top 5 * from t\nselect * from u", "select [top], 5 from t", "select * from t limit 5", "exec p", "fetch next from c", "select max(top5) from t", "",
+        ] { #expect(cap(sql) == byDefault, "\(sql)") }
+        #expect(byDefault.stopped == "stopped at the default of 1,000; use TOP to see up to 100,000")
+    }
+
     @Test func anErrorSaysWhereItIs() {
         let error = DatabaseError(kind: .query, message: "syntax error", hint: "check it", position: 10)
         #expect(QueryText.describe(error, in: "select\n  from") == "syntax error\nHint: check it\nAt line 2, column 3.")

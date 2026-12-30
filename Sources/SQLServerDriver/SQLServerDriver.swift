@@ -334,5 +334,5 @@ extension SQLDialect {
             uniqueidentifier varbinary varchar vector xml
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         identifierQuotes: [QuotePair("[", "]"), QuotePair("\"", "\"")],
-        blockCommentsNest: true, batchSeparator: "go")
+        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true)
 }

@@ -61,13 +61,7 @@ enum QueryText {
 
     /// Whether a line is only `word`, with or without a number after it.
     private static func hasLine(of word: String, in text: String, _ dialect: SQLDialect) -> Bool {
-        var units = Array(text.utf16)
-        for token in SQLTokenizer.tokens(in: text, dialect: dialect) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
-            for index in token.range.location..<min(NSMaxRange(token.range), units.count) where ![10, 13].contains(units[index]) || token.kind != .comment {
-                units[index] = token.kind == .comment ? 0x20 : 0x5F
-            }
-        }
-        return String(decoding: units, as: UTF16.self).split(whereSeparator: \.isNewline).contains { line in
+        String(decoding: bareUnits(text, dialect), as: UTF16.self).split(whereSeparator: \.isNewline).contains { line in
             let words = line.split(whereSeparator: \.isWhitespace)
             return words.first?.lowercased() == word && words.count <= 2 && words.dropFirst().allSatisfy { $0.allSatisfy(\.isNumber) }
         }
@@ -149,13 +143,25 @@ enum QueryText {
         return lines.prefix(most - 1) + ["and \((lines.count - most + 1).formatted()) more lines"]
     }
 
-    /// How many rows a run of `sql` may bring back: the LIMIT it ends in
+    /// How many rows a run of `sql` may bring back: the LIMIT it ends in, or its TOP,
     /// when it is one statement, else the default, and never more than
     /// the maximum.
     static func rowCap(for sql: String, dialect: SQLDialect, rowLimit: Int, maxRows: Int) -> RowCap {
+        var cap = cap(for: sql, dialect: dialect, rowLimit: rowLimit, maxRows: maxRows)
+        cap.isTop = dialect.limitsWithTop
+        return cap
+    }
+
+    private static func cap(for sql: String, dialect: SQLDialect, rowLimit: Int, maxRows: Int) -> RowCap {
         let byDefault = rowLimit <= maxRows
             ? RowCap(count: rowLimit, reason: .byDefault(maxRows: maxRows))
             : RowCap(count: maxRows, reason: .maximum)
+        if dialect.limitsWithTop {
+            let query = exportQuery(sql, dialect: dialect)
+            guard !query.hasSeveralStatements, let asked = topOrFetch(in: query.sql, dialect) else { return byDefault }
+            guard let count = Int(asked), count <= maxRows else { return RowCap(count: maxRows, reason: .maximum) }
+            return RowCap(count: count, reason: .query)
+        }
         guard let clause = exportQuery(sql, dialect: dialect).limitClause,
             let match = try! NSRegularExpression(pattern: #"(?i)\blimit\s+(\d+|all)\b"#)
                 .firstMatch(in: clause, range: NSRange(location: 0, length: (clause as NSString).length))
@@ -164,6 +170,49 @@ enum QueryText {
         // `limit all`, or a number past what an Int holds, asks for every row.
         guard let count = Int(written), count <= maxRows else { return RowCap(count: maxRows, reason: .maximum) }
         return RowCap(count: count, reason: .query)
+    }
+
+    /// How many rows the one query in `sql` asks for with `TOP` or `FETCH NEXT`, as written; `all` for
+    /// a number that is not known here: a variable, a percentage, or one `WITH TIES`. Nil when it asks for none.
+    private static func topOrFetch(in sql: String, _ dialect: SQLDialect) -> String? {
+        let bare = String(decoding: bareUnits(sql, dialect), as: UTF16.self) as NSString
+        let regex = try! NSRegularExpression(pattern: #"[\w@#$.]+|[()]"#)
+        // Each word outside of parentheses, and what is in a pair of them as one, `(5)`.
+        var words: [String] = []
+        var depth = 0
+        for match in regex.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
+            let word = bare.substring(with: match.range).lowercased()
+            if word == ")" { depth = max(0, depth - 1) }
+            if depth > 0 { words[words.count - 1] += word + " " } else if word != ")" { words.append(word) }
+            if word == "(" { depth += 1 }
+        }
+        guard let first = words.first, first == "select" || first == "with" else { return nil }
+        func number(at index: Int) -> String {
+            guard words.indices.contains(index) else { return "all" }
+            let written = words[index].trimmingCharacters(in: CharacterSet(charactersIn: "( "))
+            return !written.isEmpty && written.allSatisfy(\.isNumber) ? written : "all"
+        }
+        // At the end of the query, for all of it.
+        if let fetch = words.lastIndex(of: "fetch"), words.count > fetch + 4, ["next", "first"].contains(words[fetch + 1]),
+            ["row", "rows"].contains(words[fetch + 3]), words[fetch + 4] == "only" { return number(at: fetch + 2) }
+        // Of several queries, or the parts of a UNION, each has its own.
+        let selects = words.indices.filter { words[$0] == "select" }
+        guard selects.count == 1, var next = selects.first.map({ $0 + 1 }) else { return nil }
+        if next < words.count, ["all", "distinct"].contains(words[next]) { next += 1 }
+        guard next < words.count, words[next] == "top" else { return nil }
+        let after = words.dropFirst(next + 2).prefix(3)
+        return after.first == "percent" || after.starts(with: ["with", "ties"]) ? "all" : number(at: next + 1)
+    }
+
+    /// The text with a space for each unit of a comment, and `_` for each of a string or a quoted name.
+    private static func bareUnits(_ sql: String, _ dialect: SQLDialect) -> [UInt16] {
+        var units = Array(sql.utf16)
+        for token in SQLTokenizer.tokens(in: sql, dialect: dialect) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) {
+                if token.kind != .comment { units[index] = 0x5F } else if ![10, 13].contains(units[index]) { units[index] = 0x20 }
+            }
+        }
+        return units
     }
 
     /// The error as the user reads it, with the line and column it points at.
@@ -334,14 +383,16 @@ struct RowCap: Equatable {
 
     var count: Int
     var reason: Reason
+    /// Whether the database has `TOP` and not `LIMIT`.
+    var isTop = false
 
     /// What the footer says when a result stopped at it.
     var stopped: String {
         switch reason {
         case .byDefault(let maxRows):
-            "stopped at the default of \(count.formatted()); end the query in a LIMIT to see up to \(maxRows.formatted())"
+            "stopped at the default of \(count.formatted()); \(isTop ? "use TOP" : "end the query in a LIMIT") to see up to \(maxRows.formatted())"
         case .query:
-            "stopped at the query's LIMIT of \(count.formatted())"
+            "stopped at the query's \(isTop ? "TOP" : "LIMIT") of \(count.formatted())"
         case .maximum:
             "stopped at the maximum of \(count.formatted()), set in Settings, Databases"
         }
@@ -364,19 +415,24 @@ struct ExportQuery: Equatable {
 extension QueryText {
     static func exportQuery(_ sql: String, dialect: SQLDialect) -> ExportQuery {
         let original = sql as NSString
-        // Strings, comments and quoted names blanked, so what is left is the query's own words.
-        var units = Array(sql.utf16)
-        for token in SQLTokenizer.tokens(in: sql, dialect: dialect)
-        where [.string, .comment, .quotedIdentifier].contains(token.kind) {
-            for index in token.range.location..<min(NSMaxRange(token.range), units.count) { units[index] = 0x20 }
-        }
-        let blank = String(decoding: units, as: UTF16.self) as NSString
+        // So what is left is the query's own words.
+        let blank = String(decoding: bareUnits(sql, dialect), as: UTF16.self) as NSString
         // The end of the last statement: past trailing space and semicolons.
         var end = blank.length
-        while end > 0 {
-            let unit = blank.character(at: end - 1)
-            guard unit == 0x3B || (Character(UnicodeScalar(unit) ?? " ")).isWhitespace else { break }
-            end -= 1
+        func trim() {
+            while end > 0 {
+                let unit = blank.character(at: end - 1)
+                guard unit == 0x3B || (Character(UnicodeScalar(unit) ?? " ")).isWhitespace else { break }
+                end -= 1
+            }
+        }
+        trim()
+        // The `GO` it ran with is not a part of it.
+        while let separator = dialect.batchSeparator {
+            let line = blank.lineRange(for: NSRange(location: end, length: 0)).location
+            guard line > 0, blank.substring(with: NSRange(line..<end)).trimmingCharacters(in: .whitespaces).lowercased() == separator else { break }
+            end = line
+            trim()
         }
         let hasSeveral = blank.substring(to: end).contains(";")
         let body = original.substring(to: end)
@@ -412,7 +468,8 @@ extension QueryText {
     }
 
     /// The schema, if written, and name of the first table after a FROM,
-    /// past strings and comments, quotes taken off.
+    /// past strings and comments, quotes taken off. A database or a server
+    /// before the schema is left out, and in `shop..orders` there is no schema.
     static func firstTable(in sql: String, dialect: SQLDialect) -> (schema: String?, table: String)? {
         var units = Array(sql.utf16)
         for token in SQLTokenizer.tokens(in: sql, dialect: dialect) where [.string, .comment].contains(token.kind) {
@@ -425,7 +482,7 @@ extension QueryText {
             return "\(open)(?:[^\(close)]|\(close)\(close))+\(close)"
         }
         let name = "(" + (quotes + ["[A-Za-z_][A-Za-z0-9_$]*"]).joined(separator: "|") + ")"
-        let pattern = "(?i)\\bfrom\\s+" + name + "(?:\\s*\\.\\s*" + name + ")?"
+        let pattern = "(?i)\\bfrom\\s+(" + name + "(?:\\s*\\.\\s*" + name + "?){0,3})"
         guard let regex = try? NSRegularExpression(pattern: pattern),
             let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length))
         else { return nil }
@@ -436,8 +493,13 @@ extension QueryText {
             return String(raw.dropFirst().dropLast())
                 .replacingOccurrences(of: String(quote.close) + String(quote.close), with: String(quote.close))
         }
-        guard let first = unquoted(match.range(at: 1)) else { return nil }
-        if let second = unquoted(match.range(at: 2)) { return (first, second) }
-        return (nil, first)
+        // Each name, and an empty one between two dots.
+        var names: [String?] = [nil]
+        for part in (try? NSRegularExpression(pattern: "(?i)" + name + "|\\."))?.matches(in: text, range: match.range(at: 1)) ?? [] {
+            if (text as NSString).substring(with: part.range) == "." { names.append(nil) } else { names[names.count - 1] = unquoted(part.range) }
+        }
+        while names.count > 1, names.last == .some(nil) { names.removeLast() }
+        guard let table = names.last ?? nil else { return nil }
+        return (names.count > 1 ? names[names.count - 2] : nil, table)
     }
 }

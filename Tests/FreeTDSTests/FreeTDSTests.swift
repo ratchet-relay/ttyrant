@@ -187,8 +187,10 @@ import Testing
         return answer + [0xfd, 0x10, 0, 0xc1, 0, 2, 0, 0, 0, 0, 0, 0, 0]
     }()
 
-    /// A statement that fails with nothing said is seen: by `dbsqlok` if it is the first, else by `dbresults`.
-    @Test(arguments: [true, false]) func aFailureWithoutAMessageIsSeen(isFirst: Bool) throws {
+    /// Where in the answer a statement fails with nothing said, and what tells: `dbsqlok`, `dbresults` or `dbnextrow`.
+    enum Failure: CaseIterable { case first, later, afterRows, none }
+
+    @Test(arguments: Failure.allCases) func aFailureWithoutAMessageIsSeen(_ failure: Failure) throws {
         let (listener, port) = try listen()
         let ended = DispatchSemaphore(value: 0)
         Thread.detachNewThread {
@@ -201,7 +203,15 @@ import Testing
                 if kind == Self.preLogin { Self.sendAnswer(Self.noEncryption, to: client); continue }
                 if kind == Self.login7 { Self.sendAnswer(Self.accepted, to: client); continue }
                 func done(_ status: UInt8) -> [UInt8] { [0xfd, status, 0, 0xc1, 0] + [UInt8](repeating: 0, count: 8) }
-                Self.sendAnswer(isFirst ? done(2) : done(1) + done(2), to: client)
+                // One number, in two rows.
+                let rows: [UInt8] = [0x81, 1, 0, 0, 0, 0, 0, 1, 0, 0x38, 1, 0x61, 0, 0xd1, 1, 0, 0, 0, 0xd1, 2, 0, 0, 0]
+                let answer = switch failure {
+                case .first: done(2)
+                case .later: done(1) + done(2)
+                case .afterRows: rows + done(2)
+                case .none: rows + done(0x10)
+                }
+                Self.sendAnswer(answer, to: client)
                 break
             }
         }
@@ -215,9 +225,16 @@ import Testing
         dbcmd(connection, "select 1")
         #expect(dbsqlsend(connection) == SUCCEED)
         let first = dbsqlok(connection)
-        var codes: [RETCODE] = []
-        while codes.count < 5, codes.last != NO_MORE_RESULTS, codes.last != FAIL { codes.append(dbresults(connection)) }
-        #expect(isFirst ? first == FAIL : first == SUCCEED && codes.last == FAIL, "\(first), \(codes)")
+        var codes: [RETCODE] = [], rows = 0, end: STATUS = NO_MORE_ROWS
+        while codes.count < 5, codes.last != NO_MORE_RESULTS, codes.last != FAIL {
+            codes.append(dbresults(connection))
+            guard codes.last == SUCCEED, dbnumcols(connection) > 0 else { continue }
+            repeat { end = dbnextrow(connection); rows += end == REG_ROW ? 1 : 0 } while end == REG_ROW
+        }
+        #expect((first == FAIL) == (failure == .first), "\(first)")
+        #expect((codes.last == FAIL) == (failure == .later), "\(codes)")
+        #expect((end == FAIL) == (failure == .afterRows), "\(end)")
+        #expect(rows == (failure == .afterRows || failure == .none ? 2 : 0))
         dbclose(connection)
         ended.wait()
         close(listener)

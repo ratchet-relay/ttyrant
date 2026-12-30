@@ -316,7 +316,7 @@ final class QueryPane: NSObject, Pane {
         if viewTab != nil {
             return say("Write only the view's query. ⌘↩ runs it and shows its rows, and changes no view. ⌘S saves the view.")
         }
-        say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
+        say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query \(driver.dialect.limitsWithTop ? "has a TOP" : "ends in a LIMIT").")
     }
 
     private static let choosing = "Choose a connection above to run queries on."

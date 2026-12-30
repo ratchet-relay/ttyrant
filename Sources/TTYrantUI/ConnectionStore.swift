@@ -366,6 +366,10 @@ final class ConnectionStore {
         if let known = catalogs[id]?[key] {
             if case .failed = known {} else { return }
         }
+        guard driver.capabilities.hasCatalog else {
+            catalogs[id, default: [:]][key] = .failed("\(driver.name) databases cannot be browsed yet.")
+            return
+        }
         catalogs[id, default: [:]][key] = .loading
         let attempt = attempts[id] ?? 0
         // Still wanted: not disconnected, and the database not closed since.

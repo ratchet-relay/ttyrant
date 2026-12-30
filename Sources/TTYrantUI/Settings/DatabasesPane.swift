@@ -64,7 +64,7 @@ struct DatabasesPane: View {
                 Text("Results")
             } footer: {
                 Text(
-                    "A query that ends in a LIMIT shows as many rows as it asks for, up to the most. Every row shown is held in memory."
+                    "A query that ends in a LIMIT, or has a TOP in SQL Server, shows as many rows as it asks for, up to the most. Every row shown is held in memory."
                 )
             }
 

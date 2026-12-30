@@ -566,6 +566,8 @@ public struct SQLDialect: Equatable, Sendable {
     /// The word, in lower case, that alone on a line ends a batch, `go`, where a script
     /// goes to the server in batches and not by statement; nil elsewhere.
     public var batchSeparator: String?
+    /// True where a query says how many rows it wants with `TOP` or `FETCH NEXT`, and has no `LIMIT`.
+    public var limitsWithTop: Bool
 
     public struct BodyLanguage: Equatable, Sendable {
         public var name: String
@@ -594,7 +596,8 @@ public struct SQLDialect: Equatable, Sendable {
         tableFunctions: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
-        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false, batchSeparator: String? = nil
+        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false, batchSeparator: String? = nil,
+        limitsWithTop: Bool = false
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -613,6 +616,7 @@ public struct SQLDialect: Equatable, Sendable {
         self.lineCommentStarts = lineCommentStarts
         self.foldsBareNames = foldsBareNames
         self.batchSeparator = batchSeparator
+        self.limitsWithTop = limitsWithTop
     }
 
     /// The statement that gives a table another name, where it is.

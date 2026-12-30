@@ -246,6 +246,22 @@ private struct FakeServer: DatabaseDriver {
         try await Task.sleep(for: .milliseconds(100))
         #expect(log.connections == 1 && log.catalogReads == 0)
         pane.terminate()
+
+        // Nor by the panel, which a run and an editor of a macro have show where they are.
+        let panel = ConnectionsPanelModel(store: store)
+        panel.reveal("b", database: "app", named: [], current: nil)
+        let names = EditorNames(connection: "b", database: "app", store: store)
+        names.onNeeded = { panel.reveal($0, database: $1, named: [], current: nil) }
+        names.read(for: EditorAssistance())
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.connections == 1 && store.catalog("b", database: "app") == nil)
+        // Opened by hand, it says why there is nothing, without signing in for that.
+        store.connect("b")
+        await wait { if case .connected = store.state("b") { true } else { false } }
+        let before = log.connections
+        store.loadCatalog("b", database: "app")
+        #expect(store.catalog("b", database: "app") == .failed("bare databases cannot be browsed yet."))
+        #expect(log.connections == before)
     }
 
     @Test func aTabLeavesReadingToThePanelAndReadsForAURL() async throws {

@@ -499,7 +499,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 outcome.wasStopped = !isCanceled
                 break
             }
-            _ = listen()
+            // It can fail after its last row, too.
+            if !listen(), !hasFailed, status == FAIL { hasFailedUnsaid = true }
         }
 
         if isCanceled {
@@ -602,16 +603,18 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private func startFetch(_ sql: String, _ stop: StopRequest) throws -> [QueryResult.Column] {
         let connection = try open()
         if let refusal = SQLServerBatch.refusal(toRead: sql) { throw DatabaseError(kind: .query, message: refusal) }
+        // Without the `GO` it may end in, which is not for the server.
+        guard let batch = SQLServerBatch.batches(in: sql).first else { return [] }
         guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
         // The rollback after it would take the user's own work back as well.
         guard session.transactions == 0 else { throw DatabaseError(kind: .query, message: "A query cannot be exported in an open transaction.") }
         _ = try Self.ask("begin transaction", connection, said)
         isFetching = true
         start(stop)
-        guard dispatch(sql, connection) else { throw canceled([]) }
+        guard dispatch(batch.text, connection) else { throw canceled([]) }
         while true {
             let code = dbresults(connection)
-            try checkFetch(connection, sql)
+            try checkFetch(connection, batch)
             guard code == SUCCEED else {
                 throw code == FAIL || hasFailedUnsaid ? Self.unsaid : DatabaseError(kind: .query, message: "The query returned no rows to export.")
             }
@@ -626,12 +629,19 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         let connection = try open()
         let columns = Int(dbnumcols(connection))
         var rows: [[String?]] = []
-        while rows.count < count, dbnextrow(connection) == REG_ROW { rows.append(Self.row(connection, count: columns)) }
+        var status = STATUS(REG_ROW)
+        while rows.count < count {
+            status = dbnextrow(connection)
+            guard status == REG_ROW else { break }
+            rows.append(Self.row(connection, count: columns))
+        }
         try checkFetch(connection, nil)
+        // What came before is not the whole result.
+        if status == FAIL { throw Self.unsaid }
         return rows
     }
 
-    private func checkFetch(_ connection: OpaquePointer, _ sql: String?) throws {
+    private func checkFetch(_ connection: OpaquePointer, _ batch: SQLServerBatch?) throws {
         if isCanceled { throw canceled([]) }
         let errors = said.takeMessages().filter { $0.severity > 10 }
         let isLost = dbdead(connection) != 0
@@ -643,9 +653,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             }
             return
         }
-        let batch = SQLServerBatch(text: sql ?? "", offset: 0, count: 1, words: [])
-        var error = Self.error(failed, in: batch)
-        if sql == nil { error.position = nil }
+        var error = Self.error(failed, in: batch ?? SQLServerBatch(text: "", offset: 0, count: 1, words: []))
+        if batch == nil { error.position = nil }
         throw isLost ? Self.lost(error) : error
     }
 

@@ -265,7 +265,8 @@ final class ConnectionsPanelModel: HistoryPanel {
     /// below stay as the user left them, and so does the selection. The
     /// catalog is read either way: completion takes its names from it.
     func reveal(_ id: String, database: String?, named: [String], current: String?) {
-        guard store.saved.connection(id) != nil else { return }
+        // Without a catalog there is nothing to show, and no reason to sign in.
+        guard let saved = store.saved.connection(id), store.driver(of: saved)?.capabilities.hasCatalog != false else { return }
         switch store.state(id) {
         case .disconnected, .failed:
             store.connect(id)

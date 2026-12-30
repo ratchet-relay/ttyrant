@@ -347,6 +347,31 @@ struct SQLServerDriverTests {
         #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
     }
 
+    /// Past its first rows, with an error that is said or caught.
+    @Test(arguments: Servers.all) func aQueryThatFailsAfterRows(_ server: String) async throws {
+        let connection = try await connect(server)
+        let query = "select 10 / (3 - n) from (values (1), (2), (3)) t(n)"
+        let error = try #require(await failure(connection, query))
+        #expect(error.code == "8134" && error.resultsBefore.first?.rows.count == 2)
+        await #expect { try await connection.fetch(query, batchSize: 10, limit: nil) { _, _ in true } } throws: { ($0 as? DatabaseError)?.code == "8134" }
+        let caught = try await connection.run("begin try \(query) end try begin catch select 'caught' end catch\nGO\nselect 5", rowLimit: 10)
+        #expect(caught.filter { !$0.columns.isEmpty }.map(\.rows.last) == [["10"], ["caught"], ["5"]])
+    }
+
+    @Test(arguments: Servers.all) func aQueryIsExportedWithItsGo(_ server: String) async throws {
+        let connection = try await connect(server)
+        let rows = Mutex<[[String?]]>([])
+        for sql in ["select 7 a from sys.schemas where name = 'dbo'\nGO", "\nGO\nselect 7 a from sys.schemas where name = 'dbo'\nGO -- end\n"] {
+            try await connection.fetch(sql, batchSize: 5, limit: nil) { _, some in rows.withLock { $0 += some }; return true }
+        }
+        #expect(rows.withLock { $0 } == [["7"], ["7"]])
+        // Its error is placed in the text it came from.
+        let text = "GO\nselect nope from sys.schemas\nGO"
+        await #expect { try await connection.fetch(text, batchSize: 5, limit: nil) { _, _ in true } } throws: {
+            ($0 as? DatabaseError)?.position == 11
+        }
+    }
+
     @Test(arguments: Servers.all) func aColumnWithoutANameGetsOne(_ server: String) async throws {
         let connection = try await connect(server)
         let result = try await connection.run("select 1 a, 2, 3 column4, 4", rowLimit: 1)

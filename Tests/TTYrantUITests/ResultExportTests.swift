@@ -185,6 +185,30 @@ import Testing
         #expect(!QueryText.exportQuery("select ';' as semi;", dialect: dialect).hasSeveralStatements)
     }
 
+    @Test func aNameOrAStringAtTheEndIsAPartOfTheQuery() {
+        for (dialect, sql) in [
+            (SQLDialect.sqlServer, "select * from [dbo].[Orders]"), (.sqlServer, "select * from t where region = 'EU'"),
+            (.postgres, #"select * from "Orders""#), (.mysql, "select * from `Orders`"), (.postgres, "select * from t where a = 'x;'"),
+        ] {
+            for end in ["", ";", " ; -- done", "\n/* a */\n"] {
+                let query = QueryText.exportQuery(sql + end, dialect: dialect)
+                #expect(query.sql == sql && query.withoutLimit == sql && !query.hasSeveralStatements, "\(sql + end)")
+            }
+        }
+        for end in ["\nGO", ";\ngo\n", "\nGO -- a\nGO"] { #expect(QueryText.exportQuery("select 1" + end, dialect: .sqlServer).sql == "select 1") }
+        #expect(QueryText.exportQuery("select 1\ngo", dialect: .postgres).sql == "select 1\ngo")
+    }
+
+    @Test func theTableIsTheLastOfTheNamesWritten() {
+        func table(_ from: String, _ dialect: SQLDialect = .sqlServer) -> [String?]? {
+            QueryText.firstTable(in: "select * from " + from + " where a = 1", dialect: dialect).map { [$0.schema, $0.table] }
+        }
+        #expect(table("orders") == [nil, "orders"] && table("dbo.orders o") == ["dbo", "orders"])
+        #expect(table("shop.dbo.orders") == ["dbo", "orders"] && table("[a.b] . [Shop].[dbo].[Or]]ders]") == ["dbo", "Or]ders"])
+        #expect(table("shop..orders") == [nil, "orders"] && table("srv.shop..orders, u") == [nil, "orders"])
+        #expect(table("shop.public.orders", .postgres) == ["public", "orders"] && table("`shop`.`t`", .mysql) == ["shop", "t"])
+    }
+
     @Test func namesTheFileDatabaseSchemaTable() {
         let dialect = SQLDialect.postgres
         func name(_ sql: String, database: String? = "shop", schema: String? = "public") -> String {
