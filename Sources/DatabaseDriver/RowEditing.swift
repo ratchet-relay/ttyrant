@@ -20,9 +20,11 @@ public struct EditableRows: Equatable, Sendable {
         /// Why it takes no value, to go after `Read-only: `; nil when it does.
         public var readOnlyReason: String?
         /// How a key is compared: the operator, and the type its value is cast
-        /// to where the server would not find it by itself.
+        /// to where the server would not find it by itself. The column is
+        /// cast as well when it is of a domain, which has no operators.
         package var equals = "="
         package var cast: String?
+        package var isDomain = false
 
         public init(
             name: String, type: String, isNullable: Bool = true, isNumbered: Bool = false, readOnlyReason: String? = nil
@@ -167,10 +169,11 @@ extension DatabaseConnection {
 extension EditableRows {
     /// Whether the rows of a result can be edited, from what its table is
     /// made of. `names` has the table's column behind each one of the result.
-    /// `isExact` says whether a value of a type is found again by what the
-    /// server prints of it.
+    /// `keyProblem` says why a value of a type may not be found again by what
+    /// the server prints of it, to go after `the key of “users” `.
     package static func editability(
-        of table: CatalogObject, _ description: TableDescription, names: [String?], isExact: (_ type: String) -> Bool
+        of table: CatalogObject, _ description: TableDescription, names: [String?],
+        keyProblem: (_ type: String) -> String?
     ) -> RowEditability {
         let made = Dictionary(description.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var seen: Set<String> = []
@@ -204,13 +207,14 @@ extension EditableRows {
         guard let first = keys.first else {
             return .readOnly("“\(table.name)” has no primary key or non-null unique key")
         }
-        guard let key = keys.first(where: { $0.allSatisfy { name in seen.contains(name) && isExact(made[name]?.type ?? "") } })
+        guard let key = keys.first(where: { $0.allSatisfy { name in seen.contains(name) && keyProblem(made[name]?.type ?? "") == nil } })
         else {
             let missing = first.filter { !seen.contains($0) }.map { "“\($0)”" }
             guard missing.isEmpty else {
                 return .readOnly("add \(missing.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))) to the query to edit these rows")
             }
-            return .readOnly("the key of “\(table.name)” has a type whose values are rounded")
+            let problem = first.compactMap { keyProblem(made[$0]?.type ?? "") }.first
+            return .readOnly("the key of “\(table.name)” \(problem ?? "cannot be compared")")
         }
         return .editable(
             EditableRows(
@@ -317,8 +321,10 @@ package struct RowSyntax: Sendable {
             }
         }
         func condition(_ key: [String]) -> String {
-            zip(keyColumns, key).map { "\(name($0.name)) \($0.equals) \($1)\($0.cast.map { "::" + $0 } ?? "")" }
-                .joined(separator: " AND ")
+            zip(keyColumns, key).map { column, value in
+                let cast = column.cast.map { "::" + $0 } ?? ""
+                return "\(name(column.name))\(column.isDomain ? cast : "") \(column.equals) \(value)\(cast)"
+            }.joined(separator: " AND ")
         }
 
         var locks: [RowScript.Lock] = []

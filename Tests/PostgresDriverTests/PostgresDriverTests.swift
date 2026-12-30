@@ -3560,9 +3560,12 @@ struct PostgresRowEditingTests {
         _ = try await connection.run(
             """
             create type edit_ext.pair as (a int, b text); create type edit_ext.mood as enum ('ok', 'bad');
-            create domain edit_ext.code as text check (value <> '')
+            create domain edit_ext.code as text check (value <> ''); create domain edit_ext.feeling as edit_ext.mood;
+            create domain edit_ext.inner_feeling as edit_ext.feeling; create domain edit_ext.short as char(3);
+            create domain edit_ext.number as int; create domain edit_ext.list as int[]; create domain edit_ext.rough as real
             """, rowLimit: 1)
-        let keys = [("pair", "(1,x)", "(2,y)"), ("mood", "ok", "bad"), ("code", "a", "b")]
+        let keys = [("pair", "(1,x)", "(2,y)"), ("mood", "ok", "bad"), ("code", "a", "b"), ("feeling", "ok", "bad"), ("inner_feeling", "ok", "bad"),
+            ("short", "abc", "xyz"), ("number", "1", "2"), ("list", "{1,2}", "{3}")]
             + (hasLtree ? [("ltree", "a.b", "a.c")] : []) + (hasCitext ? [("citext", "A", "b")] : [])
         for (type, old, new) in keys {
             _ = try await connection.run(
@@ -3572,6 +3575,13 @@ struct PostgresRowEditingTests {
             _ = try await save([.delete(row: [new, "b"])], table, on: connection)
             #expect(try await query("select * from k_\(type)", on: connection).rows.isEmpty)
         }
+        _ = try await connection.run(
+            """
+            create table k_rough (k edit_ext.rough primary key); create table k_name (k regclass primary key, a text);
+            insert into k_name values ('pg_class', 'a')
+            """, rowLimit: 1)
+        #expect(try await reason("select * from k_rough", on: connection)?.contains("rounded") == true)
+        #expect(try await reason("select * from k_name", on: connection)?.contains("search path") == true)
         #expect(hasLtree && hasCitext, "the server has no contrib extensions: ltree and citext were not tried")
         _ = try await connection.run("drop schema edit_types cascade; drop schema edit_ext cascade", rowLimit: 1)
         await connection.close()

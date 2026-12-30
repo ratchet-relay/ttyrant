@@ -43,10 +43,9 @@ extension PostgresConnection {
         }
         let table = CatalogObject(kind: .table, schema: schema, name: name)
         let columns = Dictionary(names.map { ($0[0] ?? "", $0[1]) }, uniquingKeysWith: { first, _ in first })
-        // `money` is read by a setting the server does not report.
         let editability = EditableRows.editability(
             of: table, try await describe(table), names: source.columns.map { $0.flatMap { columns[$0.name] ?? nil } },
-            isExact: { !["real", "double precision", "money"].contains($0) })
+            keyProblem: Self.keyProblem)
         guard case .editable(var rows) = editability else { return editability }
         rows.session = reading
         let operators = try await keyOperators(of: oid)
@@ -54,8 +53,10 @@ extension PostgresConnection {
             guard let column = rows.columns[place], let found = operators[column.name] else {
                 return .readOnly("the key of “\(name)” has a type that cannot be compared")
             }
+            if let problem = Self.keyProblem(found.type) { return .readOnly("the key of “\(name)” \(problem)") }
             // Written out only where the server might not find them.
-            if !found.isBuiltIn { rows.columns[place]?.cast = column.type }
+            if !found.isBuiltIn || found.isDomain { rows.columns[place]?.cast = found.type }
+            rows.columns[place]?.isDomain = found.isDomain
             if found.schema != "pg_catalog" {
                 rows.columns[place]?.equals = "OPERATOR(\(SQLDialect.postgres.identifier(found.schema)).\(found.name))"
             }
@@ -63,29 +64,66 @@ extension PostgresConnection {
         return .editable(rows)
     }
 
+    private static func keyProblem(_ type: String) -> String? {
+        if ["real", "double precision"].contains(type) { return "has a type whose values are rounded" }
+        // Which the server does not report.
+        if type == "money" { return "has a type that is read by the session's settings" }
+        // What a name stands for goes by the search path, and the row found by
+        // it would print as the one that was meant.
+        if type.wholeMatch(of: /reg[a-z]+(\[\])*/) != nil { return "is a name that depends on the search path" }
+        return nil
+    }
+
+    /// How the values of a key are compared.
+    private struct KeyOperator {
+        var schema: String
+        var name: String
+        /// The column's type, or what a domain is made of, with its schema.
+        var type: String
+        var isBuiltIn: Bool
+        var isDomain: Bool
+    }
+
     /// For each column in a unique index, the operator that index says two
-    /// values are equal by, and whether the column's type is the server's own.
-    private func keyOperators(of oid: String) async throws -> [String: (schema: String, name: String, isBuiltIn: Bool)] {
+    /// values are equal by.
+    private func keyOperators(of oid: String) async throws -> [String: KeyOperator] {
         let found = try await reading {
-            try self.rows(
-                """
-                select a.attname, n.nspname, o.oprname, t.typnamespace = 'pg_catalog'::regnamespace
-                from pg_catalog.pg_index i
-                cross join lateral generate_series(0, i.indnatts::int - 1) place
-                join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[place]
-                join pg_catalog.pg_type t on t.oid = a.atttypid
-                join pg_catalog.pg_opclass c on c.oid = i.indclass[place]
-                join pg_catalog.pg_am m on m.oid = c.opcmethod and m.amname = 'btree'
-                join pg_catalog.pg_amop p on p.amopfamily = c.opcfamily and p.amopstrategy = 3
-                  and p.amoplefttype = c.opcintype and p.amoprighttype = c.opcintype
-                join pg_catalog.pg_operator o on o.oid = p.amopopr
-                join pg_catalog.pg_namespace n on n.oid = o.oprnamespace
-                where i.indrelid = \(oid) and i.indisunique
-                order by i.indisprimary
-                """)
+            try self.withFullNames(find: {}) {
+                try self.rows(
+                    """
+                    with recursive base(number, type, modifier) as (
+                      select attnum, atttypid, atttypmod from pg_catalog.pg_attribute
+                      where attrelid = \(oid) and attnum > 0 and not attisdropped
+                      union all
+                      select b.number, d.typbasetype, d.typtypmod from base b
+                      join pg_catalog.pg_type d on d.oid = b.type and d.typtype = 'd'
+                    )
+                    select a.attname, n.nspname, o.oprname, t.typnamespace = 'pg_catalog'::regnamespace,
+                           pg_catalog.format_type(b.type, b.modifier), a.atttypid <> b.type
+                    from pg_catalog.pg_index i
+                    cross join lateral generate_series(0, i.indnatts::int - 1) place
+                    join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[place]
+                    join base b on b.number = a.attnum
+                    join pg_catalog.pg_type t on t.oid = b.type and t.typtype <> 'd'
+                    join pg_catalog.pg_opclass c on c.oid = i.indclass[place]
+                    join pg_catalog.pg_am m on m.oid = c.opcmethod and m.amname = 'btree'
+                    join pg_catalog.pg_amop p on p.amopfamily = c.opcfamily and p.amopstrategy = 3
+                      and p.amoplefttype = c.opcintype and p.amoprighttype = c.opcintype
+                    join pg_catalog.pg_operator o on o.oid = p.amopopr
+                    join pg_catalog.pg_namespace n on n.oid = o.oprnamespace
+                    where i.indrelid = \(oid) and i.indisunique
+                    order by i.indisprimary
+                    """)
+            }
         }
         return Dictionary(
-            found.map { ($0[0] ?? "", ($0[1] ?? "", $0[2] ?? "=", $0[3] == "t")) }, uniquingKeysWith: { $1 })
+            found.map { row in
+                (
+                    row[0] ?? "",
+                    KeyOperator(
+                        schema: row[1] ?? "", name: row[2] ?? "=", type: row[4] ?? "", isBuiltIn: row[3] == "t", isDomain: row[5] == "t")
+                )
+            }, uniquingKeysWith: { $1 })
     }
 
     func script(for changes: [RowChange], in rows: EditableRows) async throws -> RowScript {

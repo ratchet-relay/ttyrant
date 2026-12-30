@@ -745,11 +745,13 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
                 results.append(read.result)
             } else if mysql_field_count(mysql) == 0 {
                 results.append(done(mysql))
+                // Only here: after an answer with rows, the library still has
+                // what it was told before, as by a statement of our own.
                 countSettings(mysql)
+                noteSessionChange(mysql)
             } else {
                 throw failure(mysql, sql, results)
             }
-            noteSessionChange(mysql)
             let next = mysql_next_result(mysql)
             if next > 0 { throw failure(mysql, sql, results) }
             if next < 0 {
@@ -826,8 +828,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    /// Counts a statement that set something in the session. Only after one
-    /// without rows: after others, the library still has what it was told before.
+    /// Counts a statement that set something in the session.
     private func countSettings(_ mysql: UnsafeMutablePointer<MYSQL>) {
         var data: UnsafePointer<CChar>?
         var length = 0

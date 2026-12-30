@@ -85,7 +85,7 @@ import Testing
     private let table = CatalogObject(kind: .table, name: "users")
 
     private func editability(_ description: TableDescription, _ names: [String?]) -> RowEditability {
-        EditableRows.editability(of: table, description, names: names, isExact: { $0 != "real" })
+        EditableRows.editability(of: table, description, names: names, keyProblem: { $0 == "real" ? "is rounded" : nil })
     }
 
     private func key(_ editability: RowEditability) -> [Int]? {
@@ -122,7 +122,7 @@ import Testing
         #expect(made(.init(name: "i", parts: [.init(.column("a"))], isUnique: true, method: "btree", isInUse: false)) == none)
         #expect(
             made(.init(name: "i", parts: [.init(.column("r"))], isUnique: true, method: "btree"))
-                == .readOnly("the key of “users” has a type whose values are rounded"))
+                == .readOnly("the key of “users” is rounded"))
     }
 
     @Test func aColumnSaysWhyItTakesNoValue() throws {

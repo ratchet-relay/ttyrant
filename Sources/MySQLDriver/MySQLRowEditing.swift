@@ -27,7 +27,7 @@ extension MySQLConnection {
         }
 
         let place = Self.qualified(first.schema, first.table)
-        let (created, about, session, version) = try await reading {
+        let (created, about, session, version, serverZone) = try await reading {
             (
                 try self.records("SHOW CREATE TABLE \(place)").first?["CREATE TABLE"],
                 try self.records(
@@ -36,7 +36,8 @@ extension MySQLConnection {
                     LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
                     WHERE t.TABLE_SCHEMA = \(Self.literal(first.schema)) AND t.TABLE_NAME = \(Self.literal(first.table))
                     """).first,
-                try self.readSession(), String(self.settingsVersion)
+                try self.readSession(), String(self.settingsVersion),
+                try self.runBlocking("SELECT @@system_time_zone", rowLimit: 1).first?.rows.first?.first ?? nil
             )
         }
         guard let created else { return .readOnly("“\(name)” is a view") }
@@ -54,9 +55,18 @@ extension MySQLConnection {
             return .readOnly("the session's settings have changed since the query ran")
         }
         let table = CatalogObject(kind: .table, schema: first.schema, name: first.table)
+        // Elsewhere an hour comes twice in autumn, and is printed the same both times.
+        let zone = session.count > 3 ? session[3] : ""
+        let hasEvenTime = zone.wholeMatch(of: /[+-][0-9]{2}:[0-9]{2}/) != nil || (zone == "SYSTEM" ? serverZone : zone) == "UTC"
         let editability = EditableRows.editability(
             of: table, try await describe(table), names: source.columns.map { $0?.name },
-            isExact: { !$0.hasPrefix("float") && !$0.hasPrefix("double") })
+            keyProblem: { type in
+                if type.hasPrefix("float") || type.hasPrefix("double") { return "has a type whose values are rounded" }
+                if type.hasPrefix("timestamp"), !hasEvenTime {
+                    return "has a time that can come twice when the clocks change; set the session's time_zone to '+00:00' to edit these rows"
+                }
+                return nil
+            })
         guard case .editable(var rows) = editability else { return editability }
         rows.session = session
         return .editable(rows)
@@ -125,7 +135,12 @@ extension MySQLConnection {
                     guard RowSyntax.isWholeNumber(text) else { throw RowSyntax.BadValue("“\(text)” is not a whole number.") }
                     return text
                 case "decimal", "float", "double":
-                    return RowSyntax.isNumber(text) ? text : quoted
+                    if RowSyntax.isNumber(text) { return text }
+                    // Of `12,50` the server would take the 12, and without strict mode say so only in a note.
+                    guard text.wholeMatch(of: /[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?/) != nil else {
+                        throw RowSyntax.BadValue("“\(text)” is not a number.")
+                    }
+                    return quoted
                 case "enum", "set":
                     // Digits that are no value of it are taken for a value's place, in quotes too.
                     let typed = column.type.lowercased().hasPrefix("set") ? text.split(separator: ",").map(String.init) : [text]

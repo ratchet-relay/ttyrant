@@ -3041,4 +3041,51 @@ struct MySQLRowEditingTests {
         _ = try await connection.run("unlock tables", rowLimit: 1)
         await connection.close()
     }
+
+    /// Else the tab would never close its connection when it is idle.
+    @Test func aSaveLeavesNothingToStayOpenFor() async throws {
+        let connection = try await connect("create table edit_idle (id int primary key, a text)")
+        _ = try await connection.run("insert into edit_idle values (1, 'a'), (2, 'b')", rowLimit: 1)
+        let (rows, table) = try await editable("select * from edit_idle order by id", on: connection)
+        _ = try await save([.update(row: rows[0], values: [.init(1, "x")])], table, on: connection)
+        _ = try await query("select * from edit_idle", on: connection)
+        _ = try await failure([.insert(values: [.init(0, "1")])], table, on: connection)
+        _ = try await query("select * from edit_idle", on: connection)
+        #expect(await connection.reasonToStayOpen() == nil)
+        // What the user sets is still noticed.
+        _ = try await connection.run("set @a = 1; select 1", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() != nil)
+        await connection.close()
+    }
+
+    @Test func aTimeThatCanComeTwiceIsNoKey() async throws {
+        let connection = try await connect("create table edit_twice (device int, at timestamp, note text, primary key (device, at))")
+        let zone = try await query("select @@system_time_zone", on: connection).rows[0][0]
+        _ = try await connection.run("set time_zone = 'SYSTEM'", rowLimit: 1)
+        let reason = try await reason("select * from edit_twice", on: connection)
+        #expect(zone == "UTC" ? reason == nil : reason?.contains("can come twice") == true)
+
+        _ = try await connection.run(
+            "set time_zone = '+00:00'; insert into edit_twice values (1, '2026-11-01 05:30:00', ''), (1, '2026-11-01 06:30:00', '')", rowLimit: 1)
+        let (rows, table) = try await editable("select * from edit_twice order by at", on: connection)
+        _ = try await save([.delete(row: rows[0])], table, on: connection)
+        #expect(try await query("select * from edit_twice", on: connection).rows == [rows[1]])
+        await connection.close()
+    }
+
+    /// Without strict mode the server takes what is before the comma.
+    @Test func aDecimalHasToBeANumber() async throws {
+        let connection = try await connect(
+            "set sql_mode = ''; create table edit_decimal (id int primary key, d decimal(9, 2)); insert into edit_decimal values (1, 1)")
+        var (rows, table) = try await editable("select * from edit_decimal", on: connection)
+        for text in ["12,50", "1,000.00", "5 apples", "", ".", "1e", "--1"] {
+            #expect(try await failure([.update(row: rows[0], values: [.init(1, text)])], table, on: connection).change == 0)
+        }
+        for (text, stored) in [("+1.5", "1.50"), (".5", "0.50"), ("7.", "7.00"), ("1e2", "100.00"), ("-3", "-3.00")] {
+            _ = try await save([.update(row: rows[0], values: [.init(1, text)])], table, on: connection)
+            rows = try await query("select * from edit_decimal", on: connection).rows
+            #expect(rows == [["1", stored]])
+        }
+        await connection.close()
+    }
 }
