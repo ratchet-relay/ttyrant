@@ -28,6 +28,22 @@ GHSA-5f3c-w4m7-9mfw Fixed in SwiftTerm 1.99.5.
 GHSA-9jmh-5x69-6m2p Fixed in SwiftTerm 1.99.5.
 GHSA-jq43-q8mx-r7mq The fix is commit a94e6b24 of 2022, which v1.99.6 has.
 
+# FreeTDS. The release each was fixed in was read from its repository, by the commit.
+GHSA-p7hq-f8v8-57jp Fixed in FreeTDS 1.6.
+GHSA-ggxg-8qfh-jq86 Fixed in FreeTDS 1.6.
+GHSA-xf33-qhj9-w2pc Fixed in FreeTDS 1.6.1.
+GHSA-vw5f-647m-rgx5 Fixed in FreeTDS 1.6.3.
+GHSA-mg2j-3hc7-4jcx Fixed in FreeTDS 1.6.6.
+GHSA-7rr3-96cx-226h Fixed in FreeTDS 1.6.6.
+GHSA-cxf3-5pv6-pc9f Fixed in FreeTDS 1.6.6.
+GHSA-gvg8-w3pf-5gwp Fixed in FreeTDS 1.6.6.
+GHSA-g2jr-qq65-fxxv Fixed in FreeTDS 1.6.7.
+GHSA-6qc3-w694-frp6 Fixed in FreeTDS 1.6.7.
+GHSA-8qxg-cjjj-x2r2 Fixed in FreeTDS 1.6.7.
+GHSA-4vw3-cvgq-j885 Fixed in FreeTDS 1.6.7.
+GHSA-j7pc-p2g2-3xgm Fixed in FreeTDS 1.6.7.
+GHSA-rm75-mh42-v7pr Fixed in FreeTDS 1.6.7.
+
 # swift-cmark, by the advisories of cmark-gfm, which it is a fork of. swift-cmark 0.9.0
 # is cmark-gfm 0.29.0.gfm.13 (its CMakeLists.txt).
 GHSA-84x9-qqwv-3w4q Not fixed in swift-cmark 0.9.0, but only reached with CMARK_OPT_FOOTNOTES (src/inlines.c), which swift-markdown 0.9.0 never sets (CommonMarkConverter.swift). Read again when either changes.

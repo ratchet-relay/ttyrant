@@ -130,8 +130,8 @@ it yourself with `Tools/check-vendored.py`; `--root` reads another checkout.
 Read each thing it lists, then do one of two:
 
 - **It concerns the app:** update the library, as a patch if the published version has
-  it (see "Release a patch"). For OpenSSL, libpq and Connector/C that is the
-  `Tools/build-*.sh` of each, and libpq and Connector/C are built again after OpenSSL.
+  it (see "Release a patch"). For OpenSSL, libpq, Connector/C and FreeTDS that is the
+  `Tools/build-*.sh` of each, and the other three are built again after OpenSSL.
   The published version stays red until the patch is tagged, not just merged: that is
   the reminder that a release is due.
 - **It does not:** add a line to `Vendor/reviewed-advisories.txt`: the ID as the check
@@ -158,8 +158,7 @@ Other failures:
   fails, the source has moved or changed: fix the script. Do not take the source out
   without another one for that library.
 - **A folder in `Vendor` or a package the script does not know.** Add it to `LIBRARIES`
-  in the script, with where its security fixes are published. FreeTDS, for one,
-  publishes its advisories on GitHub, and OSV does not have them. A library that the
+  in the script, with where its security fixes are published. A library that the
   published version does not have yet is left out there, and the report says so.
 - **A version it cannot read.** A `VERSIONS` or `VENDORED.md` file changed its wording:
   change the pattern in `LIBRARIES` to match.

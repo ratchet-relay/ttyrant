@@ -1,0 +1,263 @@
+--- a/include/freetds/tds.h
++++ b/include/freetds/tds.h
+@@ -57,6 +57,14 @@
+ typedef struct tds_result_info TDSRESULTINFO;
+ 
+ #include <freetds/version.h>
++
++/* Changed for TTYrant, 2026-12-29: FreeTDS reads no environment variable. TDSHOST
++ * would replace the server, and TDSDUMP write all traffic to a file. What the
++ * system declares comes first, so that only calls are replaced. OpenSSL still reads
++ * its own configuration, from OPENSSL_CONF or /etc/ssl/openssl.cnf. */
++#include <stdlib.h>
++#undef getenv
++#define getenv(name) ((char *) NULL)
+ #include <freetds/sysdep_private.h>
+ #include <freetds/thread.h>
+ #include <freetds/bool.h>
+@@ -1185,6 +1193,7 @@
+ 	 */
+ 	uint8_t unicharsize;
+ 
++	int tls_verify_error;	/* Added for TTYrant, 2026-12-29: X509_V_ERR_*, or 0 */
+ 	void *tls_session;
+ #if defined(HAVE_GNUTLS)
+ 	void *tls_credentials;
+--- a/include/freetds/utils/path.h
++++ b/include/freetds/utils/path.h
+@@ -45,7 +45,10 @@
+ #define TDS_SDIR_SEPARATOR "/"
+ typedef char tds_dir_char;
+ 
+-#define tds_dir_open fopen
++/* Changed for TTYrant, 2026-12-29: no configuration file is read (freetds.conf,
++ * interfaces, locales.conf) and no log is written. The app sets everything
++ * itself, and a file could change the server or turn off the certificate check. */
++#define tds_dir_open(name, mode) ((FILE *) NULL)
+ #define tds_dir_getenv getenv
+ #define tds_dir_dup strdup
+ #define tds_dir_len strlen
+--- a/include/sybdb.h
++++ b/include/sybdb.h
+@@ -1248,6 +1248,10 @@
+ RETCODE dbsetlshort(LOGINREC * login, int value, int which);
+ RETCODE dbsetllong(LOGINREC * login, long value, int which);
+ RETCODE dbsetlversion (LOGINREC * login, BYTE version);
++/* Added for TTYrant, 2026-12-29; see dblib.c. */
++RETCODE dbsetlcafile(LOGINREC * login, const char *path);
++RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
++RETCODE dbrequestcancel(DBPROCESS * dbproc);
+ 
+ #define DBSETHOST		1
+ #define DBSETLHOST(x,y)		dbsetlname((x), (y), DBSETHOST)
+--- a/src/dblib/dblib.c
++++ b/src/dblib/dblib.c
+@@ -3462,6 +3462,10 @@
+ 
+ 	tds_send_cancel(tds);
+ 	tds_process_cancel(tds);
++	/* Added for TTYrant, 2026-12-29: a dbrequestcancel can come in just as the
++	 * query ends and leave its mark, which would cancel the next query. */
++	if (tds->state == TDS_IDLE)
++		tds->in_cancel = 0;
+ 
+ 	return SUCCEED;
+ }
+@@ -8416,3 +8420,60 @@
+ 	return rc; /* not reached */
+ }
+ 
++/* What follows was added for TTYrant, 2026-12-29. */
++
++/**
++ * The certificate authorities the server's certificate is checked against, a
++ * PEM file. With one, encryption is required, whatever DBSETENCRYPTION says, unless
++ * that is "strict". Without one nothing is checked, except with "strict", which then
++ * takes /etc/ssl/cert.pem.
++ */
++RETCODE
++dbsetlcafile(LOGINREC * login, const char *path)
++{
++	if (login == NULL) {
++		dbperror(NULL, SYBEASNL, 0);
++		return FAIL;
++	}
++	return tds_dstr_copy(&login->tds_login->cafile, path ? path : "") ? SUCCEED : FAIL;
++}
++
++/**
++ * The name the server's certificate has to be for, when the connection goes to
++ * another address than the server's own, as through an SSH tunnel to 127.0.0.1.
++ * It does not count for a server that one sends the client on to.
++ */
++RETCODE
++dbsetlcerthost(LOGINREC * login, const char *host)
++{
++	if (login == NULL) {
++		dbperror(NULL, SYBEASNL, 0);
++		return FAIL;
++	}
++	return tds_dstr_copy(&login->tds_login->certificate_host_name, host ? host : "") ? SUCCEED : FAIL;
++}
++
++/**
++ * Asks the server to stop, from another thread while one is in dbsqlok,
++ * dbresults or dbnextrow. It only marks the connection and wakes the reader;
++ * that thread sends the attention at its next read and reads the acknowledgment.
++ * A batch that is still being sent goes out to its end first, and SQL Server closes
++ * the connection if that was more than some 4 MB.
++ * Before the next query, wait until this has returned and then call dbcancel:
++ * a request that comes just as the query ends would cancel the next one.
++ */
++RETCODE
++dbrequestcancel(DBPROCESS * dbproc)
++{
++	TDSSOCKET *tds;
++
++	CHECK_CONN(FAIL);
++	tds = dbproc->tds_socket;
++	/* Not tds_send_cancel: it can write from this thread, and a dbcancel in the
++	 * reading thread meanwhile leaves results pending or sends a second attention. */
++	if (tds->state != TDS_IDLE) {
++		__sync_bool_compare_and_swap(&tds->in_cancel, 0, 1);
++		tds_wakeup_send(&tds->conn->wakeup, 1);
++	}
++	return SUCCEED;
++}
+--- a/src/tds/config.c
++++ b/src/tds/config.c
+@@ -854,6 +854,17 @@
+ 	if (res)
+ 		res = tds_dstr_dup(&connection->new_password, &login->new_password);
+ 
++	/* Added for TTYrant, 2026-12-29: set by dbsetlcafile and dbsetlcerthost. A CA file
++	 * means "require": with less, a server could answer that it has no encryption,
++	 * and its certificate would never be looked at. */
++	if (res && !tds_dstr_isempty(&login->cafile)) {
++		res = tds_dstr_dup(&connection->cafile, &login->cafile);
++		if (connection->encryption_level < TDS_ENCRYPTION_REQUIRE)
++			connection->encryption_level = TDS_ENCRYPTION_REQUIRE;
++	}
++	if (res && !tds_dstr_isempty(&login->certificate_host_name))
++		res = tds_dstr_dup(&connection->certificate_host_name, &login->certificate_host_name);
++
+ 	return res != NULL;
+ }
+ 
+--- a/src/tds/login.c
++++ b/src/tds/login.c
+@@ -717,7 +717,9 @@
+ 	if (TDS_FAILED(erc) || TDS_FAILED(tds_process_login_tokens(tds))) {
+ 		tdsdump_log(TDS_DBG_ERROR, "login packet %s\n", TDS_SUCCEED(erc)? "accepted":"rejected");
+ 		tds_close_socket(tds);
+-		tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0); 	/* "TDS server connection failed" */
++		/* Changed for TTYrant, 2026-12-29: when the server's certificate was refused, the
++		 * error handler gets the reason as its system error, OpenSSL's X509_V_ERR_*. */
++		tdserror(tds_get_ctx(tds), tds, TDSEFCON, tds->conn->tls_verify_error); 	/* "TDS server connection failed" */
+ 		return -TDSEFCON;
+ 	}
+ 
+@@ -746,6 +748,13 @@
+ 		login->port = login->routing_port;
+ 		ret = tds_lookup_host_set(tds_dstr_cstr(&login->routing_address), &login->ip_addrs);
+ 		login->routing_port = 0;
++		/* Added for TTYrant, 2026-12-29: the certificate has to be for the server the first
++		 * one, whose own was checked, sent us on to. */
++		if (!tds_dstr_dup(&login->server_host_name, &login->routing_address)) {
++			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
++			return -TDSEMEM;
++		}
++		tds_dstr_empty(&login->certificate_host_name);
+ 		tds_dstr_free(&login->routing_address);
+ 		if (TDS_FAILED(ret)) {
+ 			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
+@@ -887,6 +896,15 @@
+ 	tds_put_buf(tds, (const unsigned char *) buf, n, buf_len);
+ }
+ 
++/* Added for TTYrant, 2026-12-29: no login goes out in the clear when encryption is required.
++ * tds71_do_login sees to that, but the older protocols do not come by it, and without a set
++ * version a server that hangs up is tried again with one of them. */
++static bool
++login_needs_tls(const TDSSOCKET * tds, const TDSLOGIN * login)
++{
++	return login->encryption_level >= TDS_ENCRYPTION_REQUIRE && !tds->conn->tls_session;
++}
++
+ #define tds_put_login_string(tds, buf, n) do { \
+ 	TDS_COMPILE_CHECK(range, (n) > 0 && (n) < 256); \
+ 	tds_put_login_string(tds, buf, (n)); \
+@@ -925,6 +943,9 @@
+ 	/* override lservname field for ASA servers */	
+ 	const char *lservname = getenv("ASA_DATABASE")? getenv("ASA_DATABASE") : tds_dstr_cstr(&login->server_name);
+ 
++	if (login_needs_tls(tds, login))	/* Added for TTYrant, 2026-12-29 */
++		return TDS_FAIL;
++
+ 	if (strchr(tds_dstr_cstr(&login->user_name), '\\') != NULL) {
+ 		tdsdump_log(TDS_DBG_ERROR, "NT login not supported using TDS 4.x or 5.0\n");
+ 		return TDS_FAIL;
+@@ -1143,6 +1164,9 @@
+ 		const void *ptr;
+ 		size_t pos, len, limit;
+ 	} data_fields[NUM_DATA_FIELDS], *field;
++
++	if (login_needs_tls(tds, login))	/* Added for TTYrant, 2026-12-29 */
++		return TDS_FAIL;
+ 
+ 	tds->out_flag = TDS7_LOGIN;
+ 
+--- a/src/tds/net.c
++++ b/src/tds/net.c
+@@ -656,7 +656,9 @@
+ 		fds[0].fd = tds_get_s(tds);
+ 		fds[0].events = tds_sel;
+ 		fds[0].revents = 0;
+-		fds[1].fd = tds_wakeup_get_fd(&tds->conn->wakeup);
++		/* Changed for TTYrant, 2026-12-29: only while reading. Only tds_goodread empties it,
++		 * so a cancel during a long send kept tds_goodwrite going around without a pause. */
++		fds[1].fd = (tds_sel & TDSSELREAD) ? tds_wakeup_get_fd(&tds->conn->wakeup) : INVALID_SOCKET;
+ 		fds[1].events = POLLIN;
+ 		fds[1].revents = 0;
+ 		rc = poll(fds, 2, timeout);
+--- a/src/tds/tls.c
++++ b/src/tds/tls.c
+@@ -1200,7 +1200,9 @@
+ 	if (!tds_dstr_isempty(&tds->login->cafile)) {
+ 		tls_msg = "loading CA file";
+ 		if (strcasecmp(tds_dstr_cstr(&tds->login->cafile), "system") == 0)
+-			ret = SSL_CTX_set_default_verify_paths(ctx);
++			/* Changed for TTYrant, 2026-12-29: OpenSSL's default paths can be
++			 * replaced by SSL_CERT_FILE and SSL_CERT_DIR. */
++			ret = SSL_CTX_load_verify_locations(ctx, "/etc/ssl/cert.pem", NULL);
+ 		else
+ 			ret = SSL_CTX_load_verify_locations(ctx, tds_dstr_cstr(&tds->login->cafile), NULL);
+ 		if (ret != 1)
+@@ -1277,6 +1279,9 @@
+ 	if (ret != 0) {
+ 		tdsdump_log(TDS_DBG_ERROR, "handshake failed with %d %d %d\n",
+ 			    connect_ret, SSL_get_state(con), SSL_get_error(con, connect_ret));
++		/* Added for TTYrant, 2026-12-29: why the certificate was refused, if it was. */
++		if (!tds_dstr_isempty(&tds->login->cafile))
++			tds->conn->tls_verify_error = SSL_get_verify_result(con);
+ 		goto cleanup;
+ 	}
+ 
+@@ -1291,10 +1296,15 @@
+ 
+ 		cert = SSL_get_peer_certificate(con);
+ 		tls_msg = "checking hostname";
+-		valid = cert && check_hostname(cert, wanted_certificate_hostname(tds->login));
++		/* Changed for TTYrant, 2026-12-29: compared by OpenSSL. FreeTDS's own
++		 * check_hostname takes *.example.com for a.b.example.com as well. */
++		valid = cert && (X509_check_host(cert, wanted_certificate_hostname(tds->login), 0, 0, NULL) == 1
++				 || X509_check_ip_asc(cert, wanted_certificate_hostname(tds->login), 0) == 1);
+ 		X509_free(cert);
+-		if (!valid)
++		if (!valid) {
++			tds->conn->tls_verify_error = X509_V_ERR_HOSTNAME_MISMATCH;
+ 			goto cleanup;
++		}
+ 	}
+ 
+ 	tdsdump_log(TDS_DBG_INFO1, "handshake succeeded!!\n");

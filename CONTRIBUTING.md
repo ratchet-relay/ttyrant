@@ -45,7 +45,8 @@ request says what failed.
 - Write American English, in code and in prose.
 - Only `SwiftTermEngine` may import SwiftTerm, only `PostgresDriver` may
   import libpq, and only `MySQLDriver` may import MariaDB Connector/C, using
-  only the `mysql_*` calls Oracle's libmysqlclient has as well (but for `MARIADB_OPT_TLS_PEER_NAME`, which our patch to it adds). A change to the vendored SwiftTerm is marked `// TTYrant:` and
+  only the `mysql_*` calls Oracle's libmysqlclient has as well (but for `MARIADB_OPT_TLS_PEER_NAME`, which our patch to it adds). FreeTDS is
+  for the SQL Server driver alone. A change to the vendored SwiftTerm is marked `// TTYrant:` and
   noted in `Vendor/SwiftTerm/VENDORED.md`.
 - Icons come from one set, through `Icon`. To add one, name it in
   `Sources/TTYrantUI/Icon.swift` and run `Tools/fetch-icons.sh`; no SF Symbols.

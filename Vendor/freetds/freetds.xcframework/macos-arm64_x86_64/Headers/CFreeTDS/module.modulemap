@@ -1,0 +1,5 @@
+module CFreeTDS {
+    header "CFreeTDS.h"
+    link "iconv"
+    export *
+}

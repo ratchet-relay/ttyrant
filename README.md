@@ -166,7 +166,7 @@ but not to a patch of the one before, which is behind `main`.
 | `Plugins` | The plugins that come with the app, each a program of its own |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |
 | `App` | The app's entry point |
-| `Vendor` | SwiftTerm (patched, see `Vendor/SwiftTerm/VENDORED.md`) and the OpenSSL, libpq and Connector/C builds |
+| `Vendor` | SwiftTerm (patched, see `Vendor/SwiftTerm/VENDORED.md`) and the OpenSSL, libpq, Connector/C and FreeTDS builds |
 | `Tools` | Install, release, icon and client library build scripts |
 
 ## Extensions
