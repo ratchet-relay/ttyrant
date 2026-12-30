@@ -426,6 +426,36 @@ private struct ListingServer: DatabaseDriver {
         #expect(!shop.calls.contains { $0.contains("RENAME") })
     }
 
+    /// As when its shell ends: beside the list, and with the list in a split
+    /// of its own that stays.
+    @Test(arguments: [1, 2])
+    func aPaneThatClosesByItselfDoesNotSendAHalfTypedName(_ shells: Int) async throws {
+        let shop = Shop()
+        defer { shop.window.window?.close() }
+        let pane = try await shop.openList()
+        let tab = try #require(shop.window.layout.selected)
+        let list = tab.activePane
+        for _ in 0..<shells { shop.window.split(.horizontal) }
+        let shell = try #require(shop.window.layout.selected?.panes.last)
+        shop.window.window?.makeFirstResponder(pane.table)
+        await waitUntil { shop.window.activePane === pane }
+        #expect(shell != list && shop.window.activePane === pane)
+        pane.beginRenaming(object("people"))
+        let field = try #require(pane.renaming?.field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("acc", replacementRange: NSRange(location: NSNotFound, length: 0))
+        shop.window.remove(shell)
+        await settle()
+        #expect(shop.window.layout.selected?.panes.count == shells)
+        #expect(pane.renaming?.field === field && field.currentEditor() === editor && field.stringValue == "acc")
+        #expect(!shop.calls.contains { $0.contains("RENAME") })
+
+        // A click elsewhere still takes it.
+        shop.window.window?.makeFirstResponder(pane.table)
+        await waitUntil { names(pane) == ["acc", "orders", "visits"] }
+        #expect(pane.renaming == nil && names(pane) == ["acc", "orders", "visits"])
+    }
+
     @Test func itClosesWithItsDatabaseAndWithItsConnection() async throws {
         let shop = Shop()
         defer { shop.window.window?.close() }

@@ -14,6 +14,8 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
     private var paths: [ObjectIdentifier: [Int]] = [:]
     /// The split views on screen, outer ones first, with their paths.
     private var splits: [(view: NSSplitView, path: [Int])] = []
+    /// The panes' views in the rendered tree.
+    private var leaves: [PaneID: NSView] = [:]
     private var applying = false
 
     override init(frame: NSRect) {
@@ -37,12 +39,22 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        // A view that leaves the window loses the keyboard, and a name being
+        // typed in it is taken as it is. So when panes only close, the views
+        // of the others stay where they are.
+        for (id, leaf) in leaves where !node.contains(id) { takeOut(leaf) }
+        leaves = leaves.filter { node.contains($0.key) }
+        paths = [:]
+        splits = []
+        if let root = subviews.first, keeps(root, as: node, path: [], view: view) { return applyRatios() }
+
         for old in subviews {
             dismantle(old)
             old.removeFromSuperview()
         }
         paths = [:]
         splits = []
+        leaves = [:]
         let root = build(node, path: [], view: view)
 
         // A view that has been inside a split view comes back with this
@@ -102,6 +114,7 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
         case .pane(let id):
             let paneView = view(id) ?? NSView()
             paneView.removeFromSuperview()
+            leaves[id] = paneView
             return paneView
         case .split(let axis, _, let first, let second):
             let split = PaneSplitView(frame: bounds)
@@ -114,6 +127,36 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
             split.addArrangedSubview(build(first, path: path + [0], view: view))
             split.addArrangedSubview(build(second, path: path + [1], view: view))
             return split
+        }
+    }
+
+    /// Takes a closed pane's view out, with the split views that leaves empty.
+    private func takeOut(_ view: NSView) {
+        guard view !== self, view.isDescendant(of: self) else { return }
+        let parent = view.superview
+        view.removeFromSuperview()
+        if let split = parent as? PaneSplitView, split.arrangedSubviews.isEmpty { takeOut(split) }
+    }
+
+    /// Whether `shown` is already what `node` asks for, noting its splits on
+    /// the way. A split view left with one child by a pane that closed
+    /// counts as that child, which fills it.
+    private func keeps(_ shown: NSView, as node: SplitNode, path: [Int], view: (PaneID) -> NSView?) -> Bool {
+        if let split = shown as? PaneSplitView, split.arrangedSubviews.count == 1 {
+            split.adjustSubviews()
+            return keeps(split.arrangedSubviews[0], as: node, path: path, view: view)
+        }
+        switch node {
+        case .pane(let id):
+            return shown === view(id)
+        case .split(let axis, _, let first, let second):
+            guard let split = shown as? PaneSplitView, split.isVertical == (axis == .horizontal),
+                split.arrangedSubviews.count == 2
+            else { return false }
+            paths[ObjectIdentifier(split)] = path
+            splits.append((split, path))
+            return keeps(split.arrangedSubviews[0], as: first, path: path + [0], view: view)
+                && keeps(split.arrangedSubviews[1], as: second, path: path + [1], view: view)
         }
     }
 
