@@ -2726,6 +2726,57 @@ struct PostgresPlanTests {
     private let driver = PostgresDriver()
     private let secret = "ann@example.com"
 
+    /// The server gives the inner side of a loop, and what is inside that,
+    /// the cost of one run.
+    @Test func theInnerSideOfALoopSaysHowOftenItRuns() throws {
+        func plan(inner: String) throws -> QueryPlan.Step {
+            let json = """
+                [{"Plan": {"Node Type": "Nested Loop", "Total Cost": 10500, "Plan Rows": 1200, "Plans": [
+                  {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Total Cost": 22, "Plan Rows": 1200},
+                  {"Node Type": "\(inner)", "Parent Relationship": "Inner", "Total Cost": 8.44, "Plan Rows": 1, "Plans": [
+                    {"Node Type": "Index Scan", "Parent Relationship": "Outer", "Total Cost": 4, "Plan Rows": 3},
+                    {"Node Type": "Index Scan", "Parent Relationship": "Inner", "Total Cost": 1, "Plan Rows": 1}]}]}}]
+                """
+            return try #require(PostgresPlan.steps(fromJSON: json).first)
+        }
+        let loop = try plan(inner: "Nested Loop")
+        #expect(loop.timesRun == nil)
+        #expect(loop.steps[0].timesRun == nil)
+        #expect(loop.steps[1].timesRun == 1200)
+        #expect(loop.steps[1].steps.map(\.timesRun) == [1200, 3600])
+        // One that keeps its rows runs once, however often it is read.
+        let kept = try plan(inner: "Materialize")
+        #expect(kept.steps[1].timesRun == nil)
+        #expect(kept.steps[1].steps.map(\.timesRun) == [nil, nil])
+        // Only a loop runs its inner side again.
+        let hash = try #require(PostgresPlan.steps(fromJSON: """
+            [{"Plan": {"Node Type": "Hash Join", "Plans": [
+              {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Plan Rows": 500},
+              {"Node Type": "Hash", "Parent Relationship": "Inner", "Plan Rows": 9}]}}]
+            """).first)
+        #expect(hash.steps.map(\.timesRun) == [nil, nil])
+    }
+
+    /// A plan is made with every schema of the session it is made for.
+    @Test func aLookingConnectionTakesAWholeSearchPath() async throws {
+        try await looking(in: "path_one", "create table first_here (x int)") { writer, looker in
+            _ = try await writer.run(
+                "create schema path_two; create table path_two.second_here (x int); set search_path = path_one, path_two, nowhere",
+                rowLimit: 1)
+            #expect(await writer.schemaPath() == ["path_one", "path_two"])
+            // Another session cannot read this one's temporary tables.
+            _ = try await writer.run(
+                "create temp table own (x int); set search_path = path_one, pg_temp, path_two", rowLimit: 1)
+            #expect(await writer.schemaPath() == ["path_one", "path_two"])
+            await #expect(throws: DatabaseError.self) { try await looker.plan("select * from second_here", values: []) }
+            try await looker.setSchemas(["path_one", "path_two"])
+            #expect(try await looker.plan("select * from second_here", values: []).steps.first?.table == "second_here")
+            #expect(try await looker.plan("select * from first_here", values: []).steps.first?.table == "first_here")
+            await #expect(throws: DatabaseError.self) { try await looker.setSchemas(["path_one", "path_nowhere"]) }
+            _ = try await writer.run("drop schema path_two cascade", rowLimit: 1)
+        }
+    }
+
     /// Runs `sql` in a new schema, then `test` with a connection that may do
     /// anything and one held to looking, both on that schema.
     private func looking(

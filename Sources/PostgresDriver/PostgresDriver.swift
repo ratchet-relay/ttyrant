@@ -298,9 +298,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     /// What `restrict` was given; nil on a connection that may do anything.
     /// Read and set on `queue`.
     var limits: ReadLimits?
-    /// The schema `setSchema` chose on a connection held to looking, which
-    /// sets nothing for the session.
-    private(set) var lookingSchema: String?
+    /// The schemas `setSchema` or `setSchemas` chose on a connection held to
+    /// looking, which sets nothing for the session.
+    private(set) var lookingSchemas: [String] = []
     /// Of what `reading` runs now. Set and read on `queue`.
     var stopRequest: StopRequest?
 
@@ -523,13 +523,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             try runBlocking(sql, rowLimit: 1).first?.rows.first?.first ?? nil
         }
         let quoted = Self.literal(name)
-        guard try value("select pg_catalog.has_schema_privilege(oid, 'USAGE') from pg_catalog.pg_namespace where nspname = \(quoted)")
-            == "t"
-        else {
-            throw DatabaseError(kind: .query, message: "There is no schema “\(name)” here that you may use.")
-        }
+        try checkSchemaBlocking(name)
         guard limits == nil else {
-            lookingSchema = name
+            lookingSchemas = [name]
             return
         }
         let path = try value("select pg_catalog.current_setting('search_path')") ?? ""
@@ -538,6 +534,42 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         let whole = try value(
             "select pg_catalog.set_config('search_path', pg_catalog.quote_ident(\(quoted)) || \(Self.literal(tail)), false)")
         if let whole { schemaPaths[whole] = rest }
+    }
+
+    private func checkSchemaBlocking(_ name: String) throws {
+        let sql = "select pg_catalog.has_schema_privilege(oid, 'USAGE') from pg_catalog.pg_namespace where nspname = \(Self.literal(name))"
+        guard try runBlocking(sql, rowLimit: 1).first?.rows.first?.first == "t" else {
+            throw DatabaseError(kind: .query, message: "There is no schema “\(name)” here that you may use.")
+        }
+    }
+
+    /// Those of the search path that are there. Without the server's own that
+    /// it does not name, and without that of the session's temporary tables:
+    /// no other session can read those.
+    func schemaPath() async -> [String]? {
+        await withCheckedContinuation { done in
+            queue.async {
+                guard let connection = self.connection, PQtransactionStatus(connection) == PQTRANS_IDLE
+                    || PQtransactionStatus(connection) == PQTRANS_INTRANS
+                else { return done.resume(returning: nil) }
+                let rows = (try? self.runBlocking("select pg_catalog.unnest(pg_catalog.current_schemas(false))", rowLimit: .max))?
+                    .first?.rows
+                done.resume(returning: rows.map { $0.compactMap { $0.first ?? nil }.filter { !$0.hasPrefix("pg_temp_") } })
+            }
+        }
+    }
+
+    /// All of them on a connection held to looking, which sets its path
+    /// anew for each reading; the first only on any other.
+    func setSchemas(_ names: [String]) async throws {
+        try await onQueue {
+            guard self.limits != nil else {
+                if let first = names.first { try self.setSchemaBlocking(first) }
+                return
+            }
+            for name in names { try self.checkSchemaBlocking(name) }
+            self.lookingSchemas = names
+        }
     }
 
     func databases() async throws -> [String] {

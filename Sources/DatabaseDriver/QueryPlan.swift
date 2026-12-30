@@ -60,13 +60,17 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public var cost: Double?
         /// About how many rows it gives each time it runs.
         public var rowCount: Double?
+        /// About how many times it runs, where `cost` is that of one run, as
+        /// for the inner side of a loop; nil where the cost is for them all.
+        public var timesRun: Double?
         public var details: [Detail]
         /// The steps it takes its rows from.
         public var steps: [Step]
 
         public init(
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
-            cost: Double? = nil, rowCount: Double? = nil, details: [Detail] = [], steps: [Step] = []
+            cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, details: [Detail] = [],
+            steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -75,6 +79,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.index = index
             self.cost = cost
             self.rowCount = rowCount
+            self.timesRun = timesRun
             self.details = details
             self.steps = steps
         }

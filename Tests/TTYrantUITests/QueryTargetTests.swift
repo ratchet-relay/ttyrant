@@ -42,6 +42,7 @@ private struct FakeServer: DatabaseDriver {
     let dialect = SQLDialect(keywords: [])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
+    let capabilities = DriverCapabilities(planning: PlanSupport(parameters: .anyValue))
     func isSystemSchema(_ name: String) -> Bool { name == "sys" }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
@@ -54,6 +55,7 @@ private struct FakeServer: DatabaseDriver {
         let log: ServerLog
         var now: String
         var schema = "public"
+        var path: [String] = []
         var isSession = false
 
         init(database: String, hasSchemas: Bool, log: ServerLog) {
@@ -82,6 +84,14 @@ private struct FakeServer: DatabaseDriver {
         func schemas() async throws -> [String] { hasSchemas ? ["public", "sales", "sys"] : [] }
         func currentSchema() async -> String? { hasSchemas ? schema : nil }
         func currentDatabase() async -> String? { now }
+        /// `sales` is looked in after `public`, and nothing after another.
+        func schemaPath() async -> [String]? { schema == "public" ? ["public", "sales"] : [schema] }
+        func restrict(to limits: ReadLimits) async throws {}
+        func setSchemas(_ names: [String]) async throws { path = names }
+        func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
+            log.add("plan \(sql) @ \(now).\(path.joined(separator: ","))")
+            return QueryPlan(steps: [.init(.scan, name: "Scan")])
+        }
         func setSchema(_ name: String) async throws {
             isSession = true
             guard try await schemas().contains(name) else { throw DatabaseError(kind: .query, message: "no schema \(name)") }
@@ -520,6 +530,29 @@ private struct FakeServer: DatabaseDriver {
         #expect(RowView.widest([170, 60, 220], in: 260) == 100)
         #expect(RowView.widest([170, 60, 220], in: 360) == 150)
         #expect(RowView.widest([], in: 0) == .greatestFiniteMagnitude)
+    }
+
+    @Test func aPlanLooksWhereTheTabsSessionDoes() async {
+        func explain(_ pane: QueryPane) async -> String? {
+            log.clear()
+            pane.explain()
+            await settle(pane)
+            return log.runs.last
+        }
+        let pane = pane(["connection": "t"])
+        // Without a session, it is where the server puts a new one.
+        #expect(await explain(pane) == "plan q @ app.")
+        await run("q", in: pane)
+        #expect(await explain(pane) == "plan q @ app.public,sales")
+        await run("schema sales", in: pane)
+        (pane.keyView as? NSTextView)?.string = "q"
+        #expect(await explain(pane) == "plan q @ app.sales")
+
+        // The session is still on the server the connection was for before.
+        let other = self.pane(["connection": "t"])
+        await run("q", in: other)
+        store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
+        #expect(await explain(other) == "plan q @ other.")
     }
 
     @Test func aSavedQueryKeepsItsSchema() async throws {
