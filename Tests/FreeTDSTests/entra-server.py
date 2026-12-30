@@ -7,6 +7,7 @@ import socket, ssl, struct, sys
 
 expected, echo = sys.argv[3], int(sys.argv[4])
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.minimum_version = ssl.TLSVersion.TLSv1_2
 context.load_cert_chain(sys.argv[1], sys.argv[2])
 context.set_alpn_protocols(["tds/8.0"])
 
