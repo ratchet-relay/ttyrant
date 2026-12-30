@@ -233,6 +233,18 @@ extension Theme.Colors {
         return color
     }
 
+    /// The color of a part as the app draws it. On the panels too, one that is
+    /// drawn on them is moved when it would not read: panels of a middle tone,
+    /// as an imported theme can have, are not what it was made for. Settings
+    /// shows the one the theme has, `color(of:on:)`.
+    public func drawnColor(of part: ThemePart, on surface: ThemeSurface = .panel) -> PartColor {
+        var color = color(of: part, on: surface)
+        guard surface == .panel, part.isMark, color.opacity == 1, let rgb = color.rgb else { return color }
+        let panel = background(of: .panel)
+        if rgb.contrast(with: panel) < 3 { color.rgb = rgb.readable(on: panel, toward: Self.ink(1, on: panel)) }
+        return color
+    }
+
     /// Whether text on a selected row is dark: as on the panels, unless it
     /// could not read that way.
     public func takesDarkText(onRow fill: RGB) -> Bool {

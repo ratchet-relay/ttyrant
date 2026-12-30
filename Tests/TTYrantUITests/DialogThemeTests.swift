@@ -146,11 +146,11 @@ extension SharedThemeTests {
                 let colors = use(theme, isDark: isDark).colors
                 let panel = colors.background(of: .panel)
                 for part in [ThemePart.failure, .warning, .success] {
-                    let color = try #require(ChromeColors.shared.colorToSee(part)?.hex.flatMap(RGB.init(hex:)))
+                    let color = try #require(ChromeColors.shared.color(part).rgb)
                     #expect(color.contrast(with: panel) >= 3, "\(theme.name) \(isDark) \(part) \(color.contrast(with: panel))")
                 }
-                guard let accent = ChromeColors.shared.accentToSee, let fill = accent.hex.flatMap(RGB.init(hex:)),
-                    let label = accent.textOver.hex.flatMap(RGB.init(hex:))
+                guard let fill = ChromeColors.shared.color(.accent).rgb,
+                    let label = NSColor.over(.accent).hex.flatMap(RGB.init(hex:))
                 else { continue }
                 #expect(fill.contrast(with: panel) >= 3, "\(theme.name) \(isDark)")
                 #expect(label.contrast(with: fill) >= 4.5, "\(theme.name) \(isDark)")
@@ -167,19 +167,9 @@ extension SharedThemeTests {
         _ = use(theme)
         let behind = try #require(RGB(hex: panel))
         for part in [ThemePart.failure, .warning, .success] {
-            let color = try #require(ChromeColors.shared.colorToSee(part)?.hex.flatMap(RGB.init(hex:)))
+            let color = try #require(ChromeColors.shared.color(part).rgb)
             #expect(color.contrast(with: behind) >= 3, "\(part) \(color.hex) \(color.contrast(with: behind))")
         }
-    }
-
-    /// The dialogs draw with those, and not with the colors as the theme has them.
-    @Test func aProblemIsDrawnInTheColorThatReads() throws {
-        defer { ChromeColors.shared.follow(Appearance()) }
-        var theme = Theme.standard
-        theme.dark.panelBackground = "#13773d"
-        _ = use(theme)
-        #expect(Color.dialogPart(.failure) == Color(nsColor: try #require(ChromeColors.shared.colorToSee(.failure))))
-        #expect(ChromeColors.shared.colorToSee(.failure)?.hex != ChromeColors.shared.color(.failure).rgb?.hex)
     }
 }
 }

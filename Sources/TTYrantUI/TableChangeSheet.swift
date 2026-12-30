@@ -232,7 +232,7 @@ struct TableChangeSheet: View {
 
             if let failure = model.failure {
                 Label(failure, icon: .error)
-                    .foregroundStyle(Color.dialogPart(.failure))
+                    .foregroundStyle(Color.part(.failure))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }

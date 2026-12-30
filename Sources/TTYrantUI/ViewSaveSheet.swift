@@ -221,14 +221,14 @@ struct ViewSaveSheet: View {
             Label(
                 "Postgres can't change a materialized view, so this drops and recreates it. Nobody can read it until that is done.",
                 icon: .warning)
-                .foregroundStyle(Color.dialogPart(.warning))
+                .foregroundStyle(Color.part(.warning))
                 .fixedSize(horizontal: false, vertical: true)
         }
         if model.isOutdated {
             Label(
                 "The view is not what this tab last saw. Saving replaces what it is now, shown here in red.",
                 icon: .warning)
-                .foregroundStyle(Color.dialogPart(.warning))
+                .foregroundStyle(Color.part(.warning))
                 .fixedSize(horizontal: false, vertical: true)
         }
         ScrollView {

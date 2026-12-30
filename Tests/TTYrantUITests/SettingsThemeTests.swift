@@ -159,7 +159,7 @@ extension SharedThemeTests {
         defer { ChromeColors.shared.follow(Appearance()) }
         let panel = try #require(RGB(hex: "#011627"))
         use(accent: "#122d42", panel: "#011627")
-        let moved = try #require(ChromeColors.shared.accentToSee?.hex.flatMap(RGB.init(hex:)))
+        let moved = try #require(ChromeColors.shared.color(.accent).rgb)
         #expect(moved.contrast(with: panel) >= 3)
         // The main button is filled with it too.
         func isMoved(_ color: NSColor) -> Bool {
@@ -168,7 +168,7 @@ extension SharedThemeTests {
         }
         #expect(try count(in: Button("Sign In") {}.accentButton(), isMoved) > 200)
         use(accent: "#cba6f7", panel: "#011627")
-        #expect(ChromeColors.shared.accentToSee?.hex == "#cba6f7")
+        #expect(ChromeColors.shared.color(.accent).rgb?.hex == "#cba6f7")
     }
 }
 }
