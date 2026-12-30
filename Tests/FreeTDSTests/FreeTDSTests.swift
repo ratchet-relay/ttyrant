@@ -114,7 +114,78 @@ import Testing
         #expect(try packetsSent(hangingUp: true) { _ in } == [Self.preLogin, Self.login5])
     }
 
+    /// A cancel while a batch is being sent waits for the send, and the send for the server, with
+    /// its time limit and without keeping a processor busy.
+    @Test func aCancelDuringALongSendKeepsTheTimeLimit() throws {
+        let (listener, port) = try listen()
+        defer { close(listener) }
+        let isOver = DispatchSemaphore(value: 0), hungUp = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            defer { hungUp.signal() }
+            var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&waiting, 1, 5000) == 1 else { return }
+            let client = accept(listener, nil, nil)
+            defer { close(client) }
+            while let kind = Self.readPacket(client) {
+                if kind == Self.preLogin { Self.sendAnswer(Self.noEncryption, to: client) }
+                if kind == Self.login7 {
+                    // The login is accepted, by version 7.4 of nobody in particular; done.
+                    let accepted: [UInt8] = [0xad, 12, 0, 1, 0x74, 0, 0, 4, 1, 0x78, 0, 16, 0, 0, 0]
+                    Self.sendAnswer(accepted + [0xfd] + [UInt8](repeating: 0, count: 12), to: client)
+                    break
+                }
+            }
+            // Reads nothing of the batch.
+            _ = isOver.wait(timeout: .now() + 4)
+        }
+
+        try #require(dbinit() == SUCCEED)
+        _ = dberrhandle { _, _, _, _, _, _ in INT_CANCEL }
+        dbsetlogintime(5)
+        let login = try #require(dblogin())
+        defer { dbloginfree(login) }
+        dbsetlname(login, "someone", DBSETUSER)
+        dbsetlname(login, "secret", DBSETPWD)
+        dbsetlversion(login, BYTE(DBVERSION_74))
+        let connection = try #require(tdsdbopen(login, "127.0.0.1:\(port)", 1))
+        dbsettime(1)
+        defer { dbsettime(0) }
+        dbcmd(connection, String(repeating: " ", count: 20_000_000))
+
+        nonisolated(unsafe) let canceled = connection
+        let hasCanceled = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            usleep(200_000)
+            dbrequestcancel(canceled)
+            hasCanceled.signal()
+        }
+        let start = ContinuousClock.now, busy = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        #expect(dbsqlsend(connection) == FAIL)
+        #expect(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - busy < 500_000_000)
+        #expect(ContinuousClock.now - start < .seconds(3))
+        hasCanceled.wait()
+        dbclose(connection)
+        isOver.signal()
+        hungUp.wait()
+    }
+
     private static let preLogin: UInt8 = 0x12, login7: UInt8 = 0x10, login5: UInt8 = 0x02
+    /// The answer to a pre-login: version 16 at 11, encryption at 17: 2, not supported.
+    private static let noEncryption: [UInt8] = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2]
+
+    /// Reads one packet and says its kind; nil when the client is gone.
+    private static func readPacket(_ client: Int32) -> UInt8? {
+        var header = [UInt8](repeating: 0, count: 8)
+        guard recv(client, &header, 8, MSG_WAITALL) == 8 else { return nil }
+        var body = [UInt8](repeating: 0, count: max(Int(header[2]) << 8 | Int(header[3]), 8) - 8)
+        _ = recv(client, &body, body.count, MSG_WAITALL)
+        return header[0]
+    }
+
+    private static func sendAnswer(_ body: [UInt8], to client: Int32) {
+        let answer = [4, 1, 0, UInt8(body.count + 8), 0, 0, 1, 0] + body
+        _ = send(client, answer, answer.count, 0)
+    }
 
     /// The kinds of the packets a server gets that answers a pre-login with "no encryption", or
     /// hangs up on it, and hangs up after anything else.
@@ -131,17 +202,10 @@ import Testing
                 defer { close(client) }
                 var patience = timeval(tv_sec: 5, tv_usec: 0)
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
-                while true {
-                    var header = [UInt8](repeating: 0, count: 8)
-                    guard recv(client, &header, 8, MSG_WAITALL) == 8 else { break }
-                    var body = [UInt8](repeating: 0, count: max(Int(header[2]) << 8 | Int(header[3]), 8) - 8)
-                    _ = recv(client, &body, body.count, MSG_WAITALL)
-                    kinds.withLock { $0.append(header[0]) }
-                    guard header[0] == Self.preLogin, !hangingUp else { break }
-                    // Version 16 at 11, encryption at 17: 2, not supported.
-                    let options: [UInt8] = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2]
-                    let answer = [4, 1, 0, UInt8(options.count + 8), 0, 0, 1, 0] + options
-                    _ = send(client, answer, answer.count, 0)
+                while let kind = Self.readPacket(client) {
+                    kinds.withLock { $0.append(kind) }
+                    guard kind == Self.preLogin, !hangingUp else { break }
+                    Self.sendAnswer(Self.noEncryption, to: client)
                 }
             }
         }

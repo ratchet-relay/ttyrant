@@ -1,20 +1,21 @@
 --- a/include/freetds/tds.h
 +++ b/include/freetds/tds.h
-@@ -57,6 +57,13 @@
+@@ -57,6 +57,14 @@
  typedef struct tds_result_info TDSRESULTINFO;
  
  #include <freetds/version.h>
 +
-+/* Changed for TTYrant, 2026-12-29: no environment variable is read. TDSHOST
++/* Changed for TTYrant, 2026-12-29: FreeTDS reads no environment variable. TDSHOST
 + * would replace the server, and TDSDUMP write all traffic to a file. What the
-+ * system declares comes first, so that only calls are replaced. */
++ * system declares comes first, so that only calls are replaced. OpenSSL still reads
++ * its own configuration, from OPENSSL_CONF or /etc/ssl/openssl.cnf. */
 +#include <stdlib.h>
 +#undef getenv
 +#define getenv(name) ((char *) NULL)
  #include <freetds/sysdep_private.h>
  #include <freetds/thread.h>
  #include <freetds/bool.h>
-@@ -1185,6 +1192,7 @@
+@@ -1185,6 +1193,7 @@
  	 */
  	uint8_t unicharsize;
  
@@ -62,7 +63,7 @@
  
  	return SUCCEED;
  }
-@@ -8416,3 +8420,57 @@
+@@ -8416,3 +8420,60 @@
  	return rc; /* not reached */
  }
  
@@ -87,6 +88,7 @@
 +/**
 + * The name the server's certificate has to be for, when the connection goes to
 + * another address than the server's own, as through an SSH tunnel to 127.0.0.1.
++ * It does not count for a server that one sends the client on to.
 + */
 +RETCODE
 +dbsetlcerthost(LOGINREC * login, const char *host)
@@ -102,6 +104,8 @@
 + * Asks the server to stop, from another thread while one is in dbsqlok,
 + * dbresults or dbnextrow. It only marks the connection and wakes the reader;
 + * that thread sends the attention at its next read and reads the acknowledgment.
++ * A batch that is still being sent goes out to its end first, and SQL Server closes
++ * the connection if that was more than some 4 MB.
 + * Before the next query, wait until this has returned and then call dbcancel:
 + * a request that comes just as the query ends would cancel the next one.
 + */
@@ -153,7 +157,21 @@
  		return -TDSEFCON;
  	}
  
-@@ -887,6 +889,15 @@
+@@ -746,6 +748,13 @@
+ 		login->port = login->routing_port;
+ 		ret = tds_lookup_host_set(tds_dstr_cstr(&login->routing_address), &login->ip_addrs);
+ 		login->routing_port = 0;
++		/* Added for TTYrant, 2026-12-29: the certificate has to be for the server the first
++		 * one, whose own was checked, sent us on to. */
++		if (!tds_dstr_dup(&login->server_host_name, &login->routing_address)) {
++			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
++			return -TDSEMEM;
++		}
++		tds_dstr_empty(&login->certificate_host_name);
+ 		tds_dstr_free(&login->routing_address);
+ 		if (TDS_FAILED(ret)) {
+ 			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
+@@ -887,6 +896,15 @@
  	tds_put_buf(tds, (const unsigned char *) buf, n, buf_len);
  }
  
@@ -169,7 +187,7 @@
  #define tds_put_login_string(tds, buf, n) do { \
  	TDS_COMPILE_CHECK(range, (n) > 0 && (n) < 256); \
  	tds_put_login_string(tds, buf, (n)); \
-@@ -925,6 +936,9 @@
+@@ -925,6 +943,9 @@
  	/* override lservname field for ASA servers */	
  	const char *lservname = getenv("ASA_DATABASE")? getenv("ASA_DATABASE") : tds_dstr_cstr(&login->server_name);
  
@@ -179,7 +197,7 @@
  	if (strchr(tds_dstr_cstr(&login->user_name), '\\') != NULL) {
  		tdsdump_log(TDS_DBG_ERROR, "NT login not supported using TDS 4.x or 5.0\n");
  		return TDS_FAIL;
-@@ -1143,6 +1157,9 @@
+@@ -1143,6 +1164,9 @@
  		const void *ptr;
  		size_t pos, len, limit;
  	} data_fields[NUM_DATA_FIELDS], *field;
@@ -189,6 +207,19 @@
  
  	tds->out_flag = TDS7_LOGIN;
  
+--- a/src/tds/net.c
++++ b/src/tds/net.c
+@@ -656,7 +656,9 @@
+ 		fds[0].fd = tds_get_s(tds);
+ 		fds[0].events = tds_sel;
+ 		fds[0].revents = 0;
+-		fds[1].fd = tds_wakeup_get_fd(&tds->conn->wakeup);
++		/* Changed for TTYrant, 2026-12-29: only while reading. Only tds_goodread empties it,
++		 * so a cancel during a long send kept tds_goodwrite going around without a pause. */
++		fds[1].fd = (tds_sel & TDSSELREAD) ? tds_wakeup_get_fd(&tds->conn->wakeup) : INVALID_SOCKET;
+ 		fds[1].events = POLLIN;
+ 		fds[1].revents = 0;
+ 		rc = poll(fds, 2, timeout);
 --- a/src/tds/tls.c
 +++ b/src/tds/tls.c
 @@ -1200,7 +1200,9 @@
