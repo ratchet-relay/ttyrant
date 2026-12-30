@@ -324,12 +324,13 @@ struct SQLServerDriverTests {
         let values: [(type: String, values: [String])] = [
             ("float", ["10", "-0.25", "-0", "1e-07", "1.5e+20"]), ("decimal(9,2)", ["10.00", "-0.25"]),
             ("datetime", ["2026-05-06 10:00:00.003", "2026-12-31 00:00:00.000"]), ("smalldatetime", ["2026-05-06 10:00:00"]),
-            ("nvarchar(max)", ["abc\\\ndef", "a\\\r\nb\\\n", "x'\u{301}; select 1 --", "it' + N'x\\\ny' + 'z", long + "\\\n" + long]), ("varchar(max)", ["it's\\\nso"]),
+            ("nvarchar(max)", ["abc\\\ndef", "a\\\r\nb\\\n", "x'\u{301}; select 1 --", "it' + N'x\\\ny' + 'z", long + "\\\n" + long,
+                "a\\\rb", "a\\\r\r\nb", "\\\\\n\n\\\n\\\n", "\\\r\\\r\n\\", String(repeating: "x\\\n", count: 10_000), String(repeating: "x\\\r\n", count: 10_000), String(repeating: "x\\\r", count: 10_000)]), ("varchar(max)", ["it's\\\nso"]),
         ]
         for (type, texts) in values {
             let rows = texts.enumerated().map { "(\($0.offset), \(driver.literal($0.element, type: type)))" }.joined(separator: ", ")
             let result = try await connection.run(
-                "set dateformat dmy; declare @t table (n int, v \(type)); insert @t values \(rows); select v from @t order by n", rowLimit: 10)
+                "set dateformat dmy; declare @t table (n int, v \(type)); insert @t values \(rows); select v from @t order by n", rowLimit: 100)
             let back = try #require(result.last).rows.map { $0[0].map { Array($0.utf8) } }
             #expect(back == texts.map { Array($0.utf8) }, "\(type)")
         }
@@ -489,6 +490,28 @@ struct SQLServerDriverTests {
         #expect(results.count == 1000 && results.last?.rows == [["999"]])
         #expect(results.last?.messages.map(\.text) == ["Only the first 1,000 results are kept. 2,000 more were left out."])
         #expect(try await connection.run("select 7", rowLimit: 1).first?.rows == [["7"]])
+    }
+
+    @Test(arguments: Servers.all) func onlySoManyMessagesAreKept(_ server: String) async throws {
+        let connection = try await connect(server)
+        let running = Task { await failure(connection, "declare @i int = 1; while @i <= 10 print concat('row ', @i)") }
+        try await Task.sleep(for: .seconds(2))
+        connection.cancel()
+        let stopped = try #require(await running.value)
+        #expect(stopped.kind == .canceled && stopped.resultsBefore.count == 1)
+        let said = try #require(stopped.resultsBefore.first).messages
+        #expect(said.count == 1001 && said[0].level == .warning && said[0].text.hasPrefix("Only the first 1,000 messages are kept.") && said[1].text == "row 1")
+        // The next run counts from the start, and errors by themselves. One after those that are left out still fails it.
+        let error = try #require(await failure(connection, """
+            declare @i int = 0; while @i < 2500 begin print 'a'; raiserror('no', 16, 1); set @i += 1 end
+            select 1 a
+            """))
+        #expect(error.message == "no" && error.resultsBefore.last?.rows == [["1"]])
+        let messages = error.resultsBefore.flatMap(\.messages)
+        // The first error is the run's own.
+        #expect(messages.count { $0.text == "a" } == 1000 && messages.count { $0.level == .error } == 999)
+        #expect(messages.filter { $0.level == .warning }.map(\.text) == ["messages", "errors"].map { "Only the first 1,000 \($0) are kept. 1,500 more were left out." })
+        #expect(try await connection.run("print 'b'", rowLimit: 1).first?.messages.map(\.text) == ["b"])
     }
 
     @Test(arguments: Servers.all) func anInsertLeavesOutWhatTheServerFillsIn(_ server: String) async throws {
@@ -740,6 +763,11 @@ struct SQLServerDriverTests {
                 #expect(rows.withLock { $0 } == [[text]])
             }
         }
+        // 20 MB. When each piece was put after a copy of the rest, this took minutes in a debug build.
+        let start = ContinuousClock.now
+        let large = try await connection.run("select top 200000 replicate('x', 90) as a from sys.all_columns a cross join sys.all_columns b for json path", rowLimit: 5)
+        #expect(large.first?.rows.first?.first??.utf8.count == 200_000 * 99 + 1)
+        #expect(ContinuousClock.now - start < .seconds(20))
         #expect(try await connection.run("select 1 a where 1 = 0 for json path", rowLimit: 5).first?.rows.isEmpty == true)
     }
 

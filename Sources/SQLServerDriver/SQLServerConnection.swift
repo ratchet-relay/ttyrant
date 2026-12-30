@@ -14,9 +14,55 @@ final class Said {
         var line: Int
     }
 
-    var messages: [Message] = []
-    /// `reason` is the system's error, or why a certificate was refused.
-    var libraryErrors: [(number: Int32, text: String, reason: Int32)] = []
+    /// The most messages that are kept of a run, and the most errors. A loop can print a million in a second.
+    static let most = 1000
+
+    private(set) var messages: [Message] = []
+    /// How many came since `forget`, with those that were not kept.
+    private var messageCount = 0, errorCount = 0
+    var messagesLeftOut: Int { max(0, messageCount - Self.most) }
+    var errorsLeftOut: Int { max(0, errorCount - Self.most) }
+    /// The last error since `startBatch`, also when it was not kept.
+    private(set) var lastError: Message?
+    private var hasFailed = false
+    /// The first of each number. `reason` is the system's error, or why a certificate was refused.
+    private(set) var libraryErrors: [(number: Int32, text: String, reason: Int32)] = []
+
+    func hear(severity: Int32, _ message: () -> Message) {
+        guard severity > 10 else {
+            messageCount += 1
+            if messageCount <= Self.most { messages.append(message()) }
+            return
+        }
+        errorCount += 1
+        hasFailed = true
+        let error = message()
+        lastError = error
+        if errorCount <= Self.most { messages.append(error) }
+    }
+
+    func hearLibrary(_ number: Int32, _ text: String, reason: Int32) {
+        if !libraryErrors.contains(where: { $0.number == number }) { libraryErrors.append((number, text, reason)) }
+    }
+
+    /// The counts go on, as they are for all batches of a run.
+    func startBatch() {
+        messages = []
+        libraryErrors = []
+        lastError = nil
+        hasFailed = false
+    }
+
+    func forget() {
+        startBatch()
+        (messageCount, errorCount) = (0, 0)
+    }
+
+    /// Whether there was an error since the last time.
+    func takeFailure() -> Bool {
+        defer { hasFailed = false }
+        return hasFailed
+    }
 
     private static let key = "ttyrant.sqlserver.said"
 
@@ -98,15 +144,17 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         dbsetlogintime(10)
         // Without handlers it prints what is said.
         dberrhandle { _, _, number, reason, text, _ in
-            Said.current?.libraryErrors.append((number, text.map { String(cString: $0) } ?? "", reason))
+            Said.current?.hearLibrary(number, text.map { String(cString: $0) } ?? "", reason: reason)
             return Int32(INT_CANCEL)
         }
         dbmsghandle { _, number, _, severity, text, _, procedure, line in
             // Which database and language it is now.
             guard number != 5701, number != 5703 else { return 0 }
-            Said.current?.messages.append(.init(
-                number: number, severity: severity, text: text.map { String(cString: $0) } ?? "",
-                procedure: procedure.map { String(cString: $0) } ?? "", line: Int(line)))
+            Said.current?.hear(severity: severity) {
+                .init(
+                    number: number, severity: severity, text: text.map { String(cString: $0) } ?? "",
+                    procedure: procedure.map { String(cString: $0) } ?? "", line: Int(line))
+            }
             return 0
         }
     }()
@@ -360,6 +408,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         start(stop)
         let batches = SQLServerBatch.batches(in: sql)
         let before = session
+        said.forget()
         var gathered = Gathered()
         var problem: DatabaseError?
         var wasStopped = false
@@ -398,7 +447,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             }
         }
         finish(connection)
-        gathered.sayWhatIsLeftOut()
+        gathered.sayWhatIsLeftOut(messages: said.messagesLeftOut, errors: said.errorsLeftOut)
         var results = gathered.results
 
         leftSomething = mayLeave
@@ -473,11 +522,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             results[results.count - 1].messages += result.messages
         }
 
-        /// With the last one that has rows, which is shown first.
-        mutating func sayWhatIsLeftOut() {
-            guard leftOut > 0, let last = results.lastIndex(where: { !$0.columns.isEmpty }) ?? results.indices.last else { return }
-            results[last].messages.append(ServerMessage(
-                level: .warning, text: "Only the first \(Self.mostResults.formatted()) results are kept. \(leftOut.formatted()) more were left out."))
+        /// With the last one that has rows, which is shown first, and before its own messages, as only a few of those are under a grid.
+        mutating func sayWhatIsLeftOut(messages: Int, errors: Int) {
+            guard let last = results.lastIndex(where: { !$0.columns.isEmpty }) ?? results.indices.last else { return }
+            let all = [(leftOut, Self.mostResults, "results"), (messages, Said.most, "messages"), (errors, Said.most, "errors")]
+            results[last].messages.insert(contentsOf: all.filter { $0.0 > 0 }.map { count, most, what in
+                ServerMessage(level: .warning, text: "Only the first \(most.formatted()) \(what) are kept. \(count.formatted()) more \(count == 1 ? "was" : "were") left out.")
+            }, at: 0)
         }
 
         static func affected(_ count: Int) -> String { "\(count) \(count == 1 ? "row" : "rows") affected" }
@@ -499,8 +550,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             return !userCanceled
         }
         guard isWanted else { return false }
-        said.messages = []
-        said.libraryErrors = []
+        said.startBatch()
         dbfreebuf(connection)
         dbcmd(connection, sql)
         hasFailedUnsaid = false
@@ -520,18 +570,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         var hasResult = false
         /// Whether a statement of it has come to its end.
         var isPastFirst = false
-        /// Why the connection was lost, if it was. Where it is in the batch is only looked for then, as there can be thousands.
-        var lastError: Said.Message?
         /// Messages from before the first result.
         var early: [ServerMessage] = []
 
         /// Whether one of what was said since the last time is an error.
         @discardableResult func listen() -> Bool {
-            var hasFailed = false
             for message in said.takeMessages() {
                 let isError = message.severity > 10
-                hasFailed = hasFailed || isError
-                if isError { lastError = message }
                 if isError, outcome.error == nil {
                     outcome.error = Self.error(message, in: batch)
                     continue
@@ -539,7 +584,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 let told = ServerMessage(level: isError ? .error : .info, text: message.text)
                 if hasResult { gathered.results[gathered.results.count - 1].messages.append(told) } else { early.append(told) }
             }
-            return hasFailed
+            return said.takeFailure()
         }
         func add(_ result: QueryResult) {
             var result = result
@@ -611,7 +656,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if isCanceled {
             outcome.error = dbdead(connection) != 0 ? Self.stoppedAndLost : canceled([])
         } else if dbdead(connection) != 0 {
-            outcome.error = Self.lost(lastError.map { Self.error($0, in: batch) })
+            outcome.error = Self.lost(said.lastError.map { Self.error($0, in: batch) })
         } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) && !Self.isReplaced($0.number) }) {
             outcome.error = DatabaseError(kind: .query, message: failed.text, code: String(failed.number))
         } else if outcome.error == nil, hasFailedUnsaid {
@@ -639,13 +684,15 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     /// All its pieces as the one value they are, and how reading them ended.
     private static func document(_ connection: OpaquePointer) -> ([[String?]], STATUS) {
-        var text: String?
+        var text = "", hasPiece = false
         var status = dbnextrow(connection)
         while status == REG_ROW {
-            text = (text ?? "") + (row(connection, count: 1)[0] ?? "")
+            // In place: a copy for each piece takes time with the square of the size.
+            text.append(row(connection, count: 1)[0] ?? "")
+            hasPiece = true
             status = dbnextrow(connection)
         }
-        return (text.map { [[$0]] } ?? [], status)
+        return (hasPiece ? [[text]] : [], status)
     }
 
     private static let unsaid = DatabaseError(kind: .query, message: "The statement failed, and the server did not say why.")
@@ -719,8 +766,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// Runs statements of the driver's own, which nobody can stop, and gives all their rows.
     private static func ask(_ sql: String, _ connection: OpaquePointer, _ said: Said) throws -> [[String?]] {
         try said.hears {
-            said.messages = []
-            said.libraryErrors = []
+            said.forget()
             dbfreebuf(connection)
             dbcmd(connection, sql)
             dbsqlexec(connection)

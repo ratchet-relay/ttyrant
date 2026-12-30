@@ -85,19 +85,19 @@ public struct SQLServerDriver: DatabaseDriver {
         return Self.quoted(value, prefix: "N")
     }
 
-    /// A backslash at the end of a line joins it to the next, even in a string, so
-    /// the string is broken there. As pieces it would be cut at 8,000 bytes, but for the cast.
+    /// The server drops a backslash at the end of a line with the line end, even in a string. So another such pair
+    /// is written after it, for the server to drop instead. Doubling both is not enough before a return alone, where a
+    /// long text and a short one are read differently. In pieces put together with `+`, a few thousand such
+    /// lines are more than the server can take.
     static func quoted(_ value: String, prefix: String = "") -> String {
-        var pieces: [[UInt8]] = [[]]
-        var isAfterBackslash = false
-        for byte in value.escaping(["'": "''"]).utf8 {
-            if isAfterBackslash, byte == 10 || byte == 13 { pieces.append([]) }
-            pieces[pieces.count - 1].append(byte)
-            isAfterBackslash = byte == 0x5C
+        let escaped = Array(value.escaping(["'": "''"]).utf8)
+        var written: [UInt8] = []
+        written.reserveCapacity(escaped.count + 2)
+        for (index, byte) in escaped.enumerated() {
+            written.append(byte)
+            if byte == 0x5C, index + 1 < escaped.count, [10, 13].contains(escaped[index + 1]) { written += [0x5C, 10] }
         }
-        var literals = pieces.map { "\(prefix)'\(String(decoding: $0, as: UTF8.self))'" }
-        if literals.count > 1 { literals[0] = "cast(\(literals[0]) as \(prefix.lowercased())varchar(max))" }
-        return literals.joined(separator: " + ")
+        return "\(prefix)'\(String(decoding: written, as: UTF8.self))'"
     }
 
     public func wholeValue(of column: String, type: String) -> String { column }

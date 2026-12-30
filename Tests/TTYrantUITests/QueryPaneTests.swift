@@ -146,6 +146,14 @@ import TTYrantKit
         "begin tran\nselect| 1", "sel|ect 1\nbegin transaction", "sel|ect 1\nsave tran a", "if @x = 1 rollback\nselect| 1",
         "alter table t nocheck constraint all\nselect| * from t", "alter table t with check check constraint all\nselect| 1", "alter table t disable trigger all\nselect| 1",
         "sel|ect * from t\nif @@rowcount = 0 print 'none' else delete from t", "sel|ect 1\nif @x = 1 print 'a' else begin delete t end",
+        "sel|ect * from sys.conversation_endpoints\nend conversation '6F9619FF-8B86-D011-B42D-00C04FC964FF' with cleanup",
+        "sel|ect 1\nadd signature to p by certificate c", "sel|ect 1\nadd counter signature to p by certificate c",
+        "alter table t add a int\nadd signature to p by certif|icate c", "sel|ect 1 from t\nadd sensitivity classification to t.a with (label = 'x')",
+        // Nothing need stand between a name, a string or a number and the next word either.
+        "sel|ect * from [orders]delete from [orders]", "sel|ect * from dbo.[orders]delete from t", "sel|ect * from \"orders\"delete from t",
+        "sel|ect * from t where a = 'x'delete from t", "sel|ect * from t where a = 1delete from t", "sel|ect 1.delete from t", "sel|ect.5delete from t",
+        "sel|ect 1edelete from t", "sel|ect 0x1insert t values (1)", "sel|ect $1exec('x')", "sel|ect $ -1.5exec('x')", "sel|ect €1exec('x')", "sel|ect €delete from t",
+        "[p]del|ete from t",
     ])
     func aQueryDoesNotRunWithAChangeBesideIt(script: String) throws {
         #expect(try atCursor(script, .sqlServer) == .partOfBatch)
@@ -155,6 +163,8 @@ import TTYrantKit
         "with a as (select 1 x) update| a set x = 2", "update| t set a = 1 from t join u on t.i = u.i", "delete| t output deleted.i into @d where i = 1",
         "begin| tran", "comm|it tran a", "sel|ect * into n from t union all select * from u", "sp_help| 't'", "sel|ect all a from t",
         "select| a from t order by a offset 0 rows fetch next 5 rows only", "select| a from t union select b from u except select c from v", "update| statistics t",
+        "alter| table t add a int", "alter| table t add signature int, [add] int", "alter| table t add sensitivity int", "end| conversation @h", "add| signature to p by certificate c",
+        "select| case a when 1 then 2 end from t", "select| t.enable, u.[delete], [x].send, t1.a from t", "select| $action, a1delete, @1delete from t",
     ])
     func oneStatementThatChangesSomethingStillRuns(script: String) throws {
         #expect(try sql(script, .sqlServer) != nil)
@@ -249,7 +259,7 @@ import TTYrantKit
         for sql in [
             "select top 2000 * from t", "SELECT DISTINCT TOP (2000) a from t;\nGO", "with c as (select top 5 a from t) select top 2000 * from c",
             "select a from t order by a offset 0 rows fetch next 2000 rows only", "select a from t union all select b from u order by 1 offset 5 rows fetch first (2000) rows only option (recompile)",
-            "select top 2000 [top], 'select' from t -- select top 5", ";with c as (select 1 a) select top 2000 * from c",
+            "select top 2000[top] from t", "select top 2000 [top], 'select' from t -- select top 5", ";with c as (select 1 a) select top 2000 * from c",
         ] { #expect(cap(sql) == asked, "\(sql)") }
         for sql in ["select top 500000 * from t", "select top 10 percent * from t", "select top (@n) * from t", "select top 5 with ties * from t order by a", "select top (10 + 5) a from t"] {
             #expect(cap(sql) == all, "\(sql)")

@@ -209,10 +209,12 @@ enum QueryText {
     }
 
     /// Each word outside of parentheses in lower case, and what is in a pair of them as one, `(5)`.
-    /// None is from a comment, and one from a string or a quoted name is only `_`.
+    /// None is from a comment, and one from a string or a quoted name has nothing of its text.
     private static func outerWords(in sql: String, _ dialect: SQLDialect) -> [String] {
         let bare = String(decoding: bareUnits(sql, dialect), as: UTF16.self) as NSString
-        let regex = try! NSRegularExpression(pattern: #"[\w@#$.]+|[()]"#)
+        // A name has its dots with it, `t.enable`, but `select.5` is two words.
+        let regex = try! NSRegularExpression(
+            pattern: SQLDialect.transactNumber + #"|\.*[\p{L}_@#$][\w@#$]*(?:\.+[\p{L}_@#$][\w@#$]*)*|[\w@#$]+|\x{2}+|[()]"#)
         var words: [String] = []
         var depth = 0
         for match in regex.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
@@ -236,14 +238,24 @@ enum QueryText {
             "while", "writetext",
         ]
         guard let first = words.first else { return true }
+        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
+        /// Two that start a statement only with what follows them. Alone they are in others: `case ... end`, `alter table t add a int`.
+        func startsWithNext(_ index: Int) -> Bool {
+            switch (words[index], word(index + 1)) {
+            case ("end", "conversation"): true
+            case ("add", "sensitivity"): word(index + 2) == "classification"
+            case ("add", "signature"): word(index + 2) == "to"
+            case ("add", "counter"): word(index + 2) == "signature"
+            default: false
+            }
+        }
         // The server takes a routine or a view only as all of its batch.
         if first == "create" || first == "alter", let kind = words.dropFirst().first(where: { $0 != "or" && $0 != "alter" }),
             ["procedure", "proc", "function", "trigger", "view"].contains(kind) { return true }
-        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
         // After `with a as (...)` comes the statement it is for.
         guard let verb = first == "with" ? words.firstIndex(where: starting.contains) : 0 else { return true }
         var needsSet = words[verb] == "update" && word(verb + 1) != "statistics"
-        for index in words.indices.dropFirst(verb + 1) where starting.contains(words[index]) {
+        for index in words.indices.dropFirst(verb + 1) where starting.contains(words[index]) || startsWithNext(index) {
             switch words[index] {
             case "set" where needsSet: needsSet = false
             case "select" where words[verb] == "select" && (["union", "except", "intersect"].contains(word(index - 1))
@@ -258,12 +270,13 @@ enum QueryText {
         return true
     }
 
-    /// The text with a space for each unit of a comment, and `_` for each of a string or a quoted name.
+    /// The text with a space for each unit of a comment, and U+0002 for each of a string or a quoted name:
+    /// neither a space nor a part of a word, as a word can follow one at once.
     private static func bareUnits(_ sql: String, _ dialect: SQLDialect) -> [UInt16] {
         var units = Array(sql.utf16)
         for token in SQLTokenizer.tokens(in: sql, dialect: dialect) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
             for index in token.range.location..<min(NSMaxRange(token.range), units.count) {
-                if token.kind != .comment { units[index] = 0x5F } else if ![10, 13].contains(units[index]) { units[index] = 0x20 }
+                if token.kind != .comment { units[index] = 2 } else if ![10, 13].contains(units[index]) { units[index] = 0x20 }
             }
         }
         return units

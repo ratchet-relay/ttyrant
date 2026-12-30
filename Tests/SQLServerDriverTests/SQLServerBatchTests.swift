@@ -60,7 +60,8 @@ import Testing
         }
         #expect(try !batch("select 1 select 2").isOneQuery && batch("select 1 select 2").onlyReads)
         for sql in ["select 1 delete t", "select * into #t from u", "declare @x int select @x", "with a as (select 1 x) delete a",
-            "select 1; disable trigger r on t", "select 1 close c", "select 1 deallocate c", "select 1; merge t using u on 1 = 1 when matched then delete"] {
+            "select 1; disable trigger r on t", "select 1 close c", "select 1 deallocate c", "select 1; merge t using u on 1 = 1 when matched then delete",
+            "select 1 add signature to p by certificate c", "select 1 end conversation @h", "select 1delete t", "select €1exec p", "select 1 a\u{A0}delete t"] {
             #expect(try !batch(sql).onlyReads, "\(sql)")
         }
         #expect(try !batch("update t set x = 1 where y = 'tran'").mayLeaveSomething)
@@ -87,8 +88,16 @@ import Testing
         }
     }
 
+    /// As the server itself was seen to read them.
+    @Test func aNumberEndsWhereTheServerSaysSo() throws {
+        func words(_ sql: String) throws -> [String] { try #require(SQLServerBatch.batches(in: sql).first).words.map(\.text) }
+        #expect(try words("1delete 1.5delete .5delete 1edelete 1e-5delete") == ["1", "delete", "1.5", "delete", ".5", "delete", "1e", "delete", "1e-5", "delete"])
+        #expect(try words("0xdelete 1execute $1execute €1execute $delete a1delete #1") == ["0xde", "lete", "1e", "xecute", "$1", "execute", "€1", "execute", "$delete", "a1delete", "#1"])
+        #expect(try words("a\u{A0}b\u{3000}c€d é") == ["a", "b", "c", "d", "é"])
+    }
+
     @Test(arguments: [
-        "select 1 commit", "select 1; exec p", "select * into t from u", "delete t", "select 1\nGO\nselect 2", "p", "",
+        "select 1commit", "select $1commit", "select 1 a\u{A0}commit", "select 1 add signature to p by certificate c", "select 1 commit", "select 1; exec p", "select * into t from u", "delete t", "select 1\nGO\nselect 2", "p", "",
         "select next value for s", "select * from openrowset('x', 'y', 'z')", "with a as (select 1 x) update a set x = 2",
         "select 1 rollback begin tran", "select 1\nGO 2", "/* select */ drop table t", "select 1 set implicit_transactions off",
         "[dbo].[purge] with recompile", "\"purge\" with recompile", "-- a\n..[purge] with recompile", ". .[purge] select",
@@ -127,6 +136,33 @@ import Testing
         told.messages = [ServerMessage(text: "a")]
         gathered.add(told)
         #expect(gathered.results.count == 103 && gathered.results[102] == told)
+    }
+
+    /// What is left out takes no memory, and the last error is known, as it can be why the session ended.
+    @Test func onlySoManyMessagesAreHeard() {
+        func message(_ severity: Int32, _ number: Int32) -> Said.Message { .init(number: number, severity: severity, text: "", procedure: "", line: 1) }
+        let said = Said()
+        for number in 1...1500 { said.hear(severity: 0) { message(0, Int32(number)) } }
+        #expect(said.takeMessages().count == 1000 && said.messagesLeftOut == 500 && !said.takeFailure())
+        for number in 1...1001 { said.hear(severity: 16) { message(16, Int32(number)) } }
+        #expect(said.takeMessages().map(\.number) == Array(1...1000) && said.errorsLeftOut == 1 && said.lastError?.number == 1001)
+        #expect(said.takeFailure() && !said.takeFailure())
+        said.startBatch()
+        said.hear(severity: 0) { message(0, 1) }
+        #expect(said.takeMessages().isEmpty && said.messagesLeftOut == 501 && said.lastError == nil)
+        said.forget()
+        said.hear(severity: 0) { message(0, 1) }
+        #expect(said.takeMessages().count == 1 && said.messagesLeftOut == 0)
+
+        var gathered = SQLServerConnection.Gathered()
+        gathered.sayWhatIsLeftOut(messages: 1, errors: 1)
+        var told = QueryResult(status: "Done")
+        told.messages = [ServerMessage(text: "a")]
+        gathered.add(told)
+        gathered.sayWhatIsLeftOut(messages: 500, errors: 1)
+        #expect(gathered.results[0].messages.map(\.text) == [
+            "Only the first 1,000 messages are kept. 500 more were left out.", "Only the first 1,000 errors are kept. 1 more was left out.", "a",
+        ])
     }
 }
 
@@ -221,7 +257,8 @@ import Testing
         #expect(driver.literal("1e-07", type: "float") == "1e-07" && driver.literal("-0.25", type: "decimal(9,2)") == "-0.25")
         #expect(driver.literal("2026-05-06 10:00:00.000", type: "datetime") == "'2026-05-06T10:00:00.000'")
         #expect(driver.literal("2026-05-06 10:00:00", type: "datetime2") == "'2026-05-06 10:00:00'")
-        #expect(driver.literal("a\\\nb\\\r\nc\\d", type: "nvarchar(9)") == "cast(N'a\\' as nvarchar(max)) + N'\nb\\' + N'\r\nc\\d'")
+        #expect(driver.literal("a\\\nb\\\r\nc\\d", type: "nvarchar(9)") == "N'a\\\\\n\nb\\\\\n\r\nc\\d'")
+        #expect(driver.literal("a\\\rb\\", type: "varchar(9)") == "'a\\\\\n\rb\\'")
         #expect(Array(driver.literal("x'\u{301}; drop", type: "nvarchar(9)").utf8) == Array("N'x''\u{301}; drop'".utf8))
         #expect(driver.literal(nil, type: "int") == "NULL" && driver.literal("5", type: "int") == "5")
         #expect(driver.literal("0x0A", type: "varbinary(4)") == "0x0A")

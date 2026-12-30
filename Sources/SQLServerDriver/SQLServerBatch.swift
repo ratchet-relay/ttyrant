@@ -98,28 +98,21 @@ struct SQLServerBatch: Equatable {
     private static func words(in bare: ArraySlice<UInt16>) -> [Word] {
         var words: [Word] = []
         var depth = 0
-        var index = bare.startIndex
-        while index < bare.endIndex {
-            if isWordUnit(bare[index]) {
-                let start = index
-                while index < bare.endIndex, isWordUnit(bare[index]) { index += 1 }
-                words.append(Word(text: String(decoding: bare[start..<index], as: UTF16.self).lowercased(), isNested: depth > 0))
-                continue
+        let text = String(decoding: bare, as: UTF16.self) as NSString
+        for match in wordOrParenthesis.matches(in: text as String, range: NSRange(location: 0, length: text.length)) {
+            switch text.substring(with: match.range) {
+            case "(": depth += 1
+            case ")": depth = max(0, depth - 1)
+            case let word: words.append(Word(text: word.lowercased(), isNested: depth > 0))
             }
-            if bare[index] == 0x28 { depth += 1 }
-            if bare[index] == 0x29 { depth = max(0, depth - 1) }
-            index += 1
         }
         return words
     }
 
+    private static let wordOrParenthesis = try! NSRegularExpression(pattern: SQLDialect.transactNumber + #"|[\w@#$]+|[()]"#)
+
     private static func isSpace(_ unit: UInt16) -> Bool {
         UnicodeScalar(unit).map(Character.init)?.isWhitespace ?? false
-    }
-
-    private static func isWordUnit(_ unit: UInt16) -> Bool {
-        (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122)
-            || [0x5F, 0x24, 0x23, 0x40].contains(unit) || unit > 127
     }
 }
 
@@ -175,7 +168,7 @@ extension SQLServerBatch {
     /// Words that start something other than a query. All but the last are
     /// reserved, so none of them is a bare name.
     private static let changing: Set<String> = [
-        "alter", "backup", "begin", "bulk", "checkpoint", "commit", "create", "dbcc", "declare", "delete", "deny", "drop", "exec",
+        "add", "alter", "backup", "begin", "bulk", "checkpoint", "commit", "create", "dbcc", "declare", "delete", "deny", "drop", "exec",
         "execute", "goto", "grant", "if", "insert", "into", "kill", "merge", "print", "raiserror", "readtext", "reconfigure",
         "restore", "return", "revert", "revoke", "rollback", "save", "set", "setuser", "shutdown", "truncate", "update",
         "updatetext", "use", "waitfor", "while", "writetext", "throw",
