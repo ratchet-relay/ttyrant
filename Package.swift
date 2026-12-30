@@ -113,8 +113,9 @@ let package = Package(
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
         // The library as built and patched here, with the driver's handlers and its reading of values.
-        .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "COpenSSL", "SQLServerDriver"]),
-        .testTarget(name: "SQLServerDriverTests", dependencies: ["SQLServerDriver"]),
+        .testTarget(
+            name: "FreeTDSTests", dependencies: ["CFreeTDS", "COpenSSL", "DatabaseDriver", "SQLServerDriver"], exclude: ["entra-server.py"]),
+        .testTarget(name: "SQLServerDriverTests", dependencies: ["CFreeTDS", "SQLServerDriver"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),
     ],
     swiftLanguageModes: [.v6]

@@ -168,21 +168,23 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         set ansi_nulls, ansi_padding, ansi_warnings, arithabort, concat_null_yields_null, quoted_identifier, ansi_null_dflt_on on;
         set numeric_roundabort, implicit_transactions, cursor_close_on_commit off;
         set textsize 2147483647;
-        select cast(serverproperty('ProductVersion') as varchar(40)), cast(serverproperty('EngineEdition') as int), db_name(), @@options, schema_name()
+        select cast(serverproperty('ProductVersion') as varchar(40)), cast(serverproperty('EngineEdition') as int), db_name(), @@options, schema_name(), suser_sname()
         """
 
     static func connect(_ endpoint: SQLServerEndpoint) async throws -> SQLServerConnection {
-        try await withCheckedThrowingContinuation { continuation in
+        // Asked for each time, as it is not kept.
+        let token = endpoint.signIn == .entra ? try await EntraToken().ask(tenant: endpoint.tenant) : nil
+        return try await withCheckedThrowingContinuation { continuation in
             // Connecting blocks, on the network and on name lookup.
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try SQLServerConnection(endpoint) })
+                continuation.resume(with: Result { try SQLServerConnection(endpoint, token: token) })
             }
         }
     }
 
-    init(_ endpoint: SQLServerEndpoint) throws {
+    init(_ endpoint: SQLServerEndpoint, token: String? = nil) throws {
         self.endpoint = endpoint
-        let opened = try endpoint.open()
+        let opened = try endpoint.open(token: token)
         connection = opened
         let row: [String?]
         do {
@@ -192,7 +194,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             connection = nil
             throw error
         }
-        guard row.count == 5 else {
+        guard row.count == 6 else {
             dbclose(opened)
             connection = nil
             throw DatabaseError(kind: .connection, message: "The server did not say what it is.")
@@ -201,7 +203,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         session.schema = row[4]
         database = row[2]
         isAzureDatabase = row[1] == "5"
-        summary = "\(endpoint.user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
+        let user = endpoint.signIn == .entra ? row[5] ?? "Entra ID" : endpoint.user
+        summary = "\(user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
     }
 
     deinit {

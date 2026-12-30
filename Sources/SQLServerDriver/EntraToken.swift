@@ -1,0 +1,152 @@
+import Darwin
+import DatabaseDriver
+import Foundation
+import os
+
+/// Asks Azure's command-line tool, `az`, for what signs in to a server as the user
+/// `az` is signed in as. It is asked at each connect, as it keeps and renews its own, and
+/// what it answers is never written anywhere or put in an error.
+struct EntraToken: Sendable {
+    /// An app started from the Dock has only the system's folders in its `PATH`.
+    static let places = (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map(String.init)
+        + ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"]
+
+    /// Where to look for `az`, in order.
+    var places = Self.places
+    /// It answers in under a second, or a few when it has to renew what it has.
+    var patience: TimeInterval = 30
+
+    /// Azure SQL's name for itself, in every region of the public cloud.
+    private static let resource = "https://database.windows.net/"
+
+    /// `tenant` is an ID or a domain; the one `az` is set to when nil.
+    func ask(tenant: String?) async throws -> String {
+        guard let az = places.map({ $0 + "/az" }).first(where: FileManager.default.isExecutableFile) else {
+            throw Self.problem(
+                "Signing in with Entra ID needs Azure's command-line tool, az, which was not found.",
+                hint: "Install it with “brew install azure-cli”, then run “az login”.")
+        }
+        var arguments = ["account", "get-access-token", "--resource", Self.resource, "--output", "json", "--only-show-errors"]
+        // In one piece, so that one that starts with a dash is no option.
+        if let tenant { arguments.append("--tenant=\(tenant)") }
+        let said = try await run(az, arguments)
+        if said.status == 0, let token = Self.token(in: said.output) { return token }
+        throw Self.failure(said.errors, tenant: tenant)
+    }
+
+    static func token(in output: Data) -> String? {
+        struct Answer: Decodable { var accessToken: String }
+        guard let token = (try? JSONDecoder().decode(Answer.self, from: output))?.accessToken, !token.isEmpty,
+            // The library sends it byte by byte.
+            token.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
+        else { return nil }
+        return token
+    }
+
+    static func failure(_ errors: String, tenant: String?) -> DatabaseError {
+        let words = errors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        let detail = words.isEmpty ? nil : String(words.prefix(1000))
+        // For no account, one whose sign-in has run out, and one that has to prove itself again.
+        if words.contains("az login") {
+            let command = tenant.map { "az login --tenant \($0)" } ?? "az login"
+            return problem("The az command is not signed in to Azure, or has to sign in again.", detail: detail, hint: "Run “\(command)” in a terminal, then connect again.")
+        }
+        return problem("The az command gave no sign-in for Azure SQL.", detail: detail)
+    }
+
+    private static func problem(_ message: String, detail: String? = nil, hint: String? = nil) -> DatabaseError {
+        var error = DatabaseError(kind: .connection, message: message)
+        error.detail = detail
+        error.hint = hint
+        return error
+    }
+
+    // MARK: Running it
+
+    private struct Said: Sendable {
+        var status: Int32
+        var output: Data
+        var errors: String
+    }
+
+    /// Canceling the task ends it.
+    private func run(_ program: String, _ arguments: [String]) async throws -> Said {
+        let process = OSAllocatedUnfairLock<(running: Process?, isCanceled: Bool)>(uncheckedState: (nil, false))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(with: Result { try runBlocking(program, arguments, process) })
+                }
+            }
+        } onCancel: {
+            process.withLockUnchecked {
+                $0.isCanceled = true
+                if let running = $0.running, running.isRunning { running.terminate() }
+            }
+        }
+    }
+
+    private func runBlocking(
+        _ program: String, _ arguments: [String], _ shared: OSAllocatedUnfairLock<(running: Process?, isCanceled: Bool)>
+    ) throws -> Said {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("TTYRANT_") }
+        // It starts with `env bash`, and may look for its Python.
+        environment["PATH"] = places.joined(separator: ":")
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        let output = Pipe(), errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        let hasEnded = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in hasEnded.signal() }
+
+        try shared.withLockUnchecked {
+            guard !$0.isCanceled else { throw CancellationError() }
+            do {
+                try process.run()
+            } catch {
+                throw Self.problem("The az command could not be started: \(error.localizedDescription)")
+            }
+            $0.running = process
+        }
+        // Read while it runs, or a full pipe would stop it. On this thread: with many busy, another may come too late.
+        var said = [Data(), Data()]
+        var open = [output, errors].map { pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0) }
+        for end in open { _ = fcntl(end.fd, F_SETFL, fcntl(end.fd, F_GETFL) | O_NONBLOCK) }
+        /// Takes what is there now. A closed end is left out from then on.
+        func read() {
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            for index in open.indices where open[index].fd >= 0 {
+                var count = Darwin.read(open[index].fd, &buffer, buffer.count)
+                while count > 0 {
+                    said[index].append(contentsOf: buffer[..<count])
+                    count = Darwin.read(open[index].fd, &buffer, buffer.count)
+                }
+                if count == 0 || (errno != EAGAIN && errno != EINTR) { open[index].fd = -1 }
+            }
+        }
+        let deadline = DispatchTime.now() + patience
+        var isOver = false
+        while !isOver, DispatchTime.now() < deadline {
+            if open.contains(where: { $0.fd >= 0 }) {
+                poll(&open, nfds_t(open.count), 50)
+                // Asked before the reading, so that all it wrote is read. What it
+                // started, and left running, can hold the pipes open.
+                isOver = hasEnded.wait(timeout: .now()) == .success
+                read()
+            } else {
+                isOver = hasEnded.wait(timeout: deadline) == .success
+            }
+        }
+        guard isOver else {
+            kill(process.processIdentifier, SIGKILL)
+            throw Self.problem("The az command did not answer within \(Int(patience)) seconds.", hint: "Try “az account get-access-token --resource \(Self.resource) --query expiresOn” in a terminal.")
+        }
+        if shared.withLockUnchecked({ $0.isCanceled }) { throw CancellationError() }
+        return Said(status: process.terminationStatus, output: said[0], errors: String(decoding: said[1], as: UTF8.self))
+    }
+}
