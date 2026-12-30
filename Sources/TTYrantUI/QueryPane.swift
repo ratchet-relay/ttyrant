@@ -76,7 +76,9 @@ final class QueryPane: NSObject, Pane {
     /// What the server said in all of `results`.
     private var said: [ServerMessage] = []
     /// The error of the last run, as the line under the grid says it until a result is picked.
-    private var failure: String?
+    private var failure: [QueryText.Part]?
+    /// Whether the last run has anything to read besides its rows and counts.
+    private var hasMessages = false
     /// How the last run ended, and what the line under the grid said of it
     /// then, for the card under the tab. Set only where a run ends: the line
     /// changes again when another of its results is picked. Nil once the
@@ -168,7 +170,7 @@ final class QueryPane: NSObject, Pane {
     private var isPlanning = false
     private var resultsTable: StackedView?
     private let resultPicker = NSPopUpButton()
-    private let footer = NSTextField(wrappingLabelWithString: "")
+    let footer = StatusText()
     private let statusLabel = NSTextField(labelWithString: "")
     /// Turns while a run has gone on longer than a second.
     private let spinner = NSProgressIndicator()
@@ -359,10 +361,9 @@ final class QueryPane: NSObject, Pane {
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
         exportButton.style(text: text)
-        for label in [footer, statusLabel] {
-            label.font = appearance.appFont
-            label.textColor = text.withAlphaComponent(0.7)
-        }
+        statusLabel.font = appearance.appFont
+        statusLabel.textColor = text.withAlphaComponent(0.7)
+        footer.apply(font: appearance.appFont, text: text.withAlphaComponent(0.7))
         connectionField.font = appearance.font
         showTarget()
     }
@@ -565,12 +566,11 @@ final class QueryPane: NSObject, Pane {
             guard !Task.isCancelled, let error = error as? DatabaseError, error.kind != .canceled else {
                 return say(error is DatabaseError || error is CancellationError ? "Canceled." : String(describing: error))
             }
-            let text = QueryText.describe(error, in: sql, after: before)
-            say(text)
+            show([], error: error, sql: sql, after: before, elapsed: .zero)
             mark(error, in: sql, after: before)
             // What the tab's session has and the plan's connection lacks may be why.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
-                say(text + "\n" + PlanText.unseenNote(unseen))
+                show([], error: error, sql: sql, after: before, note: PlanText.unseenNote(unseen), elapsed: .zero)
             }
         }
     }
@@ -615,13 +615,15 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// Whether the last run has both, so that there is something to switch to.
-    private var hasRowsAndMessages: Bool { results.contains { !$0.columns.isEmpty } && !said.isEmpty }
+    private var hasRowsAndMessages: Bool { results.contains { !$0.columns.isEmpty } && hasMessages }
 
     /// Puts the last run's messages there, and shows its rows, or the messages when it has none.
-    private func showMessages(_ messages: RunMessages) {
+    private func showMessages(_ messages: RunMessages, error: DatabaseError? = nil) {
         said = results.flatMap(\.messages)
-        self.messages.show(said.isEmpty ? RunMessages() : messages, hasPlaces: editor.version == ranVersion)
-        viewSwitch.selectedSegment = said.isEmpty || hasRowsAndMessages ? 0 : 1
+        // An error is there in full, as the line under the grid has only its start. A plain stop has no more to say.
+        hasMessages = !said.isEmpty || error.map { $0.kind != .canceled || $0.rolledBackBefore } ?? false
+        self.messages.show(hasMessages ? messages : RunMessages(), hasPlaces: editor.version == ranVersion)
+        viewSwitch.selectedSegment = !hasMessages || hasRowsAndMessages ? 0 : 1
     }
 
     /// Goes to the place of an error among the messages, and marks it.
@@ -633,6 +635,11 @@ final class QueryPane: NSObject, Pane {
         editor.setSelectedRange(NSRange(location: place.location, length: 0))
         editor.scrollRangeToVisible(mark)
         editor.window?.makeFirstResponder(editor)
+    }
+
+    private func openMessages() {
+        viewSwitch.selectedSegment = 1
+        viewSwitched()
     }
 
     @objc private func viewSwitched() {
@@ -956,11 +963,13 @@ final class QueryPane: NSObject, Pane {
         }
     }
 
-    private func show(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, elapsed: Duration) {
+    private func show(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, note: String? = nil, elapsed: Duration) {
+        // It is over: the ticker is not to say otherwise.
+        waiting = nil
         self.results = results
         self.elapsed = elapsed
-        showMessages(RunMessages(results, error: error, sql: sql, after: before))
-        failure = error.map { QueryText.footer($0, in: sql, after: before, messages: hasRowsAndMessages ? said : []) }
+        showMessages(RunMessages(results, error: error, sql: sql, after: before, note: note), error: error)
+        failure = error.map { QueryText.footer($0, in: sql, after: before, messages: said) }
         // All at once: `addItem(withTitle:)` looks through the ones there are, which takes seconds for a loop's results.
         resultPicker.menu?.items = results.enumerated().map { number, result in
             NSMenuItem(title: "\(number + 1). \(QueryText.count(result))", action: nil, keyEquivalent: "")
@@ -991,18 +1000,13 @@ final class QueryPane: NSObject, Pane {
     private func sayResults() {
         if let failure { return say(failure) }
         guard let result = pickedResult else { return say("Nothing came back · \(QueryText.time(elapsed))") }
-        // With no rows, the messages are all in sight.
-        say(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: hasRowsAndMessages ? said : []))
+        say(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said))
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
         // Stopping a query is the user's doing, not a failure.
-        let outcome: TabCard.Run = (error as? DatabaseError)?.kind == .canceled ? .canceled : .failed
-        defer { lastRun = (footer.stringValue, outcome) }
-        guard let error = error as? DatabaseError else {
-            say(String(describing: error))
-            return
-        }
+        let error = error as? DatabaseError ?? DatabaseError(kind: .query, message: String(describing: error))
+        lastRun = (QueryText.describe(error, in: sql, after: before), error.kind == .canceled ? .canceled : .failed)
         // What ran before the statement that failed still has its results.
         show(error.resultsBefore, error: error, sql: sql, after: before, elapsed: elapsed)
         if error.kind == .connection, connection != nil {
@@ -1036,8 +1040,12 @@ final class QueryPane: NSObject, Pane {
     private func clearErrorMark() { editor.setProblems([], from: Self.running) }
 
     /// The line under the grid.
-    private func say(_ text: String) {
-        footer.stringValue = text
+    private func say(_ text: String) { say([.init(text: text)]) }
+
+    private func say(_ parts: [QueryText.Part]) {
+        footer.show(parts)
+        let leadsToMessages = hasRowsAndMessages && viewSwitch.selectedSegment == 0 && waiting == nil
+        footer.onClick = leadsToMessages ? { [weak self] in self?.openMessages() } : nil
         relayoutBottom()
     }
 
@@ -1603,8 +1611,6 @@ final class QueryPane: NSObject, Pane {
         resultPicker.target = self
         resultPicker.action = #selector(resultPicked)
         resultPicker.setContentHuggingPriority(.required, for: .horizontal)
-        footer.maximumNumberOfLines = QueryText.footerLines
-        footer.isSelectable = true
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.alignment = .right

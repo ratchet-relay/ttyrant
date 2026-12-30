@@ -217,40 +217,49 @@ import TTYrantKit
         }
     }
 
+    private func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration, messages: [ServerMessage] = []) -> String {
+        QueryText.line(QueryText.footer(result, cap: cap, elapsed: elapsed, messages: messages))
+    }
+
+    private func footer(_ error: DatabaseError, in sql: String, after before: String, messages: [ServerMessage] = []) -> String {
+        QueryText.line(QueryText.footer(error, in: sql, after: before, messages: messages))
+    }
+
     @Test func theFooterSaysWhatCameBack() {
         let rows = QueryResult(columns: [.init(name: "a", typeName: "int4")], rows: [["1"]], status: "SELECT 1")
         let byDefault = RowCap(count: 10, reason: .byDefault(maxRows: 100))
-        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .milliseconds(12)) == "1 row · 12 ms")
+        #expect(footer(rows, cap: byDefault, elapsed: .milliseconds(12)) == "1 row · 12 ms")
         var cut = rows
         cut.rows = Array(repeating: ["1"], count: 10)
         cut.isCutShort = true
         #expect(
-            QueryText.footer(cut, cap: byDefault, elapsed: .seconds(2))
+            footer(cut, cap: byDefault, elapsed: .seconds(2))
                 == "10 rows, stopped at the default of 10; end the query in a LIMIT to see up to 100 · 2.00 s")
         #expect(
-            QueryText.footer(cut, cap: RowCap(count: 10, reason: .maximum), elapsed: .seconds(2))
+            footer(cut, cap: RowCap(count: 10, reason: .maximum), elapsed: .seconds(2))
                 .hasPrefix("10 rows, stopped at the maximum of 10, set in Settings, Databases"))
         cut.skippedRest = true
         #expect(
-            QueryText.footer(cut, cap: RowCap(count: 10, reason: .query), elapsed: .seconds(2))
+            footer(cut, cap: RowCap(count: 10, reason: .query), elapsed: .seconds(2))
                 == "10 rows, stopped at the query's LIMIT of 10; any statements after it did not run · 2.00 s")
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
-        #expect(QueryText.footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+        #expect(footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
 
-        // What the server said is only counted.
-        let said = [ServerMessage(text: "one\ntwo"), .init(text: "three"), .init(level: .warning, text: "w"), .init(level: .error, text: "e")]
-        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .milliseconds(1500), messages: said) == "1 row · 1.50 s\n2 messages, 1 warning, 1 error")
-        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .milliseconds(1500), messages: [said[0]]).hasSuffix("\n1 message"))
-        let failed = DatabaseError(kind: .query, message: "oops", position: 1)
-        #expect(QueryText.footer(failed, in: "x", after: "") == "oops\nAt line 1, column 1.")
-        #expect(QueryText.footer(failed, in: "x", after: "", messages: said) == "oops\nAt line 1, column 1.\n2 messages, 1 warning, 1 error")
-        // The count has room under an error of any length.
-        let long = DatabaseError(kind: .query, message: Array(repeating: "x", count: 20).joined(separator: "\n"))
-        let lines = QueryText.footer(long, in: "x", after: "", messages: [said[0]]).split(separator: "\n")
-        #expect(lines.count == QueryText.footerLines && lines.last == "1 message")
+        // What the server said is only counted, but for what must not be missed, which is first.
+        var said = [ServerMessage(text: "one\ntwo"), .init(text: "three"), .init(level: .warning, text: "w"), .init(level: .error, text: "e")]
+        #expect(footer(rows, cap: byDefault, elapsed: .milliseconds(1500), messages: said) == "1 row · 1.50 s · 2 messages, 1 warning, 1 error")
+        said = [said[0], .init(level: .warning, text: "long", notice: "Left open"), .init(level: .warning, text: "long", notice: "Left open")]
+        #expect(footer(rows, cap: byDefault, elapsed: .milliseconds(1500), messages: said) == "Left open · 1 row · 1.50 s · 1 message")
+        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .zero, messages: said).map(\.kind) == [.notice, .plain, .plain, .plain])
+        // An error is one line too: the rest of it is with the messages.
+        var failed = DatabaseError(kind: .query, message: "oops\n  more", detail: "d", hint: "h", position: 1)
+        #expect(footer(failed, in: "x", after: "a\n") == "oops · more Line 2")
+        failed.rolledBackBefore = true
+        #expect(footer(failed, in: "x", after: "", messages: said) == "Earlier statements rolled back · Left open · oops · more Line 1 · 1 message")
+        #expect(footer(DatabaseError(kind: .canceled, message: "x", position: 1), in: "x", after: "") == "Canceled.")
         var stopped = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]], isCutShort: true)
         stopped.mayHaveSkippedRest = true
-        #expect(QueryText.footer(stopped, cap: byDefault, elapsed: .seconds(2)).contains("; any statements after it may not have run"))
+        #expect(footer(stopped, cap: byDefault, elapsed: .seconds(2)).contains("; any statements after it may not have run"))
     }
 
     @Test func anExplicitLimitSetsTheRowCapUpToTheMaximum() {

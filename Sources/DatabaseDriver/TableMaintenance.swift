@@ -44,10 +44,13 @@ public struct ServerMessage: Equatable, Sendable {
     public var text: String
     /// Where in the text that was run it points, as `DatabaseError.position` does.
     public var position: Int?
+    /// It in a few words, for one that is not to be missed: `Transaction left open`.
+    public var notice: String?
 
-    public init(level: Level = .info, text: String, position: Int? = nil) {
+    public init(level: Level = .info, text: String, position: Int? = nil, notice: String? = nil) {
         self.level = level
         self.text = text
         self.position = position
+        self.notice = notice
     }
 }

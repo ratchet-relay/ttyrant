@@ -15,8 +15,8 @@ struct RunMessages: Equatable {
 
     init() {}
 
-    /// `error` is what ended the run, and `before` what the editor has before `sql`.
-    init(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String) {
+    /// `error` is what ended the run, `before` what the editor has before `sql`, and `note` what the app adds at the end.
+    init(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, note: String? = nil) {
         let positions = results.flatMap(\.messages).compactMap(\.position) + [error?.position].compactMap { $0 }
         let places = Self.places(of: Set(positions), in: sql, after: before)
         let last = error.map {
@@ -47,6 +47,7 @@ struct RunMessages: Equatable {
             result.messages.dropFirst(result.messagesBefore).forEach(add)
         }
         if !isLastIn, let last { lines.append(last) }
+        if let note { lines.append(Line(kind: .message, text: note)) }
     }
 
     /// Finds all of them in one pass, as a script can be large and fail a thousand times.

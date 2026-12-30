@@ -500,12 +500,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             throw problem
         }
         if wasStopped, lostTransaction, let last = results.indices.last, !ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
-            results[last].messages.append(ServerMessage(level: .warning, text: "Stopping at the row limit rolled back the open transaction."))
+            results[last].messages.append(ServerMessage(
+                level: .warning, text: "Stopping at the row limit rolled back the open transaction.", notice: "Transaction rolled back"))
         }
         // Without a COMMIT in it, the script was going to leave it open.
         if wasStopped, session.transactions > before.transactions, let last = results.indices.last, ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
             results[last].messages.append(ServerMessage(
-                level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back."))
+                level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back.", notice: "Transaction left open"))
         }
         return results.isEmpty ? [QueryResult(status: "Done")] : results
     }

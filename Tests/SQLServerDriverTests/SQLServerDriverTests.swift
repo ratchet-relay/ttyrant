@@ -280,6 +280,7 @@ struct SQLServerDriverTests {
         let connection = try await connect(server)
         let cut = try await connection.run("begin tran; \(many); commit", rowLimit: 5)
         #expect(cut.last?.messages.last?.text.contains("left a transaction open") == true)
+        #expect(cut.last?.messages.last?.notice == "Transaction left open")
         #expect(await connection.isInTransaction())
         // One the script does not end is the user's to leave open.
         let open = try await connection.run("rollback\nGO\nbegin tran; \(many)", rowLimit: 5)

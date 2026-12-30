@@ -206,11 +206,13 @@ private struct FakeServer: DatabaseDriver {
         #expect(!pane.messages.scrollView.isHidden)
         await run("rows", in: pane)
         #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
-        // An error with no results before it leaves none of the last run's.
+        // An error with no results before it is there in full, with none of the last run's. Under it is one line.
+        let height = pane.footer.fittingSize.height
         await run("print", in: pane)
         await run("schema sales", in: pane)
         await run("orders", in: pane)
-        #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+        #expect(!pane.messages.scrollView.isHidden && pane.messages.text == "no orders\nAt line 1, column 1.")
+        #expect(pane.footer.stringValue == "no orders Line 1" && pane.footer.onClick == nil && pane.footer.fittingSize.height == height)
     }
 
     /// Rows and messages of one run are both there, and an error leads to its place.
@@ -233,8 +235,12 @@ private struct FakeServer: DatabaseDriver {
         pick(1)
         #expect(!pane.messages.scrollView.isHidden && height != nil && barHeight() == height)
         #expect(pane.messages.text == (["1 row"] + (1...12).map { "step \($0)" } + ["bad", "At line 1, column 3.", "2 rows affected"]).joined(separator: "\n"))
+        #expect(pane.footer.onClick == nil)
         pick(0)
         #expect(pane.messages.scrollView.isHidden)
+        // The line under the grid leads there too.
+        pane.footer.onClick?()
+        #expect(!pane.messages.scrollView.isHidden && pane.viewSwitch.selectedSegment == 1)
 
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         #expect(link(at: "step 1") == nil)

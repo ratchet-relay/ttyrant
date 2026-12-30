@@ -117,37 +117,58 @@ enum QueryText {
         return "\(result.rows.count.formatted()) \(result.rows.count == 1 ? "row" : "rows")"
     }
 
-    /// The line under the grid for one result, and one for how much the server said in the run.
-    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration, messages: [ServerMessage] = []) -> String {
+    /// One part of the line under the grid.
+    struct Part: Equatable {
+        enum Kind: Equatable { case plain, notice, error }
+        var kind = Kind.plain
+        var text: String
+    }
+
+    /// The line as text, on one line whatever is in its parts.
+    static func line(_ parts: [Part]) -> String { parts.map { oneLine($0.text) }.joined(separator: " · ") }
+
+    static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The line under the grid for one result of a run that said `messages`. What must not be missed is first, as the end can be cut off.
+    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration, messages: [ServerMessage] = []) -> [Part] {
         var text = count(result)
         if !result.columns.isEmpty {
             if result.isCutShort { text += ", " + cap.stopped }
             if result.skippedRest { text += "; any statements after it did not run" }
             if result.mayHaveSkippedRest { text += "; any statements after it may not have run" }
         }
-        return ([text + " · " + time(elapsed)] + tally(messages)).joined(separator: "\n")
+        return notices(messages) + [Part(text: text), Part(text: time(elapsed))] + tally(messages)
     }
 
-    /// The same for an error, which `messages` does not have.
-    static func footer(_ error: DatabaseError, in sql: String, after before: String, messages: [ServerMessage] = []) -> String {
-        let text = describe(error, in: sql, after: before)
-        let tally = tally(messages)
-        guard !tally.isEmpty else { return text }
-        // The rest of a long one is with the messages.
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-        return (lines.prefix(footerLines - 1) + tally).joined(separator: "\n")
+    /// The same for an error, which `messages` does not have. The rest of what the server said of it is with the messages.
+    static func footer(_ error: DatabaseError, in sql: String, after before: String, messages: [ServerMessage] = []) -> [Part] {
+        let undone = error.rolledBackBefore ? [Part(kind: .notice, text: "Earlier statements rolled back")] : []
+        var said = Part(text: "Canceled.")
+        if error.kind != .canceled {
+            said = Part(kind: .error, text: error.message)
+            if let position = error.position, position >= 1,
+                let (line, _) = lineAndColumn(before.unicodeScalars.count + position, in: before + sql) { said.text += " Line \(line)" }
+        }
+        return undone + notices(messages) + [said] + tally(messages)
     }
 
-    /// The most lines under the grid.
-    static let footerLines = 9
+    /// Each once.
+    private static func notices(_ messages: [ServerMessage]) -> [Part] {
+        messages.compactMap(\.notice).reduce(into: [Part]()) { parts, text in
+            if !parts.contains(where: { $0.text == text }) { parts.append(Part(kind: .notice, text: text)) }
+        }
+    }
 
-    /// `12 messages, 1 warning, 2 errors`, or nothing for none.
-    private static func tally(_ messages: [ServerMessage]) -> [String] {
+    /// `12 messages, 1 warning, 2 errors`, without those that have a notice, or nothing for none.
+    private static func tally(_ messages: [ServerMessage]) -> [Part] {
+        let messages = messages.filter { $0.notice == nil }
         let errors = messages.count { $0.level == .error }
         let warnings = messages.count { $0.level == .warning || $0.level == .denied }
         let parts = [(messages.count - errors - warnings, "message"), (warnings, "warning"), (errors, "error")]
             .filter { $0.0 > 0 }.map { "\($0.formatted()) \($1)\($0 == 1 ? "" : "s")" }
-        return parts.isEmpty ? [] : [parts.joined(separator: ", ")]
+        return parts.isEmpty ? [] : [Part(text: parts.joined(separator: ", "))]
     }
 
     /// How many rows a run of `sql` may bring back: the LIMIT it ends in, or its TOP,
