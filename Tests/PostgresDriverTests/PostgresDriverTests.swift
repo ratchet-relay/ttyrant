@@ -72,7 +72,8 @@ private final class TestServer: Sendable {
         // Each connection's process keeps up to max_files_per_process files open, 1000 unless
         // told otherwise. With all the tests connected at once that is more than a CI machine
         // has for the whole system, and connections drop. 64 is the least the server takes.
-        let options = "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -c max_files_per_process=64"
+        // The tests have about 100 connections open at once, which is all it takes unless told otherwise.
+        let options = "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -c max_files_per_process=64 -c max_connections=300"
 
         // Another process can take the port before the server does.
         var port = ""
