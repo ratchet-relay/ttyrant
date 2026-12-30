@@ -256,6 +256,15 @@ public protocol DatabaseConnection: Sendable {
     /// sets it again on a new connection. Throws when the schema is not there.
     func setSchema(_ name: String) async throws
 
+    /// The schemas unqualified names are looked for in, in their order, as
+    /// the session has them now; nil when there are none or it cannot be
+    /// asked now.
+    func schemaPath() async -> [String]?
+
+    /// As `setSchema`, for the schemas of another session's `schemaPath`,
+    /// which go first in that order. A driver may take the first only.
+    func setSchemas(_ names: [String]) async throws
+
     /// The database the session is on now, which a statement can have
     /// changed since it connected to `database`.
     func currentDatabase() async -> String?
@@ -295,6 +304,10 @@ extension DatabaseConnection {
         changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
     ) async throws {}
     public func setSchema(_ name: String) async throws {}
+    public func schemaPath() async -> [String]? { await currentSchema().map { [$0] } }
+    public func setSchemas(_ names: [String]) async throws {
+        if let first = names.first { try await setSchema(first) }
+    }
     public func restrict(to limits: ReadLimits) async throws { throw Self.cannotLook }
     public func statistics(of table: CatalogObject) async throws -> TableStatistics { throw Self.cannotLook }
     public func tables(inSchema schema: String?) async throws -> TableList { throw Self.cannotLook }

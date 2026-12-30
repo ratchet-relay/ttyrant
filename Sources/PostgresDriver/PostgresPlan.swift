@@ -13,13 +13,15 @@ extension PostgresConnection {
     /// to put the schema chosen in front of the search path.
     var limitSettings: String {
         guard let limits else { return "" }
-        let path = lookingSchema.map {
-            """
-            ; select pg_catalog.set_config('search_path', pg_catalog.concat_ws(', ', pg_catalog.quote_ident(\(Self.literal($0))),
+        let first = lookingSchemas.map { "pg_catalog.quote_ident(\(Self.literal($0)))" }.joined(separator: ", ")
+        let path =
+            first.isEmpty
+            ? ""
+            : """
+            ; select pg_catalog.set_config('search_path', pg_catalog.concat_ws(', ', \(first),
                 nullif(pg_catalog.current_setting('search_path'), '')), true)
             """
-        }
-        return "; " + Self.timeSettings(limits) + (path ?? "")
+        return "; " + Self.timeSettings(limits) + path
     }
 
     private static func timeSettings(_ limits: ReadLimits) -> String {
@@ -307,7 +309,7 @@ enum PostgresPlan {
             throw DatabaseError(kind: .query, message: "The server's plan could not be read.")
         }
         // More than one where a rule rewrites the statement.
-        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map(step) }
+        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map { step($0, timesRun: 1) } }
     }
 
     /// What has a field of its own in a step.
@@ -315,16 +317,33 @@ enum PostgresPlan {
         "Node Type", "Relation Name", "Schema", "Index Name", "Total Cost", "Plan Rows", "Plans",
     ]
 
-    private static func step(_ node: [String: Any]) -> QueryPlan.Step {
+    /// What keeps the rows of its first run, so that a later run costs far
+    /// less than its cost says. One that depends on the loop's row is filled
+    /// again, which the plan does not say: it is then counted too low.
+    private static let keepsRows: Set = ["Materialize", "Memoize", "Hash"]
+
+    /// A loop runs its inner side once for each row of its outer side, and
+    /// the server gives that side, and all inside it, the cost of one run.
+    private static func step(_ node: [String: Any], timesRun: Double) -> QueryPlan.Step {
         let name = node["Node Type"] as? String ?? ""
+        let inside = node["Plans"] as? [[String: Any]] ?? []
+        let outerRows = inside.first { $0["Parent Relationship"] as? String == "Outer" }
+            .flatMap { ($0["Plan Rows"] as? NSNumber)?.doubleValue }
+        func times(_ inner: [String: Any]) -> Double {
+            let relationship = inner["Parent Relationship"] as? String
+            // An `InitPlan` too is run once, and its result kept.
+            if relationship == "InitPlan" || keepsRows.contains(inner["Node Type"] as? String ?? "") { return 1 }
+            guard name == "Nested Loop", relationship == "Inner", let outerRows else { return timesRun }
+            return timesRun * max(outerRows, 1)
+        }
         return QueryPlan.Step(
             role(name, node), name: name, table: node["Relation Name"] as? String, schema: node["Schema"] as? String,
             index: node["Index Name"] as? String, cost: (node["Total Cost"] as? NSNumber)?.doubleValue,
-            rowCount: (node["Plan Rows"] as? NSNumber)?.doubleValue,
+            rowCount: (node["Plan Rows"] as? NSNumber)?.doubleValue, timesRun: timesRun > 1 ? timesRun : nil,
             details: node.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 self.text(value).map { .init(key, $0) }
             },
-            steps: (node["Plans"] as? [[String: Any]] ?? []).map(step))
+            steps: inside.map { step($0, timesRun: times($0)) })
     }
 
     private static func role(_ name: String, _ node: [String: Any]) -> QueryPlan.Step.Role {

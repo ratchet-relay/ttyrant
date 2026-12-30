@@ -512,12 +512,22 @@ final class QueryPane: NSObject, Pane {
         }
         wait(for: "Planning…")
         let target = target
+        // Every schema the session looks in, not only the first, unless the
+        // tab was pointed at another schema or server since. Not asked for
+        // long: a session that is gone does not answer.
+        var schemas = target.schema.map { [$0] } ?? []
+        if driver.hasSchemas, let connection, let key = try? connectionKey(driver, target), connectedTo == key,
+            let path = await answer(within: .seconds(2), { await connection.schemaPath() }) ?? nil,
+            target.schema == nil || target.schema == sessionSchema {
+            schemas = path
+        }
         do {
+            try Task.checkCancellation()
             let opened = try await driver.open(try await connectionSettings(driver, target))
             let plan: QueryPlan
             do {
                 try await opened.restrict(to: ReadLimits())
-                if let schema = target.schema, driver.hasSchemas { try await opened.setSchema(schema) }
+                if driver.hasSchemas, !schemas.isEmpty { try await opened.setSchemas(schemas) }
                 plan = try await opened.plan(sql, values: [])
             } catch {
                 await opened.close()
@@ -552,9 +562,14 @@ final class QueryPane: NSObject, Pane {
     /// there is none, or it does not answer in time.
     private func reasonToStayOpen(within limit: Duration) async -> String? {
         guard let connection else { return nil }
-        let answers = AsyncStream<String?> { answers in
+        return await answer(within: limit) { await connection.reasonToStayOpen() } ?? nil
+    }
+
+    /// What a session says, or nil when it does not say in time.
+    private func answer<T: Sendable>(within limit: Duration, _ ask: @escaping @Sendable () async -> T) async -> T? {
+        let answers = AsyncStream<T> { answers in
             Task {
-                answers.yield(await connection.reasonToStayOpen())
+                answers.yield(await ask())
                 answers.finish()
             }
             Task {
@@ -562,9 +577,9 @@ final class QueryPane: NSObject, Pane {
                 answers.finish()
             }
         }
-        var reason: String?
-        for await answer in answers { reason = answer }
-        return reason
+        var last: T?
+        for await answer in answers { last = answer }
+        return last
     }
 
     private func show(_ plan: QueryPlan, unseen: String?) {

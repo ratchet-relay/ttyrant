@@ -51,6 +51,36 @@ import Testing
         #expect(lines[0].lines[0].lines[0].share == 10.0 / 9000)
     }
 
+    /// The inner side of a loop has the cost of one run of many.
+    @Test func aStepRunManyTimesHasABarForAllOfThem() {
+        let inner = QueryPlan.Step(.indexLookup, name: "Index Scan", cost: 8.44, timesRun: 1200)
+        let lines = PlanLine.lines(of: QueryPlan(steps: [
+            .init(.join, name: "Nested Loop", cost: 10500, steps: [.init(.scan, name: "Seq Scan", cost: 22), inner])
+        ]))
+        #expect(lines[0].lines[1].share == 8.44 * 1200 / 10500)
+        #expect(lines[0].lines[0].share == 22.0 / 10500)
+        #expect(PlanText.costHelp(inner).hasPrefix("8.44 each time it runs, about 1,200 times."))
+        #expect(PlanText.costHelp(.init(.scan, name: "Seq Scan", cost: 22)) == "22. The bar is against the largest cost in this plan.")
+        #expect(PlanText.costHelp(.init(.other, name: "Result")) == "")
+    }
+
+    /// Those inside a limit cost more, for all their runs, than the plan does.
+    @Test func barsInsideALoopThatStopsEarlyStayInProportion() {
+        let lines = PlanLine.lines(of: QueryPlan(steps: [
+            .init(.join, name: "Nested Loop", cost: 11000, steps: [
+                .init(.other, name: "Limit", cost: 28, timesRun: 400, steps: [
+                    .init(.sort, name: "Sort", cost: 5500, timesRun: 400, steps: [
+                        .init(.scan, name: "Seq Scan", cost: 1100, timesRun: 400)
+                    ])
+                ])
+            ])
+        ]))
+        let sort = lines[0].lines[0].lines[0]
+        #expect(sort.share == 1)
+        #expect(sort.lines[0].share == 0.2)
+        #expect(lines[0].share == 0.005)
+    }
+
     @Test func rowCountsAreMarkedAsEstimates() {
         #expect(PlanText.rows(48000) == "~48,000")
         #expect(PlanText.rows(300.4) == "~300")

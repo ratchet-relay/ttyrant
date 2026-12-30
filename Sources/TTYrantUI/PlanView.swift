@@ -12,8 +12,8 @@ final class PlanLine {
     let content: Content
     /// A step's details first, then the steps it takes its rows from.
     let lines: [PlanLine]
-    /// A step's cost against the largest in its plan, 0 to 1; nil where the
-    /// server gives no cost.
+    /// A step's cost, for all the times it runs, against the largest in its
+    /// plan, 0 to 1; nil where the server gives no cost.
     let share: Double?
 
     init(_ content: Content, lines: [PlanLine] = [], share: Double? = nil) {
@@ -31,11 +31,15 @@ final class PlanLine {
     }
 
     private static func largestCost(in steps: [QueryPlan.Step]) -> Double {
-        steps.reduce(0) { max($0, $1.cost ?? 0, largestCost(in: $1.steps)) }
+        steps.reduce(0) { max($0, costOfAllRuns($1) ?? 0, largestCost(in: $1.steps)) }
+    }
+
+    private static func costOfAllRuns(_ step: QueryPlan.Step) -> Double? {
+        step.cost.map { $0 * (step.timesRun ?? 1) }
     }
 
     private static func line(_ step: QueryPlan.Step, whole: Double) -> PlanLine {
-        let share = step.cost.map { whole > 0 ? min(max($0 / whole, 0), 1) : 0 }
+        let share = costOfAllRuns(step).map { whole > 0 ? min(max($0 / whole, 0), 1) : 0 }
         return PlanLine(
             .step(step), lines: step.details.map { PlanLine(.detail($0)) } + step.steps.map { line($0, whole: whole) },
             share: share)
@@ -53,6 +57,14 @@ enum PlanText {
     static func cost(_ cost: Double?) -> String {
         guard let cost, cost.isFinite else { return "" }
         return cost.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    /// What the cost of a step is the cost of.
+    static func costHelp(_ step: QueryPlan.Step) -> String {
+        let cost = cost(step.cost)
+        guard !cost.isEmpty else { return "" }
+        guard let times = step.timesRun else { return "\(cost). The bar is against the largest cost in this plan." }
+        return "\(cost) each time it runs, about \(times.rounded().formatted(.number.precision(.fractionLength(0)))) times. The bar is for all of them, against the largest cost in this plan."
     }
 
     /// The table a step reads and the index it reads it by.
@@ -119,7 +131,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
             case .step, .place: nil
             case .rows: "About how many rows the step gives each time it runs"
             case .cost:
-                "With the steps inside it, in the server's own unit. A step that runs many times, as inside a loop, may give the cost of one run. Compare costs within one plan only."
+                "With the steps inside it, in the server's own unit. A step that runs many times, as inside a loop, may give the cost of one run. Where its tooltip says how many, the bar is for all of them. Compare costs within one plan only."
             }
         }
     }
@@ -240,7 +252,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         switch column {
         case .cost:
             let cell = PlanCostCell()
-            cell.show(PlanText.cost(step.cost), share: line.share, font: font, color: textColor)
+            cell.show(PlanText.cost(step.cost), help: PlanText.costHelp(step), share: line.share, font: font, color: textColor)
             return cell
         case .step, .place, .rows:
             let cell = GridCell()
@@ -295,7 +307,7 @@ final class PlanCostCell: NSView {
 
     override var isFlipped: Bool { true }
 
-    func show(_ string: String, share: Double?, font: NSFont, color: NSColor) {
+    func show(_ string: String, help: String, share: Double?, font: NSFont, color: NSColor) {
         let style = NSMutableParagraphStyle()
         style.alignment = .right
         style.lineBreakMode = .byTruncatingTail
@@ -304,7 +316,7 @@ final class PlanCostCell: NSView {
         self.share = share
         self.color = color
         lineHeight = GridCell.lineHeight(for: font)
-        toolTip = share == nil ? string : "\(string). The bar is against the largest cost in this plan."
+        toolTip = help
         setAccessibilityLabel(string)
         needsDisplay = true
     }
