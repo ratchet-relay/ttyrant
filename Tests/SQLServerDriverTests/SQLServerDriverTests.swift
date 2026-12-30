@@ -301,6 +301,70 @@ struct SQLServerDriverTests {
         #expect(try await connection.run("select @@rowcount", rowLimit: 1).first?.rows == [["3"]])
     }
 
+    /// Where a count is checked before the commit.
+    @Test(arguments: Servers.all) func theRowCountIsLeftInATransactionToo(_ server: String) async throws {
+        let connection = try await connect(server)
+        for sql in ["select top 7 object_id i into #t from sys.all_columns", "begin tran", "delete #t"] { _ = try await connection.run(sql, rowLimit: 1) }
+        #expect(try await connection.run("select @@rowcount", rowLimit: 1).first?.rows == [["7"]])
+        #expect(await connection.isInTransaction())
+        // An error can end it, and that is seen.
+        _ = try await connection.run("set xact_abort on", rowLimit: 1)
+        #expect(await failure(connection, "insert #t select 1/0")?.rolledBackBefore == true)
+        #expect(await !connection.isInTransaction())
+    }
+
+    /// Its own COMMIT is past the rows.
+    @Test(arguments: Servers.all, ["", "set xact_abort on;"]) func aProcedureRunsToItsEnd(_ server: String, _ setting: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create table #t (i int); insert #t values (1)", rowLimit: 1)
+        _ = try await connection.run(
+            "create procedure #p as \(setting) begin tran; update #t set i = 2; select top 100000 a.object_id from sys.all_columns a cross join sys.all_columns b; commit", rowLimit: 1)
+        let result = try #require(try await connection.run("exec #p", rowLimit: 5).last { !$0.columns.isEmpty })
+        #expect(result.rows.count == 5 && result.isCutShort && !result.mayHaveSkippedRest)
+        #expect(await !connection.isInTransaction())
+        #expect(try await connection.run("select i from #t", rowLimit: 1).first?.rows == [["2"]])
+    }
+
+    @Test(arguments: Servers.all, ["xml", "profile"]) func aPlanAfterEachQueryHidesNoTransaction(_ server: String, _ kind: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("set statistics \(kind) on", rowLimit: 1)
+        _ = try await connection.run("begin tran", rowLimit: 1)
+        #expect(await connection.isInTransaction())
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(await !connection.isInTransaction())
+    }
+
+    /// Half of a character: the rows go on, and so do the batches, but no file is written with it.
+    @Test(arguments: Servers.all) func aCharacterThatCannotBeConvertedIsSaid(_ server: String) async throws {
+        let connection = try await connect(server)
+        let half = "select left(N'🐘' collate Latin1_General_CI_AS, 1) a, 1 b union all select N'ok', 2"
+        let results = try await connection.run("\(half)\nGO\nselect 3", rowLimit: 10)
+        #expect(results.count == 2 && results[0].rows.count == 2 && results[0].rows.last == ["ok", "2"])
+        #expect(results[0].messages.first?.level == .warning && results[1].messages.isEmpty)
+        await #expect { try await connection.fetch(half, batchSize: 10, limit: nil) { _, _ in true } } throws: {
+            ($0 as? DatabaseError)?.message.contains("could not be converted") == true
+        }
+        #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
+    }
+
+    @Test(arguments: Servers.all) func aColumnWithoutANameGetsOne(_ server: String) async throws {
+        let connection = try await connect(server)
+        let result = try await connection.run("select 1 a, 2, 3 column4, 4", rowLimit: 1)
+        #expect(result[0].columns.map(\.name) == ["a", "column2", "column4", "column4_"])
+    }
+
+    /// What the export writes for the types of .NET is loaded without a cast.
+    @Test(arguments: Servers.all) func typesOfDotNetAreLoadedAsBytes(_ server: String) async throws {
+        let connection = try await connect(server), driver = SQLServerDriver()
+        for (type, value) in [("hierarchyid", "'/1/2/'"), ("geometry", "geometry::Point(1, 2, 0)"), ("geography", "geography::Point(1, 2, 4326)")] {
+            let result = try #require(try await connection.run("select cast(\(value) as \(type)) v", rowLimit: 1).first)
+            let bytes = try #require(result.rows[0][0])
+            let literal = driver.literal(bytes, type: result.columns[0].typeName)
+            let back = try await connection.run("declare @t table (v \(type)); insert @t values (\(literal)), (NULL); select v from @t where v is not null", rowLimit: 1)
+            #expect(back.last?.rows == [[bytes]], "\(type)")
+        }
+    }
+
     @Test(arguments: Servers.all) func fetchHandsRowsOverInBatches(_ server: String) async throws {
         let connection = try await connect(server)
         let sizes = Mutex<[Int]>([])

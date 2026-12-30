@@ -370,6 +370,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var hasTableStatistics: Bool
     /// Whether `DatabaseConnection.tables(inSchema:)` answers.
     public var hasTableList: Bool
+    /// Whether `DatabaseConnection.catalog()` answers. Without it nothing connects just to read names.
+    public var hasCatalog: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -383,7 +385,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
         maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil,
-        planning: PlanSupport? = nil, hasTableStatistics: Bool = false, hasTableList: Bool = false
+        planning: PlanSupport? = nil, hasTableStatistics: Bool = false, hasTableList: Bool = false,
+        hasCatalog: Bool = true
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -417,6 +420,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.planning = planning
         self.hasTableStatistics = hasTableStatistics
         self.hasTableList = hasTableList
+        self.hasCatalog = hasCatalog
     }
 }
 

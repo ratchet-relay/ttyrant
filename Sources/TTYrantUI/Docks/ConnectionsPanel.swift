@@ -1166,7 +1166,7 @@ enum CatalogIcon {
         if any({ $0 == "bytea" || $0.hasSuffix("blob") || $0.hasSuffix("binary") }) { return .binary }
         let numbers = [
             "int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "bigserial", "smallserial",
-            "numeric", "decimal", "real", "double", "float", "money", "number",
+            "numeric", "decimal", "real", "double", "float", "money", "smallmoney", "number",
         ]
         if any({ numbers.contains($0) }) { return .number }
         if any({ $0.hasSuffix("char") || $0.hasSuffix("text") || ["character", "string", "name", "clob"].contains($0) }) {

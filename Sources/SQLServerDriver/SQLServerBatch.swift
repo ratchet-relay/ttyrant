@@ -11,6 +11,10 @@ struct SQLServerBatch: Equatable {
     var count: Int
     /// Its bare words, in lower case: none from strings, comments and quoted names.
     var words: [Word]
+    /// Whether it starts with a name in quotes, which is then a procedure to run.
+    var startsWithQuotedName = false
+    /// Whether a name in quotes in it is a temporary one: `[#t]`.
+    var hasQuotedTemporaryName = false
 
     struct Word: Equatable {
         var text: String
@@ -23,11 +27,14 @@ struct SQLServerBatch: Equatable {
     static func batches(in sql: String) -> [SQLServerBatch] {
         let units = Array(sql.utf16)
         var bare = units
+        var temporary: [Int] = []
         for token in SQLTokenizer.tokens(in: sql, dialect: .sqlServer)
         where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+            let isName = token.kind == .quotedIdentifier
+            if isName, token.range.location + 1 < units.count, units[token.range.location + 1] == 0x23 { temporary.append(token.range.location) }
             for index in token.range.location..<min(NSMaxRange(token.range), units.count) {
                 // Something other than a space for what is not a comment, so that no `GO` stands alone beside it.
-                bare[index] = token.kind == .comment ? commentUnit : quotedUnit
+                bare[index] = token.kind == .comment ? commentUnit : isName ? nameUnit : quotedUnit
             }
         }
 
@@ -41,9 +48,10 @@ struct SQLServerBatch: Equatable {
                 if !isSecondOfPair { offset += 1 }
                 counted += 1
             }
-            guard bare[start..<end].contains(where: { !isSpace($0) && $0 != commentUnit }) else { return }
+            guard let first = bare[start..<end].first(where: { !isSpace($0) && $0 != commentUnit && $0 != 0x3B }) else { return }
             batches.append(SQLServerBatch(
-                text: String(decoding: units[start..<end], as: UTF16.self), offset: offset, count: count, words: words(in: bare[start..<end])))
+                text: String(decoding: units[start..<end], as: UTF16.self), offset: offset, count: count, words: words(in: bare[start..<end]),
+                startsWithQuotedName: first == nameUnit, hasQuotedTemporaryName: temporary.contains { (start..<end).contains($0) }))
         }
 
         var lineStart = 0
@@ -61,6 +69,7 @@ struct SQLServerBatch: Equatable {
 
     private static let commentUnit: UInt16 = 1
     private static let quotedUnit: UInt16 = 2
+    private static let nameUnit: UInt16 = 3
 
     /// The count of a `GO` line: 1 without a number, nil for any other line.
     /// Only a comment may follow it.
@@ -105,22 +114,48 @@ struct SQLServerBatch: Equatable {
 // What a batch does, as far as its words tell. SQL Server needs no semicolon
 // between statements, so where one ends is not known.
 extension SQLServerBatch {
-    func mentions(_ some: Set<String>) -> Bool { words.contains { some.contains($0.text) } }
+    func mentions(_ some: Set<String>) -> Bool { word(of: some) != nil }
+
+    /// The first of `some` in it that is not a part of a query's hints: `merge join`, `use plan`.
+    private func word(of some: Set<String>) -> String? {
+        words.indices.first { index in
+            guard some.contains(words[index].text) else { return false }
+            switch words[index].text {
+            case "merge": return index + 1 == words.count || !["join", "union"].contains(words[index + 1].text)
+            case "use": return !words[index].isNested
+            default: return true
+            }
+        }.map { words[$0].text }
+    }
 
     /// Whether it is one query and nothing else, so nothing comes after its result.
-    var isOneQuery: Bool {
-        guard onlyReads else { return false }
+    var isOneQuery: Bool { onlyReads && queries == 1 }
+
+    /// How many queries start in it, outside of parentheses.
+    private var queries: Int {
         let outer = words.filter { !$0.isNested }.map(\.text)
-        let queries = outer.indices.filter { index in
+        return outer.indices.count { index in
             outer[index] == "select" && !(index > 0 && ["union", "all", "except", "intersect"].contains(outer[index - 1]))
         }
-        return queries.count == 1
     }
 
     /// Whether it holds only queries: leaving some of them out changes nothing.
     var onlyReads: Bool {
         guard let first = words.first?.text, first == "select" || first == "with" else { return false }
-        return !mentions(Self.changing)
+        return !mentions(Self.changing) && !mentions(Self.alsoStarting)
+    }
+
+    /// More of those, which a query can have as well, as the name of a column.
+    private static let alsoStarting: Set<String> = [
+        "disable", "enable", "open", "close", "deallocate", "receive", "send", "conversation",
+    ]
+
+    /// Whether it runs a procedure, whose statements are not seen here.
+    var runsProcedure: Bool {
+        if startsWithQuotedName || mentions(["exec", "execute"]) { return !makesModule }
+        guard let first = words.first?.text else { return false }
+        // What starts a batch and is no statement is a procedure's name.
+        return !Self.changing.contains(first) && !Self.alsoStarting.contains(first) && !["select", "with"].contains(first)
     }
 
     /// Words that start something other than a query. All but the last are
@@ -135,6 +170,7 @@ extension SQLServerBatch {
     /// Whether the session can be another one after it: in a transaction or
     /// out of one, or with other options.
     var mayChangeSession: Bool {
+        guard !startsWithQuotedName else { return true }
         guard let first = words.first?.text else { return false }
         let known: Set = ["select", "with", "insert", "update", "delete", "merge", "create", "alter", "drop", "truncate", "print", "declare", "if"]
         // Anything else that comes first can be a procedure's name.
@@ -155,7 +191,9 @@ extension SQLServerBatch {
 
     /// Whether it may leave something in the session that a new one would not have.
     var mayLeaveSomething: Bool {
-        if words.contains(where: { $0.text.hasPrefix("#") }) { return true }
+        if hasQuotedTemporaryName || words.contains(where: { $0.text.hasPrefix("#") }) { return true }
+        // A key or a cursor that is open is the session's.
+        if mentions(["symmetric", "cursor"]) { return true }
         if mentions(["sp_set_session_context", "context_info", "sp_getapplock", "setuser"]) { return true }
         return zip(words, words.dropFirst()).contains { word, next in
             (word.text == "set" && Self.options.contains(next.text)) || (["exec", "execute"].contains(word.text) && next.text == "as")
@@ -181,14 +219,16 @@ extension SQLServerBatch {
             return "Only a query that starts with SELECT or WITH can be exported."
         }
         let refused = changing.union(["openquery", "openrowset", "opendatasource"])
-        if let word = batch.words.first(where: { refused.contains($0.text) }) {
-            return "A query with \(word.text.uppercased()) in it cannot be exported, as it could change something."
+        if let word = batch.word(of: refused) {
+            return "A query with \(word.uppercased()) in it cannot be exported, as it could change something."
         }
         let texts = batch.words.map(\.text)
         for index in texts.indices.dropLast(2) where Array(texts[index...index + 2]) == ["next", "value", "for"] {
             // A sequence does not go back with the transaction.
             return "A query with NEXT VALUE FOR in it cannot be exported, as it could change something."
         }
+        // It would write the rows of the first, and leave the others out.
+        guard batch.queries <= 1 else { return "Only one query can be exported at a time." }
         return nil
     }
 }

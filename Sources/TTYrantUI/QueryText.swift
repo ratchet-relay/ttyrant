@@ -23,6 +23,8 @@ enum QueryText {
         /// The cursor is in or after a routine or a `DELIMITER`, and where its code ends
         /// cannot be told: anything sent might be a part of it, or too much.
         case unclear
+        /// The dialect runs whole batches, and the statement is not all of one: without the rest it could do something else.
+        case partOfBatch
     }
 
     /// The statement the cursor is in, or right after the semicolon of. From
@@ -44,6 +46,7 @@ enum QueryText {
             found = before ?? after
         }
         guard let found else { return nil }
+        if let separator = dialect.batchSeparator, statements.count > 1 || hasLine(of: separator, in: text, dialect) { return .partOfBatch }
         if found.isRest && !found.isOneRoutine { return .unclear }
         // `DELIMITER` is for MySQL's own client: from there on, a semicolon
         // need not end a statement.
@@ -54,6 +57,20 @@ enum QueryText {
             CharacterSet.whitespacesAndNewlines.contains(unit) { start += 1 }
         return .statement(
             sql: whole.substring(with: NSRange(start..<found.range.upperBound)), offset: start, range: NSRange(found.range))
+    }
+
+    /// Whether a line is only `word`, with or without a number after it.
+    private static func hasLine(of word: String, in text: String, _ dialect: SQLDialect) -> Bool {
+        var units = Array(text.utf16)
+        for token in SQLTokenizer.tokens(in: text, dialect: dialect) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) where ![10, 13].contains(units[index]) || token.kind != .comment {
+                units[index] = token.kind == .comment ? 0x20 : 0x5F
+            }
+        }
+        return String(decoding: units, as: UTF16.self).split(whereSeparator: \.isNewline).contains { line in
+            let words = line.split(whereSeparator: \.isWhitespace)
+            return words.first?.lowercased() == word && words.count <= 2 && words.dropFirst().allSatisfy { $0.allSatisfy(\.isNumber) }
+        }
     }
 
     /// Where an error's 1-based position falls in the editor, one character

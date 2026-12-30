@@ -54,11 +54,13 @@ import Testing
 
     @Test func whatABatchDoesIsReadFromItsWords() throws {
         func batch(_ sql: String) throws -> SQLServerBatch { try #require(SQLServerBatch.batches(in: sql).first) }
-        for sql in ["select 1", "with a as (select 1 x) select * from a", "select 1 union all select 2", "select (select 1), 'delete'"] {
+        for sql in ["select 1", "with a as (select 1 x) select * from a", "select 1 union all select 2", "select (select 1), 'delete'",
+            "select case when x = 1 then 2 end from t inner merge join u on 1 = 1 option (merge join, use hint('x'))"] {
             #expect(try batch(sql).isOneQuery, "\(sql)")
         }
         #expect(try !batch("select 1 select 2").isOneQuery && batch("select 1 select 2").onlyReads)
-        for sql in ["select 1 delete t", "select * into #t from u", "declare @x int select @x", "with a as (select 1 x) delete a"] {
+        for sql in ["select 1 delete t", "select * into #t from u", "declare @x int select @x", "with a as (select 1 x) delete a",
+            "select 1; disable trigger r on t", "select 1 close c", "select 1 deallocate c", "select 1; merge t using u on 1 = 1 when matched then delete"] {
             #expect(try !batch(sql).onlyReads, "\(sql)")
         }
         #expect(try !batch("update t set x = 1 where y = 'tran'").mayLeaveSomething)
@@ -67,12 +69,23 @@ import Testing
         #expect(try !batch("create table #t (i int) exec procedure_x").makesModule)
         #expect(try batch("create table #t (i int)").mayLeaveSomething && batch("set xact_abort on").mayLeaveSomething)
         #expect(try !batch("declare @x int set @x = 1").mayLeaveSomething)
+        for sql in ["create table [#t] (i int)", "select 1 a into \"#t\"", "open symmetric key k decryption by password = 'x'", "declare c cursor for select 1"] {
+            #expect(try batch(sql).mayLeaveSomething, "\(sql)")
+        }
+        #expect(try !batch("select [a#], '#t' from [t]").mayLeaveSomething)
+        for sql in ["exec p", "p", "dbo.p 1", "[dbo].[p]", "-- x\n[p] 1", "insert #t exec p", "declare @x int execute p @x"] {
+            #expect(try batch(sql).runsProcedure && batch(sql).mayChangeSession, "\(sql)")
+        }
+        for sql in ["select [p]", "with a as (select 1 x) select * from a", "delete t", "disable trigger r on t", "create proc p as exec q"] {
+            #expect(try !batch(sql).runsProcedure, "\(sql)")
+        }
     }
 
     @Test(arguments: [
         "select 1 commit", "select 1; exec p", "select * into t from u", "delete t", "select 1\nGO\nselect 2", "p", "",
         "select next value for s", "select * from openrowset('x', 'y', 'z')", "with a as (select 1 x) update a set x = 2",
         "select 1 rollback begin tran", "select 1\nGO 2", "/* select */ drop table t", "select 1 set implicit_transactions off",
+        "select * from a\nselect * from b", "with a as (select 1 x) select * from a select 2", "select 1; merge t using u on 1 = 1 when matched then delete",
     ])
     func whatCouldChangeSomethingIsNotExported(_ sql: String) {
         #expect(SQLServerBatch.refusal(toRead: sql) != nil)
@@ -81,6 +94,8 @@ import Testing
     @Test(arguments: [
         "select 'commit', [exec], \"delete\" from t -- drop", "with a as (select 1 x) select * from a;",
         "select commit_date, next from t with (nolock) option (recompile)",
+        "select enable, disable from a inner merge join b on 1 = 1", "select 1 option (merge join, use hint('x'))", "select 1 option (use plan N'x', merge union)",
+        "(select 1) union all (select 2)", "select 1 union (select 2) except select 3",
     ])
     func aQueryIsExported(_ sql: String) {
         #expect(SQLServerBatch.refusal(toRead: sql) == nil)
@@ -166,12 +181,14 @@ import Testing
     @Test(arguments: [
         "sqlserver://sa:P#ss@h/d", "sqlserver://sa:1#ss@h/d", "sqlserver://sa:P/ss@h/d", "sqlserver://sa:1/ss@h/d", "sqlserver://sa:1?ss@h/d",
         "sqlserver://h:1433;user=sa;password=ss", "sqlserver://h;user=sa;password=ss", "sqlserver://h/d;password=ss",
+        "sqlserver://sa@h?database=shop&pwd=ss", "sqlserver://sa@h?accessToken=ss",
     ])
     func aURLThatIsNotUnderstoodIsNotSaved(_ url: String) {
         #expect(driver.savable(ConnectionSettings(["url": url]))["url"] == nil)
     }
 
     @Test func valuesAreWrittenAsSQL() {
+        #expect(driver.literal("0x58", type: "udt") == "0x58")
         #expect(driver.literal("-0.25", type: "float") == "-0.25e0" && driver.literal("-0", type: "real") == "-0e0")
         #expect(driver.literal("1e-07", type: "float") == "1e-07" && driver.literal("-0.25", type: "decimal(9,2)") == "-0.25")
         #expect(driver.literal("2026-05-06 10:00:00.000", type: "datetime") == "'2026-05-06T10:00:00.000'")

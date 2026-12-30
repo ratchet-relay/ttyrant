@@ -26,6 +26,9 @@ private final class ServerLog: @unchecked Sendable {
     /// Apart from the lines: tabs read catalogs when they like.
     private var catalogs = 0
     var catalogReads: Int { lock.withLock { catalogs } }
+    private var opened = 0
+    var connections: Int { lock.withLock { opened } }
+    func countConnection() { lock.withLock { opened += 1 } }
     func countCatalog() { lock.withLock { catalogs += 1 } }
     func clear() { lock.withLock { entries = [] } }
 }
@@ -36,16 +39,17 @@ private final class ServerLog: @unchecked Sendable {
 private struct FakeServer: DatabaseDriver {
     let id: String
     var hasSchemas = true
+    var capabilities = DriverCapabilities(planning: PlanSupport(parameters: .anyValue))
     let log: ServerLog
     var name: String { id }
     var urlSchemes: [String] { [id] }
     let dialect = SQLDialect(keywords: [])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
-    let capabilities = DriverCapabilities(planning: PlanSupport(parameters: .anyValue))
     func isSystemSchema(_ name: String) -> Bool { name == "sys" }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
+        log.countConnection()
+        return Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
     }
 
     actor Connection: DatabaseConnection {
@@ -125,7 +129,8 @@ private struct FakeServer: DatabaseDriver {
 
     init() {
         store = ConnectionStore(
-            registry: DriverRegistry([FakeServer(id: "tree", log: log), FakeServer(id: "flat", hasSchemas: false, log: log)]),
+            registry: DriverRegistry([FakeServer(id: "tree", log: log), FakeServer(id: "flat", hasSchemas: false, log: log),
+                FakeServer(id: "bare", capabilities: DriverCapabilities(hasCatalog: false), log: log)]),
             secrets: NoSecrets(), fileURL: folder.appendingPathComponent("connections.json"))
         store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "app"]))
         store.save(SavedConnection(id: "f", name: "Flat", driver: "flat", values: ["db": "app"]))
@@ -228,6 +233,18 @@ private struct FakeServer: DatabaseDriver {
         #expect(log.catalogReads == 3)
         // The panel was not turned on by any of it.
         #expect(store.catalog("t", database: "app") == nil)
+        pane.terminate()
+    }
+
+    /// One login for all of its runs, and none for typing.
+    @Test func aDatabaseWithoutACatalogIsNotConnectedToForNames() async throws {
+        store.save(SavedConnection(id: "b", name: "Bare", driver: "bare", values: ["db": "app"]))
+        let pane = pane(["connection": "b"])
+        let editor = try #require(pane.keyView as? CodeTextView)
+        editor.insertText("q", replacementRange: NSRange(location: 0, length: 0))
+        for _ in 0..<2 { await run("q", in: pane) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.connections == 1 && log.catalogReads == 0)
         pane.terminate()
     }
 

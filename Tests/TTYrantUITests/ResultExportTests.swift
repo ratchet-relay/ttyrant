@@ -108,6 +108,13 @@ import Testing
         return try String(contentsOf: url, encoding: .utf8)
     }
 
+    @Test func aBitIsABooleanAndSmallMoneyANumber() {
+        let columns: [QueryResult.Column] = [.init(name: "a", typeName: "bit"), .init(name: "b", typeName: "smallmoney"), .init(name: "c", typeName: "bit(8)")]
+        #expect(ResultExport.jsonObject(["1", "2.5000", "1"], keys: ["\"a\"", "\"b\"", "\"c\""], columns: columns)
+            == "  {\n    \"a\": true,\n    \"b\": 2.5000,\n    \"c\": \"1\"\n  }")
+        #expect(ResultExport.xlsxRow(["0", "2.5000"], columns: columns) == "<row><c t=\"b\"><v>0</v></c><c><v>2.5000</v></c></row>")
+    }
+
     /// A database with a limit of its own holds what is typed to it, and leaves what was chosen for the others.
     @Test @MainActor func anInsertHasNoMoreRowsThanTheDatabaseTakes() {
         let key = "ResultExportRowsPerStatement", before = UserDefaults.standard.object(forKey: "ResultExportRowsPerStatement")

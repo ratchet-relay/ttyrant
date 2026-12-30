@@ -1,6 +1,7 @@
 import AppKit
 import DatabaseDriver
 import Foundation
+import SQLServerDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -91,6 +92,19 @@ import TTYrantKit
         let script = "select 0;\ndelimiter //\ncreate procedure p() begin select 1; sel|ect 2; end //\ndelimiter ;"
         #expect(try atCursor(script, .mysql) == .unclear)
         #expect(try sql("|" + script.replacingOccurrences(of: "|", with: ""), .mysql) == "select 0;")
+    }
+
+    /// A script for SQL Server goes in batches, and a part of one could do something else by itself.
+    @Test func onlyAWholeBatchRunsFromTheCursor() throws {
+        let dialect = SQLDialect.sqlServer
+        for script in [
+            "select| * from orders\nGO\ndelete from orders", "select 1\ngo 5|", "if @x = 1 begin delete a; del|ete b; end", "select 1;\nsel|ect 2;",
+            "sel|ect 1 /* a\n*/ GO\ndelete t",
+        ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
+        for script in ["select| 1\nfrom go_t;", "sel|ect 'a\nGO\n'", "sel|ect 1 -- a\n/*\nGO\n*/", "declare @x int = 1\nselect| @x"] {
+            #expect(try sql(script, dialect) != nil, "\(script)")
+        }
+        #expect(try sql("select| 1\nGO") != nil)
     }
 
     @Test func anErrorsLineIsTheEditors() {

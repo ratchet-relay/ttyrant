@@ -563,6 +563,9 @@ public struct SQLDialect: Equatable, Sendable {
     /// True when a name written without quotes is taken in lower case, as
     /// in PostgreSQL.
     public var foldsBareNames: Bool
+    /// The word, in lower case, that alone on a line ends a batch, `go`, where a script
+    /// goes to the server in batches and not by statement; nil elsewhere.
+    public var batchSeparator: String?
 
     public struct BodyLanguage: Equatable, Sendable {
         public var name: String
@@ -591,7 +594,7 @@ public struct SQLDialect: Equatable, Sendable {
         tableFunctions: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
-        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false
+        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false, batchSeparator: String? = nil
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -609,6 +612,7 @@ public struct SQLDialect: Equatable, Sendable {
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts
         self.foldsBareNames = foldsBareNames
+        self.batchSeparator = batchSeparator
     }
 
     /// The statement that gives a table another name, where it is.

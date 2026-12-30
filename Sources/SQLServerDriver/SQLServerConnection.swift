@@ -66,6 +66,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private var userCanceled = false
     /// When the batch that runs now had been sent; nil until it has.
     private var sentAt: ContinuousClock.Instant?
+    /// Whether the first statement of the batch failed. The server says why, but for a few times.
+    private var hasFailedUnsaid = false
+
     /// Counts the batches sent, so that a stop that waits reaches only its own.
     private var batchNumber = 0
 
@@ -203,7 +206,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         try? await onQueue {
             guard self.connection != nil else { return nil }
             if self.session.transactions > 0 { return "in a transaction" }
-            return self.leftSomething ? "holds session state (SET options or temporary tables)" : nil
+            return self.leftSomething ? "holds session state (SET options, temporary tables, cursors or keys)" : nil
         }
     }
 
@@ -332,7 +335,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                     problem = canceled([])
                     break script
                 }
-                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: batch.returnsWhatItChanges || stoppingEndsTransaction(ran))
+                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: batch.returnsWhatItChanges || batch.runsProcedure || stoppingEndsTransaction(ran))
                 results += outcome.results
                 if let error = outcome.error {
                     problem = error
@@ -351,8 +354,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
         leftSomething = leftSomething || ran.contains(where: \.mayLeaveSomething)
         // Not asked when nothing can have changed: it would replace the @@ROWCOUNT the
-        // user's next statement may be about.
-        if dbdead(connection) == 0, wasStopped || before.transactions > 0 || before.opensTransactions || ran.contains(where: \.mayChangeSession) {
+        // user's next statement may be about. An error can end a transaction.
+        if dbdead(connection) == 0, wasStopped || (before.transactions > 0 && problem != nil) || before.opensTransactions || ran.contains(where: \.mayChangeSession) {
             readSession(connection)
         }
         let lostTransaction = before.transactions > 0 && session.transactions == 0
@@ -375,7 +378,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     /// With XACT_ABORT on, stopping a batch rolls back the transaction it is in,
     /// the user's too. Then what is past the row limit is read and
-    /// thrown away. A procedure can turn it on by itself, which is not seen here.
+    /// thrown away. The answer of a procedure is always read, as it can do both by itself.
     private func stoppingEndsTransaction(_ ran: [SQLServerBatch]) -> Bool {
         let aborts = session.endsTransactionWhenStopped || ran.contains { $0.mentions(["xact_abort"]) }
         let isInOne = session.transactions > 0 || session.opensTransactions
@@ -384,7 +387,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     private func readSession(_ connection: OpaquePointer) {
-        guard let row = try? Self.ask("select @@trancount, @@options, schema_name()", connection, said).last, row.count == 3 else { return }
+        // Not the last row: with SET STATISTICS on, a plan can follow.
+        guard let row = (try? Self.ask("select @@trancount, @@options, schema_name()", connection, said))?.first(where: { $0.count == 3 })
+        else { return }
         session = Session(transactions: row[0].flatMap(Int.init) ?? 0, options: row[1].flatMap(Int.init) ?? 0, schema: row[2])
     }
 
@@ -409,13 +414,14 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         said.libraryErrors = []
         dbfreebuf(connection)
         dbcmd(connection, sql)
+        hasFailedUnsaid = false
         guard dbsqlsend(connection) == SUCCEED else { return true }
         lock.withLock {
             sentAt = .now
             // One that came while it was being sent.
             if userCanceled { requestStop() }
         }
-        dbsqlok(connection)
+        hasFailedUnsaid = dbsqlok(connection) == FAIL
         return true
     }
 
@@ -460,6 +466,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             guard code == SUCCEED else {
                 // A statement failed, and the next can be fine. With nothing said there is no next.
                 if hasFailed { continue }
+                hasFailedUnsaid = true
                 break
             }
             guard dbnumcols(connection) > 0 else {
@@ -499,12 +506,25 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             outcome.error = canceled([])
         } else if dbdead(connection) != 0 {
             outcome.error = Self.lost(lastError)
-        } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) }) {
+        } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) && !Self.isReplaced($0.number) }) {
             outcome.error = DatabaseError(kind: .query, message: failed.text, code: String(failed.number))
+        } else if outcome.error == nil, hasFailedUnsaid {
+            outcome.error = Self.unsaid
+        }
+        // What is left of the answer would be in the way of the next batch.
+        if hasFailedUnsaid, dbdead(connection) == 0 { dbcancel(connection) }
+        if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = outcome.results.lastIndex(where: { !$0.columns.isEmpty }) {
+            outcome.results[last].messages.append(ServerMessage(level: .warning, text: Self.replaced))
         }
         if !early.isEmpty { add(QueryResult(status: "Done")) }
         return outcome
     }
+
+    private static let unsaid = DatabaseError(kind: .query, message: "The statement failed, and the server did not say why.")
+
+    /// Whether a library error is only about characters: the rows go on.
+    private static func isReplaced(_ number: Int32) -> Bool { [Int32(SYBEICONVI), Int32(SYBEICONVPARTIAL)].contains(number) }
+    private static let replaced = "Some characters could not be converted. They are missing or shown as question marks."
 
     private static let variantProblem = "sql_variant values cannot be shown. Use CAST to give them a type."
 
@@ -521,9 +541,18 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     private static func columns(_ connection: OpaquePointer) -> [QueryResult.Column] {
-        (1...dbnumcols(connection)).map { index in
+        var columns = (1...dbnumcols(connection)).map { index in
             QueryResult.Column(name: dbcolname(connection, index).map { String(cString: $0) } ?? "", typeName: typeName(connection, index))
         }
+        // The server gives `count(*)` no name, and an INSERT cannot do without.
+        var taken = Set(columns.map { $0.name.lowercased() })
+        for index in columns.indices where columns[index].name.isEmpty {
+            var name = "column\(index + 1)"
+            while taken.contains(name) { name += "_" }
+            taken.insert(name)
+            columns[index].name = name
+        }
+        return columns
     }
 
     /// The type as the server declares it, such as `nvarchar(50)`.
@@ -583,7 +612,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         while true {
             let code = dbresults(connection)
             try checkFetch(connection, sql)
-            guard code == SUCCEED else { throw DatabaseError(kind: .query, message: "The query returned no rows to export.") }
+            guard code == SUCCEED else {
+                throw code == FAIL || hasFailedUnsaid ? Self.unsaid : DatabaseError(kind: .query, message: "The query returned no rows to export.")
+            }
             if dbnumcols(connection) > 0 { break }
         }
         let columns = Self.columns(connection)
@@ -606,6 +637,10 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         let isLost = dbdead(connection) != 0
         guard let failed = isLost ? errors.last : errors.first else {
             if isLost { throw Self.lost }
+            // A file with other characters in it than the table has must not pass for a good one.
+            if let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) }) {
+                throw DatabaseError(kind: .query, message: Self.isReplaced(failed.number) ? Self.unwritable : failed.text, code: String(failed.number))
+            }
             return
         }
         let batch = SQLServerBatch(text: sql ?? "", offset: 0, count: 1, words: [])
@@ -613,6 +648,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if sql == nil { error.position = nil }
         throw isLost ? Self.lost(error) : error
     }
+
+    private static let unwritable = "The export stopped: some characters could not be converted. Cast their column to nvarchar or varbinary."
 
     private func endFetch() {
         guard isFetching, let connection else { return }

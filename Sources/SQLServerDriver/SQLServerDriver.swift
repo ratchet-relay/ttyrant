@@ -35,6 +35,7 @@ public struct SQLServerDriver: DatabaseDriver {
     }
 
     public var dialect: SQLDialect { .sqlServer }
+    public var capabilities: DriverCapabilities { DriverCapabilities(hasCatalog: false) }
     public var urlSchemes: [String] { ["sqlserver", "mssql"] }
     public var defaultPort: Int? { 1433 }
     public var databaseField: String? { "database" }
@@ -64,7 +65,7 @@ public struct SQLServerDriver: DatabaseDriver {
         case "datetime", "smalldatetime":
             // With a space the session's DATEFORMAT says which is the day.
             return Self.quoted(value.replacingOccurrences(of: " ", with: "T"))
-        case "binary", "varbinary", "image", "timestamp", "rowversion":
+        case "binary", "varbinary", "image", "timestamp", "rowversion", "udt":
             if value.hasPrefix("0x") { return value }
         case "char", "varchar", "text", "date", "time", "datetime2", "datetimeoffset", "uniqueidentifier":
             if value.utf8.allSatisfy({ $0 < 128 }) { return Self.quoted(value) }
@@ -98,11 +99,12 @@ public struct SQLServerDriver: DatabaseDriver {
 
     /// `sqlserver://user:secret@host/db?password=secret` loses both. Nil for one that
     /// is not read as it was meant, where the password could be anywhere: a `#`, `/` or `?` in
-    /// it does that, and so does the form JDBC has, `;password=secret`.
+    /// it does that, and so do the form JDBC has, `;password=secret`, and a parameter of another client's, `pwd`.
     static func withoutPassword(_ url: String) -> String? {
         guard var parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
             SQLServerDriver().urlSchemes.contains(parts.scheme?.lowercased() ?? "")
         else { return nil }
+        guard (parts.queryItems ?? []).allSatisfy({ SQLServerEndpoint.parameters.contains($0.name.lowercased()) }) else { return nil }
         parts.password = nil
         parts.queryItems = parts.queryItems?.filter { $0.name.lowercased() != "password" }
         if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
@@ -184,6 +186,9 @@ struct SQLServerEndpoint: Sendable {
 
     private static func problem(_ message: String) -> DatabaseError { DatabaseError(kind: .connection, message: message) }
 
+    /// What a URL can have after its `?`.
+    static let parameters: Set = ["database", "encrypt", "ca-file", "password"]
+
     /// `sqlserver://user:password@host:port/database?encrypt=strict&ca-file=/path`.
     private static func values(fromURL url: String) throws -> [String: String] {
         guard let parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
@@ -202,7 +207,7 @@ struct SQLServerEndpoint: Sendable {
         values["database"] = path.isEmpty ? nil : String(path)
         for item in parts.queryItems ?? [] {
             let name = item.name.lowercased()
-            guard ["database", "encrypt", "ca-file", "password"].contains(name) else {
+            guard parameters.contains(name) else {
                 throw problem("\(item.name) in the URL is not known. It can have database, encrypt and ca-file.")
             }
             guard let value = item.value, !value.isEmpty else { continue }
@@ -329,5 +334,5 @@ extension SQLDialect {
             uniqueidentifier varbinary varchar vector xml
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         identifierQuotes: [QuotePair("[", "]"), QuotePair("\"", "\"")],
-        blockCommentsNest: true)
+        blockCommentsNest: true, batchSeparator: "go")
 }

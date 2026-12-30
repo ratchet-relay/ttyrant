@@ -464,6 +464,10 @@ final class QueryPane: NSObject, Pane {
                 say("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
                 NSSound.beep()
                 return nil
+            case .partOfBatch:
+                say("\(unclear): \(driver.name) runs a script in batches, and the statement at the cursor is not all of it. Select what to run.")
+                NSSound.beep()
+                return nil
             case nil:
                 NSSound.beep()
                 return nil
@@ -693,7 +697,7 @@ final class QueryPane: NSObject, Pane {
     /// place it runs on. A run tries again. Only on a saved connection: a URL
     /// may be half typed.
     private func readNamesToType() {
-        guard sql.assistance.usesNames, running == nil, let driver,
+        guard sql.assistance.usesNames, running == nil, let driver, driver.capabilities.hasCatalog,
             let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
         else { return }
         let place = namesTarget
@@ -723,6 +727,7 @@ final class QueryPane: NSObject, Pane {
     /// be in a transaction or run again meanwhile. A failure says nothing:
     /// the next run tries again.
     private func readNames(_ driver: any DatabaseDriver, key: String) {
+        guard driver.capabilities.hasCatalog else { return }
         switch panelCatalog {
         case .loading, .loaded: return
         case .failed, nil: break

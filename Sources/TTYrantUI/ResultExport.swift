@@ -74,7 +74,7 @@ enum ResultExport: String, CaseIterable {
         guard let value else { return "null" }
         switch CatalogIcon.valueKind(type) {
         case .number where isNumber(value): return value
-        case .boolean: return boolean(value).map { $0 ? "true" : "false" } ?? jsonString(value)
+        case .boolean: return boolean(value, type).map { $0 ? "true" : "false" } ?? jsonString(value)
         case .document where !type.lowercased().contains("xml") && isJSON(value): return value
         default: return jsonString(value)
         }
@@ -93,8 +93,8 @@ enum ResultExport: String, CaseIterable {
             switch CatalogIcon.valueKind(type) {
             case .number where isNumber(value):
                 out += "<c><v>\(value)</v></c>"
-            case .boolean where boolean(value) != nil:
-                out += "<c t=\"b\"><v>\(boolean(value)! ? 1 : 0)</v></c>"
+            case .boolean where boolean(value, type) != nil:
+                out += "<c t=\"b\"><v>\(boolean(value, type)! ? 1 : 0)</v></c>"
             default:
                 let text = xmlText(String(value.prefix(32_767)))
                 out += "<c t=\"inlineStr\"\(isHeader ? " s=\"1\"" : "")><is><t xml:space=\"preserve\">\(text)</t></is></c>"
@@ -107,8 +107,11 @@ enum ResultExport: String, CaseIterable {
         text.range(of: #"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"#, options: .regularExpression) != nil
     }
 
-    private static func boolean(_ text: String) -> Bool? {
+    private static func boolean(_ text: String, _ type: String) -> Bool? {
         switch text.lowercased() {
+        // As SQL Server has them.
+        case "1" where type.lowercased() == "bit": true
+        case "0" where type.lowercased() == "bit": false
         case "t", "true": true
         case "f", "false": false
         default: nil

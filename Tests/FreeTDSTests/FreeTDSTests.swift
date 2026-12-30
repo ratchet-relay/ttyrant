@@ -187,6 +187,42 @@ import Testing
         return answer + [0xfd, 0x10, 0, 0xc1, 0, 2, 0, 0, 0, 0, 0, 0, 0]
     }()
 
+    /// A statement that fails with nothing said is seen: by `dbsqlok` if it is the first, else by `dbresults`.
+    @Test(arguments: [true, false]) func aFailureWithoutAMessageIsSeen(isFirst: Bool) throws {
+        let (listener, port) = try listen()
+        let ended = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            defer { ended.signal() }
+            var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&waiting, 1, 5000) == 1 else { return }
+            let client = accept(listener, nil, nil)
+            defer { close(client) }
+            while let kind = Self.readPacket(client) {
+                if kind == Self.preLogin { Self.sendAnswer(Self.noEncryption, to: client); continue }
+                if kind == Self.login7 { Self.sendAnswer(Self.accepted, to: client); continue }
+                func done(_ status: UInt8) -> [UInt8] { [0xfd, status, 0, 0xc1, 0] + [UInt8](repeating: 0, count: 8) }
+                Self.sendAnswer(isFirst ? done(2) : done(1) + done(2), to: client)
+                break
+            }
+        }
+        SQLServerConnection.libraryReady
+        let login = try #require(dblogin())
+        defer { dbloginfree(login) }
+        dbsetlname(login, "someone", DBSETUSER)
+        dbsetlname(login, "UTF-8", DBSETCHARSET)
+        dbsetlversion(login, BYTE(DBVERSION_74))
+        let connection = try #require(tdsdbopen(login, "127.0.0.1:\(port)", 1))
+        dbcmd(connection, "select 1")
+        #expect(dbsqlsend(connection) == SUCCEED)
+        let first = dbsqlok(connection)
+        var codes: [RETCODE] = []
+        while codes.count < 5, codes.last != NO_MORE_RESULTS, codes.last != FAIL { codes.append(dbresults(connection)) }
+        #expect(isFirst ? first == FAIL : first == SUCCEED && codes.last == FAIL, "\(first), \(codes)")
+        dbclose(connection)
+        ended.wait()
+        close(listener)
+    }
+
     /// Answers to a query that are damaged or end too soon neither hang nor crash the reader.
     /// The first, which is whole, is read as it is.
     @Test func aDamagedAnswerComesToAnEnd() throws {
