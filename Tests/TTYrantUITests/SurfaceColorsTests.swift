@@ -117,5 +117,43 @@ extension SharedThemeTests {
         #expect(NSColor.over(.accent) == .black)
         #expect(NSColor.part(.selectedRow).alphaComponent == 0.35)
     }
+
+    /// Panels and terminals that differ in tone: a color moved to read on the panels can vanish on the terminals.
+    @Test func whatIsDrawnOffThePanelsHasTheColorForItsPlace() throws {
+        defer { ChromeColors.shared.follow(Appearance()) }
+        var theme = Theme.standard
+        theme.dark.panelBackground = "#8a8a8a"
+        theme.dark.background = "#1e1e1e"
+        theme.dark.appBorder = "#202020"
+        theme.dark.parts[.accent] = "#f2ad42"
+        var appearance = Appearance()
+        appearance.use(theme)
+        appearance.systemIsDark = true
+        ChromeColors.shared.follow(appearance)
+        #expect(ChromeColors.shared.color(.accent).rgb?.hex != "#f2ad42")
+
+        // The outline of a pane the search found, halfway down its left edge.
+        let pane = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        FoundMark.show(title: "Found", detail: "", on: pane)
+        let mark = try #require(pane.subviews.first)
+        let image = try #require(mark.bitmapImageRepForCachingDisplay(in: mark.bounds))
+        mark.cacheDisplay(in: mark.bounds, to: image)
+        let scale = image.pixelsWide / 300
+        let line = try #require(image.colorAt(x: 2 * scale, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        #expect(line.redComponent > 0.8 && line.blueComponent < 0.5, "\(line)")
+
+        // The flash over what runs.
+        let editor = CodeTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        editor.string = "select 1"
+        editor.flash(NSRange(location: 0, length: 8))
+        let flash = editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 0, effectiveRange: nil) as? NSColor
+        #expect(flash?.withAlphaComponent(1).hex == "#f2ad42")
+
+        // The selected tab is on the border, and the others are on the bar.
+        let item = TabBarItem(id: TabID(), title: "Tab", attention: .unread)
+        #expect(item.dotColor(isSelected: true)?.hex == "#f2ad42")
+        #expect(item.dotColor(isSelected: false)?.hex == ChromeColors.shared.color(.unread).rgb?.hex)
+        #expect(item.dotColor(isSelected: false)?.hex != "#f2ad42")
+    }
 }
 }

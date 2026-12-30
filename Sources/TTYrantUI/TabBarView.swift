@@ -27,7 +27,10 @@ struct TabBarItem: Equatable {
     var command: CommandOutcome?
 
     /// The dot before the title: an agent calling first, then a finished command.
-    @MainActor var dotColor: NSColor? { attention?.color ?? command?.color }
+    /// The selected tab is one shape with the app's border.
+    @MainActor func dotColor(isSelected: Bool) -> NSColor? {
+        (attention?.part ?? command?.part).map { .part($0, on: isSelected ? .border : .panel) }
+    }
 
     /// What the dot says, for VoiceOver.
     var dotMeaning: String? {
@@ -321,7 +324,7 @@ final class TabBarView: NSView {
             let view = views[item.id] ?? makeItemView(item.id)
             view.title = item.title
             view.kind = item.kind
-            view.dotColor = item.dotColor
+            view.dotColor = item.dotColor(isSelected: item.id == selected)
             view.dotMeaning = item.dotMeaning
             view.isSelected = item.id == selected
             view.accent = accent
@@ -1085,6 +1088,7 @@ extension CommandOutcome {
         case .failed: .failure
         }
     }
+    /// On the panels.
     @MainActor var color: NSColor { .part(part) }
 }
 
@@ -1096,6 +1100,7 @@ extension Attention {
         case .blocked: .blocked
         }
     }
+    /// On the panels.
     @MainActor var color: NSColor { .part(part) }
 }
 

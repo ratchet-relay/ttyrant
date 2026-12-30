@@ -153,7 +153,7 @@ import Testing
     }
 
     /// The panels of an imported theme can be of a middle tone, or its colors close to them.
-    @Test(arguments: ["#13773d", "#224fbc", "#ed5c57", "#7f7f7f", "#808080", "#9a6a20", "#6bc77a"])
+    @Test(arguments: ["#13773d", "#224fbc", "#ed5c57", "#7f7f7f", "#808080", "#9a6a20", "#6bc77a", "#00b000", "#8a8a8a"])
     func whatIsDrawnOnThePanelsReads(panel: String) throws {
         for half in [soft.dark, soft.light] {
             var colors = half
@@ -167,6 +167,27 @@ import Testing
             #expect(colors.drawnColor(of: .blocked) == colors.drawnColor(of: .failure))
             // Settings has the color as the theme sets it.
             #expect(colors.color(of: .accent).rgb?.hex == panel)
+        }
+    }
+
+    /// The dots on tabs and in the panels differ only in color, so moving them must keep them apart.
+    @Test(arguments: ["#13773d", "#224fbc", "#ed5c57", "#00b000", "#8a8a8a"])
+    func statusesStayApartOnAnyBackground(background: String) throws {
+        for half in [soft.dark, soft.light] {
+            var colors = half
+            colors.panelBackground = background
+            colors.background = background
+            colors.appBorder = background
+            for surface in ThemeSurface.allCases {
+                let drawn = try [ThemePart.blocked, .done, .unread, .working].map { try #require(colors.drawnColor(of: $0, on: surface).rgb) }
+                for (index, one) in drawn.enumerated() {
+                    #expect(one.contrast(with: colors.background(of: surface)) >= 3, "\(surface) \(one.hex)")
+                    for other in drawn[(index + 1)...] {
+                        let apart = [\RGB.red, \.green, \.blue].map { abs(Int(one[keyPath: $0]) - Int(other[keyPath: $0])) }.max() ?? 0
+                        #expect(apart >= 20, "\(surface) \(one.hex) \(other.hex)")
+                    }
+                }
+            }
         }
     }
 

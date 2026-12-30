@@ -688,7 +688,7 @@ final class CodeTextView: NSTextView {
         clearFlash()
         guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
         layoutManager.addTemporaryAttribute(
-            .backgroundColor, value: NSColor.part(.accent).withAlphaComponent(0.35), forCharacterRange: range)
+            .backgroundColor, value: NSColor.part(.accent, on: .center).withAlphaComponent(0.35), forCharacterRange: range)
         flashing = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             if !Task.isCancelled { self?.clearFlash() }

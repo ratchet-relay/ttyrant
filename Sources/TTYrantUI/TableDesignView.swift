@@ -521,6 +521,7 @@ struct SaveButton: View {
         .accessibilityLabel(title)
         // In color, for it to look disabled only when it is.
         .accentButton()
+        .environment(\.surface, .center)
         .help(help)
     }
 }

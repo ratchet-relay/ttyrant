@@ -228,7 +228,7 @@ extension Theme.Colors {
         let background = background(of: surface)
         var color = plainColor(of: part, on: surface, background: background)
         if surface != .panel, part.isMark || part == .text || part == .secondaryText, color.opacity == 1, let rgb = color.rgb {
-            color.rgb = rgb.readable(on: background, toward: Self.ink(1, on: background))
+            color.rgb = rgb.readable(on: background, toward: part.isMark ? Self.farther(from: background) : Self.ink(1, on: background))
         }
         return color
     }
@@ -241,7 +241,7 @@ extension Theme.Colors {
         var color = color(of: part, on: surface)
         guard surface == .panel, part.isMark, color.opacity == 1, let rgb = color.rgb else { return color }
         let panel = background(of: .panel)
-        if rgb.contrast(with: panel) < 3 { color.rgb = rgb.readable(on: panel, toward: Self.ink(1, on: panel)) }
+        if rgb.contrast(with: panel) < 3 { color.rgb = rgb.readable(on: panel, toward: Self.farther(from: panel)) }
         return color
     }
 
@@ -290,6 +290,10 @@ extension Theme.Colors {
             return PartColor(rgb: background.isLight ? ChromeShades.drop(rgb, by: amount) : ChromeShades.lift(rgb, by: amount))
         }
     }
+
+    /// Black or white, whichever stands out more. Not the side the text is on:
+    /// on a middle tone white can be so near that every mark would end up white.
+    private static func farther(from background: RGB) -> RGB { gray(background.readsBetterInBlack ? 0 : 1) }
 
     private static func ink(_ white: Double, on background: RGB) -> RGB {
         gray(background.isLight ? 1 - white : white)
