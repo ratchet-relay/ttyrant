@@ -3153,6 +3153,19 @@ struct PostgresPlanTests {
         }
     }
 
+    /// The lock is on the index of where its long values are, not on the table.
+    @Test func aTableWithItsLongValuesLockedIsListedWithoutItsSize() async throws {
+        let tables = "create table notes (body text); create table other (body text);"
+        try await looking(in: "listed_toast", limits: ReadLimits(seconds: 15, lockSeconds: 1), tables) { (writer, looker) async throws in
+            _ = try await writer.run("begin; reindex table notes", rowLimit: 1)
+            let list = try await looker.tables(inSchema: "listed_toast")
+            #expect(list.rows.map(\.table.name) == ["notes", "other"])
+            #expect(list.rows[0].values[2...4] == [nil, nil, nil])
+            #expect(list.rows[1].values[2...4].allSatisfy { $0 != nil })
+            _ = try await writer.run("rollback", rowLimit: 1)
+        }
+    }
+
     /// Behind a pooler the server's session outlives ours.
     @Test func nothingIsLeftInTheSession() async throws {
         let connection = try await driver.connect(try #require(TestServer.shared).settings)

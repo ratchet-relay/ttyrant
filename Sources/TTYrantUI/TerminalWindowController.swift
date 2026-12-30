@@ -627,13 +627,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let window, window.isVisible, !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
     }
 
-    /// The query, designer and editor panes here on a saved connection, or on one of
-    /// its databases, in the order of their tabs.
+    /// The query, designer, editor and table list panes here on a saved connection,
+    /// or on one of its databases, in the order of their tabs.
     func databasePanes(on connection: String, database: String?) -> [(id: PaneID, pane: any Pane)] {
         layout.panes.compactMap { id in
             switch panes[id] {
             case let query as QueryPane where query.runs(on: connection, database: database): (id, query)
             case let edited as any ReviewedPane where edited.isOn(connection, database: database): (id, edited)
+            case let list as TableListPane where list.isOn(connection, database: database): (id, list)
             default: nil
             }
         }
@@ -1240,7 +1241,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     func focusActivePane() {
-        guard let pane = activePane, !isHeldBySheet else { return }
+        guard let pane = activePane, !isHeldBySheet, (pane as? TableListPane)?.isTypingName != true else { return }
         window?.makeFirstResponder(pane.keyView)
     }
 

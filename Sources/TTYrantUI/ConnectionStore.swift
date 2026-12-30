@@ -130,7 +130,8 @@ final class ConnectionStore {
     private(set) var catalogs: [String: [String: Catalog]] = [:]
 
     /// Bumped by each change made to a database from here, and each time its
-    /// catalog is read again, by connection id, then database.
+    /// catalog is read again, by connection id, then database in lower case:
+    /// SQL may name one in another case than the server has it.
     private var revisions: [String: [String: Int]] = [:]
 
     @ObservationIgnored let registry: DriverRegistry
@@ -426,10 +427,12 @@ final class ConnectionStore {
     }
 
     /// Another number each time a database may hold something else than before.
-    func revision(_ id: String, database: String?) -> Int { revisions[id]?[database ?? Self.onlyDatabase] ?? 0 }
+    func revision(_ id: String, database: String?) -> Int {
+        revisions[id]?[(database ?? Self.onlyDatabase).lowercased()] ?? 0
+    }
 
     private func noteChange(_ id: String, database: String?) {
-        revisions[id, default: [:]][database ?? Self.onlyDatabase, default: 0] += 1
+        revisions[id, default: [:]][(database ?? Self.onlyDatabase).lowercased(), default: 0] += 1
     }
 
     /// How a statement would be run, with unqualified names in `schema` first.
@@ -772,9 +775,10 @@ final class ConnectionStore {
     }
 
     /// Reads again what some SQL changed, as far as the panel has it. A
-    /// database it has not read stays off.
+    /// database it has not read stays off, but a tab may show what is in it.
     func reread(_ id: String, _ changes: CatalogChanges) {
         let changed = Set(changes.databases.map { $0.lowercased() })
+        for database in changed { noteChange(id, database: database) }
         for key in Array((catalogs[id] ?? [:]).keys) where changed.contains(key.lowercased()) {
             rereadKnown(id, key: key)
         }

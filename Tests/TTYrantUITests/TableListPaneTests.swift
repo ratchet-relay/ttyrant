@@ -57,7 +57,7 @@ private struct ListingServer: DatabaseDriver {
             }
         }
         func cancel() {}
-        func databases() async throws -> [String] { ["app"] }
+        func databases() async throws -> [String] { ["app", "other"] }
         func catalog() async throws -> [CatalogNode] {
             let tables = server.state.withLock { $0.tables }.map { CatalogNode(name: $0, kind: "table") }
             return server.hasSchemas ? [CatalogNode(name: "shop", kind: "schema", children: tables)] : tables
@@ -98,6 +98,10 @@ private struct ListingServer: DatabaseDriver {
             store.save(SavedConnection(id: "s", name: "Local", driver: "fake", values: ["db": "app"]))
             app = AppDelegate(connections: store)
             window = TerminalWindowController(app: app)
+            window.confirm = { [answers] question, detail, _ in
+                answers.told.append("\(question) \(detail)")
+                return true
+            }
             window.queryPrompts.failed = { [answers] in answers.told.append("\($0) \($1)") }
             window.newTab(directory: nil)
         }
@@ -132,6 +136,10 @@ private struct ListingServer: DatabaseDriver {
     }
 
     private func object(_ name: String) -> CatalogObject { CatalogObject(kind: .table, schema: "shop", name: name) }
+
+    /// For what must not happen: long enough for a read to reach the server
+    /// while the other tests keep the main actor busy.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(400)) }
 
     // MARK: Opening
 
@@ -316,11 +324,122 @@ private struct ListingServer: DatabaseDriver {
         shop.window.newTab(directory: nil)
         let reads = shop.calls.count { $0 == "tables shop" }
         try await shop.store.change("s", database: "app", sql: "DROP TABLE shop.visits")
-        try? await Task.sleep(for: .milliseconds(50))
+        await settle()
         #expect(shop.calls.count { $0 == "tables shop" } == reads)
         shop.window.openTableList("s", database: "app", schema: "shop")
         await waitUntil { names(pane) == ["orders"] }
         #expect(names(pane) == ["orders"])
+    }
+
+    /// Such as a production list in view while a table is dropped elsewhere.
+    @Test func aChangeElsewhereIsNotReadHere() async throws {
+        let shop = Shop()
+        defer { shop.window.window?.close() }
+        let pane = try await shop.openList()
+        // One of the changed database, in view too: once it has the news, so would the first.
+        let second = TerminalWindowController(app: shop.app)
+        defer { second.window?.close() }
+        second.openTableList("s", database: "other", schema: "shop")
+        let other = try #require(second.activePane as? TableListPane)
+        await waitUntil { other.list != nil }
+        let reads = shop.calls.count { $0 == "tables shop" }
+        try await shop.store.change("s", database: "other", sql: "DROP TABLE shop.visits")
+        await waitUntil { names(other) == ["orders", "people"] }
+        await settle()
+        #expect(shop.calls.count { $0 == "tables shop" } == reads + 1)
+        #expect(names(pane) == ["orders", "people", "visits"])
+        // It still hears of the next one here.
+        try await shop.store.change("s", database: "app", sql: "DROP TABLE shop.people")
+        await waitUntil { names(pane) == ["orders"] }
+        #expect(names(pane) == ["orders"])
+    }
+
+    /// The Connections panel has not read the database, as after a relaunch.
+    @Test func aChangeInAQueryTabIsReadWithTheTreeOff() async throws {
+        let shop = Shop()
+        defer { shop.window.window?.close() }
+        let pane = try await shop.openList()
+        #expect(shop.store.catalog("s", database: "app") == nil)
+        for name in ["app", "APP"] {
+            shop.server.state.withLock { $0.tables.append("zebras_\(name)") }
+            shop.store.reread("s", CatalogChanges(sql: "CREATE TABLE z (a int)", database: name, driver: shop.server))
+            await waitUntil { names(pane).contains("zebras_\(name)") }
+            #expect(names(pane).contains("zebras_\(name)"))
+        }
+    }
+
+    @Test func theFirstTablesOfAnEmptySchemaSetTheWidths() async throws {
+        let server = ListingServer()
+        server.state.withLock { $0.tables = [] }
+        let shop = Shop(server)
+        defer { shop.window.window?.close() }
+        let pane = try await shop.openList()
+        let before = try #require(pane.table.tableColumns.first).width
+        server.state.withLock { $0.tables = ["a_table_with_quite_a_long_name"] }
+        pane.load()
+        await waitUntil { !pane.rows.isEmpty }
+        #expect(try #require(pane.table.tableColumns.first).width > before * 2)
+    }
+
+    @Test func aRenameThatEndsLeavesTheNextFieldOverItsTable() async throws {
+        let shop = Shop()
+        defer { shop.window.window?.close() }
+        let pane = try await shop.openList()
+        pane.beginRenaming(object("people"))
+        try #require(pane.renaming?.field).stringValue = "aaa"
+        pane.finishRenaming(takesName: true)
+        pane.beginRenaming(object("orders"))
+        let field = try #require(pane.renaming?.field)
+        let reads = shop.calls.count { $0 == "tables shop" }
+        await waitUntil { shop.calls.count { $0 == "tables shop" } > reads && pane.message == "3 tables" }
+        await settle()
+        let row = try #require(pane.rows.firstIndex { $0.table.name == "orders" })
+        #expect(pane.table.frameOfCell(atColumn: 0, row: row).contains(field.frame))
+        #expect(pane.table.selectedRowIndexes == [row] && pane.renaming?.field === field)
+        pane.finishRenaming(takesName: false)
+        await waitUntil { names(pane) == ["aaa", "orders", "visits"] }
+        #expect(names(pane) == ["aaa", "orders", "visits"] && pane.table.selectedRowIndexes == [1])
+
+        // Nor does it take the selection from one picked since.
+        pane.beginRenaming(object("visits"))
+        try #require(pane.renaming?.field).stringValue = "bbb"
+        pane.finishRenaming(takesName: true)
+        pane.table.selectRowIndexes([1], byExtendingSelection: false)
+        await waitUntil { names(pane) == ["aaa", "bbb", "orders"] }
+        await settle()
+        #expect(names(pane) == ["aaa", "bbb", "orders"] && pane.table.selectedRowIndexes == [2])
+    }
+
+    /// A shell that ends in a tab behind draws the window again.
+    @Test func aTabThatClosesByItselfDoesNotSendAHalfTypedName() async throws {
+        let shop = Shop()
+        defer { shop.window.window?.close() }
+        let shell = try #require(shop.window.layout.panes.first)
+        let pane = try await shop.openList()
+        pane.beginRenaming(object("people"))
+        let field = try #require(pane.renaming?.field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("acc", replacementRange: NSRange(location: NSNotFound, length: 0))
+        shop.window.remove(shell)
+        await settle()
+        #expect(pane.renaming?.field === field && field.currentEditor() != nil && field.stringValue == "acc")
+        #expect(!shop.calls.contains { $0.contains("RENAME") })
+    }
+
+    @Test func itClosesWithItsDatabaseAndWithItsConnection() async throws {
+        let shop = Shop()
+        defer { shop.window.window?.close() }
+        func isOpen(_ pane: TableListPane) -> Bool { shop.window.layout.panes.contains { shop.window.pane($0) === pane } }
+        await shop.openTree()
+        var pane = try await shop.openList()
+        await shop.window.disconnect("s", database: "other")
+        #expect(isOpen(pane))
+        await shop.window.disconnect("s", database: "app")
+        #expect(!isOpen(pane))
+        pane = try await shop.openList()
+        await shop.window.removeConnection("s")
+        #expect(!isOpen(pane) && shop.store.saved.connection("s") == nil)
+        #expect(shop.answers.told.last?.contains("The tabs open on it are closed.") == true)
     }
 
     @Test func theMenusShortcutsWorkOnTheSelectedTable() async throws {

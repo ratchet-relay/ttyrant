@@ -148,6 +148,9 @@ extension PostgresConnection {
         ), closed as (
             select oid from locked
             union select i.indrelid from pg_index i join locked on locked.oid = i.indexrelid
+            union select c.oid from pg_class c join locked on locked.oid = c.reltoastrelid
+            union select c.oid from pg_class c join pg_index i on i.indrelid = c.reltoastrelid
+                join locked on locked.oid = i.indexrelid
         ), part as (
             select c.oid, c.relkind, c.reltuples::float8 as tuples, c.relpages,
                    case when c.relkind = 'r' and closed.oid is null then pg_relation_size(c.oid) end as size,

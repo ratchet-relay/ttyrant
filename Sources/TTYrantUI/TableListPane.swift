@@ -49,11 +49,13 @@ final class TableListPane: NSObject, Pane {
 
     private weak var store: ConnectionStore?
     private var reading: Task<Void, Never>?
+    /// The store's, of the database as it was last heard of.
+    private var revision = 0
     /// It has to be read before it is next looked at.
     private var isStale = true
     /// The table whose name is being changed, in a field over its cell.
     private(set) var renaming: (table: CatalogObject, field: NSTextField)?
-    /// Read while a name was being changed, to be shown after.
+    /// Read, or renamed in, while a name was being changed, to be shown after.
     private var held: TableList?
 
     let table = TableListView()
@@ -93,6 +95,17 @@ final class TableListPane: NSObject, Pane {
             order: Order(column: settings["order"], isAscending: settings["descending"] == nil),
             connections: connections, appearance: appearance)
     }
+
+    /// Whether it is on a saved connection, and in that database of it when
+    /// one is given.
+    func isOn(_ connection: String, database: String?) -> Bool {
+        place.connection == connection
+            && (database == nil || (place.database ?? store?.ownDatabase(of: connection)) == database)
+    }
+
+    /// Whether a name is being typed. Taking the keyboard from its field would
+    /// send it to the server as it is.
+    var isTypingName: Bool { renaming?.field.currentEditor() != nil }
 
     // MARK: Pane
 
@@ -180,11 +193,14 @@ final class TableListPane: NSObject, Pane {
     private func watch() {
         guard let store else { return }
         withObservationTracking {
-            _ = store.revision(place.connection, database: place.database)
+            revision = store.revision(place.connection, database: place.database)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let known = revision
                 watch()
+                // It hears of the changes to every database, on any connection.
+                guard revision != known else { return }
                 isStale = true
                 if view.window != nil { load() }
             }
@@ -194,11 +210,15 @@ final class TableListPane: NSObject, Pane {
     private func show(_ found: TableList) {
         let count = found.rows.count
         say(count == 1 ? "1 table" : "\(count.formatted()) tables")
-        guard renaming == nil else { return held = found }
-        let hadColumns = list?.columns == found.columns
+        if renaming == nil { put(found) } else { held = found }
+    }
+
+    private func put(_ found: TableList, selecting picked: [CatalogObject]? = nil) {
+        // Without rows, the columns are only as wide as their headers.
+        let hasWidths = list?.columns == found.columns && list?.rows.isEmpty == false
         list = found
-        if !hadColumns { makeColumns() }
-        arrange()
+        if !hasWidths { makeColumns() }
+        arrange(selecting: picked)
     }
 
     private func say(_ text: String) {
@@ -209,7 +229,7 @@ final class TableListPane: NSObject, Pane {
 
     /// Puts the rows in order, with the same ones selected.
     private func arrange(selecting picked: [CatalogObject]? = nil) {
-        let picked = picked ?? table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].table : nil }
+        let picked = picked ?? self.picked
         let column = order.column.flatMap { name in list?.columns.firstIndex { $0.name == name } }
         rows = list?.sorted(by: column, ascending: order.isAscending) ?? []
         table.reloadData()
@@ -283,25 +303,31 @@ final class TableListPane: NSObject, Pane {
         if hadKeyboard { table.window?.makeFirstResponder(table) }
         if let found = held {
             held = nil
-            show(found)
+            put(found)
         }
         guard takesName, !name.isEmpty, name != object.name else { return }
         Task {
             guard await onRename(object, name) else { return }
+            guard var found = held ?? list else { return }
             var renamed = object
             renamed.name = name
-            for row in list?.rows.indices ?? 0..<0 where list?.rows[row].table == object { list?.rows[row].table = renamed }
-            arrange(selecting: [renamed])
+            for row in found.rows.indices where found.rows[row].table == object { found.rows[row].table = renamed }
+            // The rows stay where they are under the field of the next one.
+            guard renaming == nil else { return held = found }
+            // Another may have been selected since.
+            put(found, selecting: picked.map { $0 == object ? renamed : $0 })
         }
     }
 
     // MARK: What a row does
 
-    /// The one table selected.
-    private var selected: CatalogObject? {
-        let picked = table.selectedRowIndexes
-        return picked.count == 1 ? picked.first.flatMap { rows.indices.contains($0) ? rows[$0].table : nil } : nil
+    /// The tables selected.
+    private var picked: [CatalogObject] {
+        table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].table : nil }
     }
+
+    /// The one table selected.
+    private var selected: CatalogObject? { picked.count == 1 ? picked[0] : nil }
 
     func menuGroups(of object: CatalogObject) -> [[ConnectionsMenuItem]] {
         menu(
