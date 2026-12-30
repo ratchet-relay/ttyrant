@@ -585,3 +585,11 @@ package enum SQLTokenizer {
         private let B: UInt16 = 66
     }
 }
+
+extension SQLDialect {
+    /// A number as SQL Server reads one, for a regular expression: a word can follow it at once, as in `select 1delete from t`,
+    /// which is two statements. It takes the `e` of an exponent also when no digit follows, so `1else` is `1e` and `lse`, but
+    /// not after a sign of money. Look for it before a word.
+    package static let transactNumber =
+        #"[$\p{Sc}]\s*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)|0[xX][0-9a-fA-F]*|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]*)?"#
+}

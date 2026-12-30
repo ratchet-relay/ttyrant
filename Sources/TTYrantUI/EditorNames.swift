@@ -42,7 +42,7 @@ final class EditorNames {
     /// them. Not the schema of what is edited but the session's is where a
     /// name in its body is looked for.
     func read(for assistance: EditorAssistance) {
-        guard assistance.usesNames, !hasAsked, let driver, let store else { return }
+        guard assistance.usesNames, !hasAsked, let driver, driver.capabilities.hasCatalog, let store else { return }
         hasAsked = true
         if store.catalog(connection, database: database) == nil {
             if driver.databaseField != nil, database == nil {

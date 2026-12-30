@@ -4,6 +4,7 @@ import Foundation
 import MySQLDriver
 import os
 import PostgresDriver
+import SQLServerDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -36,6 +37,19 @@ import TTYrantKit
         }
         expect("create database x", driver, [], list: true)
         expect("DROP DATABASE IF EXISTS x; create table t (id int)", driver, ["app"], list: true)
+    }
+
+    /// T-SQL needs no semicolon, so what changes the list of databases can be anywhere.
+    @Test func aDatabaseMadeAnywhereInABatchCounts() {
+        let driver = SQLServerDriver()
+        for sql in [
+            "use master\nGO\ncreate database shop", "set nocount on\ndrop database shop", "if db_id('shop') is null create database shop",
+            "use master\nalter database shop modify name = store", "use master\nrestore database shop from disk = 'x'", "create database shop",
+        ] { #expect(changes(sql, driver).listOfDatabases, "\(sql)") }
+        for sql in ["select 'create database x' -- drop database y", "select [create], database_id from sys.databases", "use shop"] {
+            #expect(!changes(sql, driver).listOfDatabases, "\(sql)")
+        }
+        #expect(!changes("select 1 create database x", PostgresDriver()).listOfDatabases)
     }
 
     /// Every schema is in the tab's own database, so names before a dot say

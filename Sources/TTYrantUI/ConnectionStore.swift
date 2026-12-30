@@ -117,6 +117,8 @@ final class ConnectionStore {
         case loading
         case loaded([CatalogNode])
         case failed(String)
+        /// The driver has none to read, and why. Nothing went wrong.
+        case unavailable(String)
     }
 
     /// The catalog key for a driver without databases.
@@ -365,6 +367,10 @@ final class ConnectionStore {
         // A failed one is tried again; one read or being read is left alone.
         if let known = catalogs[id]?[key] {
             if case .failed = known {} else { return }
+        }
+        guard driver.capabilities.hasCatalog else {
+            catalogs[id, default: [:]][key] = .unavailable("\(driver.name) databases cannot be browsed yet.")
+            return
         }
         catalogs[id, default: [:]][key] = .loading
         let attempt = attempts[id] ?? 0
@@ -830,6 +836,7 @@ final class ConnectionStore {
         _ id: String, database: String?, on connection: @escaping @MainActor () async throws -> any DatabaseConnection
     ) {
         noteChange(id, database: database)
+        guard saved.connection(id).flatMap(driver)?.capabilities.hasCatalog != false else { return }
         let attempt = attempts[id]
         let key = database ?? Self.onlyDatabase
         lastReread += 1

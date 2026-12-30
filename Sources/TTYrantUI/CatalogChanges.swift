@@ -30,6 +30,10 @@ struct CatalogChanges: Equatable {
         let dialect = driver.dialect
         var current = database
         for statement in QueryText.statements(in: sql, dialect: dialect) {
+            // Where no semicolon is needed, a statement can start at any word. To read the list once too often does no harm.
+            if dialect.batchSeparator != nil, zip(statement.words, statement.words.dropFirst()).contains(where: { word, next in
+                ["create", "alter", "drop", "restore"].contains(word) && next == "database"
+            }) { listOfDatabases = true }
             switch statement.words.first {
             case "use" where !driver.hasSchemas:
                 current = QueryText.usedDatabase(statement.sql, dialect: dialect) ?? current

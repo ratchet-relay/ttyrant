@@ -23,6 +23,7 @@ struct ConnectionsRow: Identifiable {
         case connectionFailed(String)
         case reading
         case readingFailed(String)
+        case notReadable(String)
         case nothing
     }
 
@@ -49,7 +50,7 @@ struct ConnectionsRow: Identifiable {
         case .folder(let folder, _): folder.rawValue
         case .queries: "Queries"
         case .query(let query): query.name
-        case .connecting, .connectionFailed, .reading, .readingFailed, .nothing: nil
+        case .connecting, .connectionFailed, .reading, .readingFailed, .notReadable, .nothing: nil
         }
     }
 }
@@ -134,6 +135,8 @@ extension ConnectionsPanelModel {
             rows.append(row("\(path)//note", in: parent, depth, .reading))
         case .failed(let message)?:
             rows.append(row("\(path)//note", in: parent, depth, .readingFailed(message)))
+        case .unavailable(let message)?:
+            rows.append(row("\(path)//note", in: parent, depth, .notReadable(message)))
         case .loaded(let all)?:
             let catalog = listed(all, on: id)
             if !hasSchemas(id) {
@@ -310,7 +313,7 @@ extension ConnectionsPanelModel {
             onOpenTable(row.connection, row.database, row.schema, node.name)
         case .query(let query):
             onOpenSavedQuery(query)
-        case .column, .connecting, .connectionFailed, .reading, .readingFailed, .nothing:
+        case .column, .connecting, .connectionFailed, .reading, .readingFailed, .notReadable, .nothing:
             break
         }
     }

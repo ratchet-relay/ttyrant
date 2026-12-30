@@ -23,6 +23,14 @@
  	void *tls_session;
  #if defined(HAVE_GNUTLS)
  	void *tls_credentials;
+@@ -1292,6 +1301,7 @@
+ 	TDS_STATE state;
+ 
+ 	TDS_INT query_timeout;
++	int done_command;	/* Added for TTYrant, 2026-12-29: what the last DONE was for; see dbdonecommand */
+ 	TDS_INT8 rows_affected;		/**< rows updated/deleted/inserted/selected, TDS_NO_COUNT if not valid */
+ 
+ 	TDSDYNAMIC *cur_dyn;		/**< dynamic structure in use */
 --- a/include/freetds/utils/path.h
 +++ b/include/freetds/utils/path.h
 @@ -45,7 +45,10 @@
@@ -39,7 +47,7 @@
  #define tds_dir_len strlen
 --- a/include/sybdb.h
 +++ b/include/sybdb.h
-@@ -1248,6 +1248,10 @@
+@@ -1248,6 +1248,12 @@
  RETCODE dbsetlshort(LOGINREC * login, int value, int which);
  RETCODE dbsetllong(LOGINREC * login, long value, int which);
  RETCODE dbsetlversion (LOGINREC * login, BYTE version);
@@ -47,12 +55,96 @@
 +RETCODE dbsetlcafile(LOGINREC * login, const char *path);
 +RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
 +RETCODE dbrequestcancel(DBPROCESS * dbproc);
++DBINT dbdonecommand(DBPROCESS * dbproc);
++DBBOOL dbcolhidden(DBPROCESS * dbproc, int column);
  
  #define DBSETHOST		1
  #define DBSETLHOST(x,y)		dbsetlname((x), (y), DBSETHOST)
 --- a/src/dblib/dblib.c
 +++ b/src/dblib/dblib.c
-@@ -3462,6 +3462,10 @@
+@@ -1843,6 +1843,10 @@
+ 				case _DB_RES_RESULTSET_EMPTY:
+ 				case _DB_RES_RESULTSET_ROWS:
+ 					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
++					/* Added for TTYrant, 2026-12-29: it failed after its columns and before
++					 * its first row, which would pass for an empty result. */
++					if (done_flags & (TDS_DONE_ERROR | TDS_DONE_SRVERROR))
++						return FAIL;
+ 					return SUCCEED;
+ 					break;
+ 				default:
+@@ -1860,10 +1864,18 @@
+ 				case _DB_RES_INIT:  
+ 				case _DB_RES_NEXT_RESULT: 
+ 					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
++					/* Added for TTYrant, 2026-12-30: the count of a statement in a procedure is
++					 * a result too. The one that ends the procedure says nothing of them. */
++					if (tds->rows_affected != TDS_NO_COUNT && !(done_flags & TDS_DONE_ERROR)) {
++						tds_free_all_results(tds);
++						return SUCCEED;
++					}
+ 					break;
+ 				case _DB_RES_RESULTSET_EMPTY :
+ 				case _DB_RES_RESULTSET_ROWS : 
+ 					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
++					if (done_flags & (TDS_DONE_ERROR | TDS_DONE_SRVERROR))	/* Added for TTYrant, 2026-12-29: as above */
++						return FAIL;
+ 					return SUCCEED;
+ 					break;
+ 				case _DB_RES_NO_MORE_RESULTS:
+@@ -2182,14 +2194,18 @@
+ 
+ 	} else {
+ 		const int mask = TDS_STOPAT_ROWFMT|TDS_RETURN_DONE|TDS_RETURN_ROW|TDS_RETURN_COMPUTE;
+-		TDS_INT8 row_count = TDS_NO_COUNT;
+-		bool rows_set = false;
++		/* Added for TTYrant, 2026-12-29: when the statement failed after its last row, this
++		 * returns FAIL and not NO_MORE_ROWS, which would pass for a whole result. The server
++		 * mostly says why in a message, but not always. dbresults goes on as before. */
++		int done_flags = 0;
++		bool has_failed = false;
+ 		buffer_save_row(dbproc);
+ 
+ 		/* Get the row from the TDS stream.  */
+-again:
+-		switch (tds_process_tokens(tds, &res_type, NULL, mask)) {
++		switch (tds_process_tokens(tds, &res_type, &done_flags, mask)) {
+ 		case TDS_SUCCESS:
++			if (done_flags & (TDS_DONE_ERROR | TDS_DONE_SRVERROR))
++				has_failed = true;
+ 			if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
+ 				if (res_type == TDS_COMPUTE_RESULT)
+ 					computeid = tds->current_results->computeid;
+@@ -2203,25 +2219,18 @@
+ #endif
+ 				break;
+ 			}
+-			/* allows to process trailing tokens */
+-			if (res_type == TDS_DONEINPROC_RESULT) {
+-				if (!rows_set)
+-					row_count = tds->rows_affected;
+-				rows_set = true;
+-				goto again;
+-			}
++			/* Changed for TTYrant, 2026-12-30: a DONEINPROC ends these rows, as a DONE does.
++			 * This read on past it, and the counts of the statements after it were lost. */
+ 			/* fall through */
+ 		case TDS_NO_MORE_RESULTS:
+ 			dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
+-			result = NO_MORE_ROWS;
++			result = has_failed ? FAIL : NO_MORE_ROWS;
+ 			break;
+ 		default:
+ 			tdsdump_log(TDS_DBG_FUNC, "unexpected: leaving dbnextrow() returning FAIL\n");
+ 			return FAIL;
+ 			break;
+ 		}
+-		if (rows_set)
+-			tds->rows_affected = row_count;
+ 	}
+ 
+ 	if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
+@@ -3462,6 +3471,10 @@
  
  	tds_send_cancel(tds);
  	tds_process_cancel(tds);
@@ -63,10 +155,24 @@
  
  	return SUCCEED;
  }
-@@ -8416,3 +8420,60 @@
+@@ -4969,6 +4982,11 @@
+ 				return SUCCEED;
+ 				break;
+ 			case TDS_DONEINPROC_RESULT:
++				/* Added for TTYrant, 2026-12-30: as in dbresults, which gives this one next. */
++				if (tds->rows_affected != TDS_NO_COUNT && !(done_flags & TDS_DONE_ERROR)) {
++					dbproc->dbresults_state = _DB_RES_SUCCEED;
++					return return_code;
++				}
+ 				break;
+ 			case TDS_DONE_RESULT:
+ 			case TDS_DONEPROC_RESULT:
+@@ -8414,5 +8432,85 @@
+ 	}
+ 	exit(EXIT_FAILURE);
  	return rc; /* not reached */
- }
- 
++}
++
 +/* What follows was added for TTYrant, 2026-12-29. */
 +
 +/**
@@ -83,8 +189,8 @@
 +		return FAIL;
 +	}
 +	return tds_dstr_copy(&login->tds_login->cafile, path ? path : "") ? SUCCEED : FAIL;
-+}
-+
+ }
+ 
 +/**
 + * The name the server's certificate has to be for, when the connection goes to
 + * another address than the server's own, as through an SSH tunnel to 127.0.0.1.
@@ -123,6 +229,29 @@
 +		tds_wakeup_send(&tds->conn->wakeup, 1);
 +	}
 +	return SUCCEED;
++}
++
++/**
++ * What kind of statement the last count is for: the command in the server's DONE
++ * token. For SQL Server 0xc1 is a SELECT, and also a SET or a DECLARE that gives a variable a value.
++ */
++DBINT
++dbdonecommand(DBPROCESS * dbproc)
++{
++	CHECK_CONN(-1);
++	return dbproc->tds_socket->done_command;
++}
++
++/**
++ * Whether the server sent a column for the client library only, such as the
++ * ROWSTAT at the end of a cursor's FETCH.
++ */
++DBBOOL
++dbcolhidden(DBPROCESS * dbproc, int column)
++{
++	TDSCOLUMN *colinfo = dbcolptr(dbproc, column);
++
++	return colinfo && colinfo->column_hidden ? TRUE : FALSE;
 +}
 --- a/src/tds/config.c
 +++ b/src/tds/config.c
@@ -171,10 +300,12 @@
  		tds_dstr_free(&login->routing_address);
  		if (TDS_FAILED(ret)) {
  			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
-@@ -887,6 +896,15 @@
+@@ -885,6 +894,15 @@
+ {
+ 	const size_t buf_len = buf ? strlen(buf) : 0;
  	tds_put_buf(tds, (const unsigned char *) buf, n, buf_len);
- }
- 
++}
++
 +/* Added for TTYrant, 2026-12-29: no login goes out in the clear when encryption is required.
 + * tds71_do_login sees to that, but the older protocols do not come by it, and without a set
 + * version a server that hangs up is tried again with one of them. */
@@ -182,31 +313,44 @@
 +login_needs_tls(const TDSSOCKET * tds, const TDSLOGIN * login)
 +{
 +	return login->encryption_level >= TDS_ENCRYPTION_REQUIRE && !tds->conn->tls_session;
-+}
-+
+ }
+ 
  #define tds_put_login_string(tds, buf, n) do { \
- 	TDS_COMPILE_CHECK(range, (n) > 0 && (n) < 256); \
- 	tds_put_login_string(tds, buf, (n)); \
-@@ -925,6 +943,9 @@
+@@ -924,6 +942,9 @@
+ 
  	/* override lservname field for ASA servers */	
  	const char *lservname = getenv("ASA_DATABASE")? getenv("ASA_DATABASE") : tds_dstr_cstr(&login->server_name);
- 
++
 +	if (login_needs_tls(tds, login))	/* Added for TTYrant, 2026-12-29 */
 +		return TDS_FAIL;
-+
+ 
  	if (strchr(tds_dstr_cstr(&login->user_name), '\\') != NULL) {
  		tdsdump_log(TDS_DBG_ERROR, "NT login not supported using TDS 4.x or 5.0\n");
- 		return TDS_FAIL;
-@@ -1143,6 +1164,9 @@
- 		const void *ptr;
+@@ -1144,6 +1165,9 @@
  		size_t pos, len, limit;
  	} data_fields[NUM_DATA_FIELDS], *field;
-+
+ 
 +	if (login_needs_tls(tds, login))	/* Added for TTYrant, 2026-12-29 */
 +		return TDS_FAIL;
- 
++
  	tds->out_flag = TDS7_LOGIN;
  
+ 	current_pos = packet_size = IS_TDS72_PLUS(tds->conn) ? 86 + 8 : 86;	/* ? */
+--- a/src/tds/mem.c
++++ b/src/tds/mem.c
+@@ -888,10 +888,8 @@
+ 			if (!tds_dstr_copy(&login->server_charset, locale->server_charset))
+ 				return NULL;
+ 	}
+-	if (tds_dstr_isempty(&login->language)) {
+-		if (!tds_dstr_copy(&login->language, TDS_DEF_LANG))
+-			return NULL;
+-	}
++	/* Changed for TTYrant, 2026-12-30: no language is asked for, so that the server uses the
++	 * login's own. This asked for us_english, and dates were read as month, day, year. */
+ 	memset(hostname, '\0', sizeof(hostname));
+ 	gethostname(hostname, sizeof(hostname));
+ 	hostname[sizeof(hostname) - 1] = '\0';	/* make sure it's terminated */
 --- a/src/tds/net.c
 +++ b/src/tds/net.c
 @@ -656,7 +656,9 @@
@@ -261,3 +405,24 @@
  	}
  
  	tdsdump_log(TDS_DBG_INFO1, "handshake succeeded!!\n");
+--- a/src/tds/token.c
++++ b/src/tds/token.c
+@@ -1631,6 +1631,8 @@
+ 	curcol->column_writeable = (curcol->column_flags & 0x08) > 0;
+ 	curcol->column_identity = (curcol->column_flags & 0x10) > 0;
+ 	curcol->column_computed = (curcol->column_flags & 0x20) > 0;
++	/* Added for TTYrant, 2026-12-29: fHidden, which came with TDS 7.2. */
++	curcol->column_hidden = IS_TDS72_PLUS(tds->conn) && (curcol->column_flags & 0x2000) != 0;
+ 
+ 	TDS_GET_COLUMN_TYPE(curcol);	/* sets "cardinal" type */
+ 
+@@ -2218,7 +2220,8 @@
+ 
+ 	status = tds_get_usmallint(tds);
+ 
+-	tds_get_smallint(tds);	/* state/command */
++	/* Changed for TTYrant, 2026-12-29: kept, for dbdonecommand. */
++	tds->done_command = tds_get_usmallint(tds);	/* state/command */
+ 
+ 	more_results = (status & TDS_DONE_MORE_RESULTS) != 0;
+ 	was_cancelled = (status & TDS_DONE_CANCELLED) != 0;

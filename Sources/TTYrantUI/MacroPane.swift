@@ -158,7 +158,7 @@ final class MacroEditorModel {
     }
 
     func readSchemas() {
-        guard place.driver?.hasSchemas == true, places.schemas == nil else { return }
+        guard place.driver?.hasSchemas == true, place.driver?.capabilities.canSetSchema == true, places.schemas == nil else { return }
         let (id, database) = (query.connection, query.database)
         places.readSchemas(id, database: database) { [weak self] in
             guard let self, query.connection == id, query.database == database, query.schema == nil else { return }
@@ -573,7 +573,7 @@ private struct MacroPlaceRow: View {
                 onOpen: model.readDatabases, onChoose: model.choose(database:))
                 .disabled(place.driver == nil)
         }
-        if place.driver == nil || place.driver?.hasSchemas == true {
+        if place.driver == nil || (place.driver?.hasSchemas == true && place.driver?.capabilities.canSetSchema == true) {
             MacroPlacePicker(
                 label: "Schema", icon: .cube, color: CatalogIcon.schemaColor, font: model.font,
                 current: query.schema, placeholder: "Choose a schema", names: places.schemas,

@@ -22,6 +22,25 @@ swift build --build-tests
 swift test --skip-build
 ```
 
+CI has no SQL Server, so there the tests of the SQL Server driver that need one are
+skipped. After a change to `SQLServerDriver`, `DatabaseDriver` or `Vendor/freetds`, run them
+yourself, with Docker, and say in the pull request which versions passed:
+
+```sh
+export TTYRANT_TEST_SQLSERVER_PASSWORD='Any-Str0ng-pass'
+for year in 2022 2025; do
+  docker run -d --platform linux/amd64 --name "ttyrant-mssql-$year" -p "127.0.0.1:1${year}:1433" \
+    -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$TTYRANT_TEST_SQLSERVER_PASSWORD" \
+    "mcr.microsoft.com/mssql/server:$year-latest"
+done
+sleep 20
+TTYRANT_TEST_SQLSERVER=127.0.0.1:12022,127.0.0.1:12025 TTYRANT_TEST_SQLSERVER_REQUIRED=1 \
+  swift test --filter 'SQLServerDriverTests|FreeTDSTests'
+```
+
+`TTYRANT_TEST_SQLSERVER_CANCELS=5000` stops many more queries, for a change to how that is
+done. `TTYRANT_TEST_SQLSERVER_TLS` and `TTYRANT_TEST_SQLSERVER_CA` test certificates; the tests say what they need.
+
 CI runs the same steps on a pull request, and skips them when only docs changed.
 The merge queue runs them again and also builds the app with `xcodebuild`. Both
 checks must pass before a merge. When they fail in the queue, a comment on the pull
@@ -45,8 +64,8 @@ request says what failed.
 - Write American English, in code and in prose.
 - Only `SwiftTermEngine` may import SwiftTerm, only `PostgresDriver` may
   import libpq, and only `MySQLDriver` may import MariaDB Connector/C, using
-  only the `mysql_*` calls Oracle's libmysqlclient has as well (but for `MARIADB_OPT_TLS_PEER_NAME`, which our patch to it adds). FreeTDS is
-  for the SQL Server driver alone. A change to the vendored SwiftTerm is marked `// TTYrant:` and
+  only the `mysql_*` calls Oracle's libmysqlclient has as well (but for `MARIADB_OPT_TLS_PEER_NAME`, which our patch to it adds). Only `SQLServerDriver`
+  may import FreeTDS. A change to the vendored SwiftTerm is marked `// TTYrant:` and
   noted in `Vendor/SwiftTerm/VENDORED.md`.
 - Icons come from one set, through `Icon`. To add one, name it in
   `Sources/TTYrantUI/Icon.swift` and run `Tools/fetch-icons.sh`; no SF Symbols.

@@ -80,7 +80,7 @@ struct MacroQueryPlace {
         guard let connection else { return "Its connection is gone. Choose another." }
         guard let driver else { return "This version of TTYrant cannot open \(connection.name)." }
         if driver.databaseField != nil, (query.database ?? "").isEmpty { return "Choose the database." }
-        if driver.hasSchemas, (query.schema ?? "").isEmpty { return "Choose the schema." }
+        if driver.hasSchemas, driver.capabilities.canSetSchema, (query.schema ?? "").isEmpty { return "Choose the schema." }
         return nil
     }
 

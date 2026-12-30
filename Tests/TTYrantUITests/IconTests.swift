@@ -3,6 +3,7 @@ import DatabaseDriver
 import Foundation
 import MySQLDriver
 import PostgresDriver
+import SQLServerDriver
 import Testing
 @testable import TTYrantUI
 
@@ -53,6 +54,7 @@ import Testing
     @Test func aConnectionShowsItsDatabasesLogo() {
         #expect(Icon.driver(MySQLDriver().id) == .mysql)
         #expect(Icon.driver(PostgresDriver().id) == .postgresql)
+        #expect(Icon.driver(SQLServerDriver().id) == .serverCog)
         #expect(Icon.driver("oracle") == .plug)
     }
 

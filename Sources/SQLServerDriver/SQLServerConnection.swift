@@ -1,0 +1,871 @@
+import CFreeTDS
+import DatabaseDriver
+import Foundation
+
+/// What the server and the library say while a call into the library runs.
+/// The library has one handler for all connections, and calls it on the thread that called it.
+final class Said {
+    struct Message {
+        var number: Int32
+        var severity: Int32
+        var text: String
+        /// The procedure it comes from; empty for the batch itself.
+        var procedure: String
+        var line: Int
+    }
+
+    /// The most messages that are kept of a run, and the most errors. A loop can print a million in a second.
+    static let most = 1000
+
+    private(set) var messages: [Message] = []
+    /// How many came since `forget`, with those that were not kept.
+    private var messageCount = 0, errorCount = 0
+    var messagesLeftOut: Int { max(0, messageCount - Self.most) }
+    var errorsLeftOut: Int { max(0, errorCount - Self.most) }
+    /// The last error since `startBatch`, also when it was not kept.
+    private(set) var lastError: Message?
+    private var hasFailed = false
+    /// The first of each number. `reason` is the system's error, or why a certificate was refused.
+    private(set) var libraryErrors: [(number: Int32, text: String, reason: Int32)] = []
+
+    func hear(severity: Int32, _ message: () -> Message) {
+        guard severity > 10 else {
+            messageCount += 1
+            if messageCount <= Self.most { messages.append(message()) }
+            return
+        }
+        errorCount += 1
+        hasFailed = true
+        let error = message()
+        lastError = error
+        if errorCount <= Self.most { messages.append(error) }
+    }
+
+    func hearLibrary(_ number: Int32, _ text: String, reason: Int32) {
+        if !libraryErrors.contains(where: { $0.number == number }) { libraryErrors.append((number, text, reason)) }
+    }
+
+    /// The counts go on, as they are for all batches of a run.
+    func startBatch() {
+        messages = []
+        libraryErrors = []
+        lastError = nil
+        hasFailed = false
+    }
+
+    func forget() {
+        startBatch()
+        (messageCount, errorCount) = (0, 0)
+    }
+
+    /// Whether there was an error since the last time.
+    func takeFailure() -> Bool {
+        defer { hasFailed = false }
+        return hasFailed
+    }
+
+    private static let key = "ttyrant.sqlserver.said"
+
+    static var current: Said? { Thread.current.threadDictionary[key] as? Said }
+
+    func hears<T>(_ body: () throws -> T) rethrows -> T {
+        let threadDictionary = Thread.current.threadDictionary
+        let before = threadDictionary[Self.key]
+        threadDictionary[Self.key] = self
+        defer { threadDictionary[Self.key] = before }
+        return try body()
+    }
+
+    func takeMessages() -> [Message] {
+        defer { messages = [] }
+        return messages
+    }
+}
+
+final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
+    /// Everything that touches `connection` runs here, one thing at a time,
+    /// but for `dbrequestcancel`.
+    private let queue = DispatchQueue(label: "ttyrant.sqlserver.connection", qos: .userInitiated)
+    private var connection: OpaquePointer?
+    /// Holds the tunnel open.
+    private let endpoint: SQLServerEndpoint
+    private let said = Said()
+
+    /// What the session was like when last asked. Read and set on `queue`.
+    private struct Session {
+        var transactions = 0
+        var options = 0
+        /// Where names without a schema land: the user's own, which a session cannot change.
+        var schema: String?
+
+        var endsTransactionWhenStopped: Bool { options & 16384 != 0 }
+        var opensTransactions: Bool { options & 2 != 0 }
+    }
+    private var session = Session()
+    private var leftSomething = false
+    /// Whether an export is reading, between `startFetch` and `endFetch`.
+    private var isFetching = false
+    /// The columns it reads.
+    private var fetched: [QueryResult.Column] = []
+
+    /// Guards what `cancel` shares with a running query.
+    private let lock = NSLock()
+    private var isRunning = false
+    private var userCanceled = false
+    /// When the batch that runs now had been sent; nil until it has.
+    private var sentAt: ContinuousClock.Instant?
+    /// Whether the first statement of the batch failed. The server says why, but for a few times.
+    private var hasFailedUnsaid = false
+
+    /// Counts the batches sent, so that a stop that waits reaches only its own.
+    private var batchNumber = 0
+    /// The last of them that a stop was asked for.
+    private var stoppedNumber = 0
+    /// Whether the session has something the user would lose with it.
+    private var holdsState = false
+
+    /// How long the server may take to answer a stop, before the connection is given up. When the network has gone
+    /// silent no answer comes, and the reader would wait for it without end. But a server that undoes a large
+    /// change is as silent, so it gets longer where the session is worth waiting for.
+    private static let patience = Duration.seconds(10), patienceWithState = Duration.seconds(60)
+
+    /// SQL Server 2025 puts off a stop that comes before the batch has begun
+    /// until the batch is done; 2022 does not. A second one does not help, and its answer is
+    /// taken for the next query's. So none is sent sooner after the batch than this.
+    /// Measured on a busy server: 1 in 220 was lost at 50 ms, none of 6,600 at 100 ms or more.
+    private static let grace = Duration.milliseconds(250)
+
+    let summary: String
+    let database: String?
+
+    /// The library sets up its own state once, before the first connection.
+    static let libraryReady: Void = {
+        dbinit()
+        dbsetlogintime(10)
+        // Without handlers it prints what is said.
+        dberrhandle { _, _, number, reason, text, _ in
+            Said.current?.hearLibrary(number, text.map { String(cString: $0) } ?? "", reason: reason)
+            return Int32(INT_CANCEL)
+        }
+        dbmsghandle { _, number, _, severity, text, _, procedure, line in
+            // Which database and language it is now.
+            guard number != 5701, number != 5703 else { return 0 }
+            Said.current?.hear(severity: severity) {
+                .init(
+                    number: number, severity: severity, text: text.map { String(cString: $0) } ?? "",
+                    procedure: procedure.map { String(cString: $0) } ?? "", line: Int(line))
+            }
+            return 0
+        }
+    }()
+
+    /// What other clients set, and the library does not: without the ANSI options 1/0 is NULL, and without
+    /// the text size a long value is cut at 4,096 bytes with no error.
+    private static let setup = """
+        set ansi_nulls, ansi_padding, ansi_warnings, arithabort, concat_null_yields_null, quoted_identifier, ansi_null_dflt_on on;
+        set numeric_roundabort, implicit_transactions, cursor_close_on_commit off;
+        set textsize 2147483647;
+        select cast(serverproperty('ProductVersion') as varchar(40)), cast(serverproperty('EngineEdition') as int), db_name(), @@options, schema_name()
+        """
+
+    init(_ endpoint: SQLServerEndpoint) throws {
+        self.endpoint = endpoint
+        let opened = try endpoint.open()
+        connection = opened
+        let row: [String?]
+        do {
+            row = try Self.ask(Self.setup, opened, said).last ?? []
+        } catch {
+            dbclose(opened)
+            connection = nil
+            throw error
+        }
+        guard row.count == 5 else {
+            dbclose(opened)
+            connection = nil
+            throw DatabaseError(kind: .connection, message: "The server did not say what it is.")
+        }
+        session.options = row[3].flatMap(Int.init) ?? 0
+        session.schema = row[4]
+        database = row[2]
+        summary = "\(endpoint.user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
+    }
+
+    deinit {
+        // Nothing else can be using it now.
+        if let connection { dbclose(connection) }
+    }
+
+    static func product(version: String, edition: String) -> String {
+        // SQL Database, Synapse, Managed Instance and Fabric.
+        if ["5", "6", "8", "9", "11", "12"].contains(edition) { return "Azure SQL" }
+        let years = ["17": "2025", "16": "2022", "15": "2019", "14": "2017", "13": "2016", "12": "2014", "11": "2012"]
+        let major = version.split(separator: ".").first.map(String.init) ?? ""
+        return "SQL Server \(years[major] ?? version)"
+    }
+
+    // MARK: What the app asks
+
+    func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue { try self.runScript(sql, rowLimit: rowLimit, stop) }
+        } onCancel: {
+            stop.make()
+            self.cancel()
+        }
+    }
+
+    /// The library only marks the connection and wakes the thread that reads, which
+    /// tells the server. The lock is held throughout, so a stop meant for one query
+    /// cannot reach the next: `finish` takes it before the query counts as over.
+    func cancel() {
+        lock.withLock {
+            guard isRunning else { return }
+            userCanceled = true
+            requestStop()
+        }
+    }
+
+    /// With the lock held. Until the batch is sent there is nothing to stop, and `dispatch` comes here again after that.
+    /// But the sending can hang as well, so the wait for the server begins at once.
+    private func requestStop() {
+        guard let connection else { return }
+        let early = sentAt.map { max(.zero, Self.grace - (ContinuousClock.now - $0)) } ?? .zero
+        if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
+        guard stoppedNumber != batchNumber else { return }
+        stoppedNumber = batchNumber
+        // The read or the write then ends, and the connection counts as lost.
+        whileThisRuns(after: early + (holdsState ? Self.patienceWithState : Self.patience)) { shutdown(dbiordesc($0), SHUT_RDWR) }
+    }
+
+    /// Does something later, with the lock held, if the batch that runs now still does. Called with the lock held.
+    private func whileThisRuns(after delay: Duration, _ body: @escaping @Sendable (OpaquePointer) -> Void) {
+        let number = batchNumber
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay / .seconds(1)) { [weak self] in
+            guard let self else { return }
+            lock.withLock {
+                guard self.isRunning, self.batchNumber == number, let connection = self.connection else { return }
+                body(connection)
+            }
+        }
+    }
+
+    func close() async {
+        try? await onQueue {
+            guard let connection = self.connection else { return }
+            self.lock.withLock { self.connection = nil }
+            dbclose(connection)
+        }
+    }
+
+    func databases() async throws -> [String] {
+        try await run("select name from sys.databases where has_dbaccess(name) = 1 order by name", rowLimit: .max)
+            .first?.rows.compactMap { $0[0] } ?? []
+    }
+
+    func currentDatabase() async -> String? {
+        try? await onQueue { self.connection.flatMap { dbname($0) }.map { String(cString: $0) } }
+    }
+
+    func reasonToStayOpen() async -> String? {
+        try? await onQueue {
+            guard self.connection != nil else { return nil }
+            if self.session.transactions > 0 { return "in a transaction" }
+            return self.leftSomething ? "holds session state (SET options, temporary tables, cursors, keys or an application role)" : nil
+        }
+    }
+
+    func currentSchema() async -> String? { try? await onQueue { self.session.schema } }
+
+    /// Only the one names land in, as no other can be chosen.
+    func schemas() async throws -> [String] { await currentSchema().map { [$0] } ?? [] }
+
+    func setSchema(_ name: String) async throws {
+        guard let schema = await currentSchema(), schema != name else { return }
+        throw DatabaseError(kind: .query, message: "SQL Server cannot change the schema of a session. Names without one are in \(schema).")
+    }
+
+    /// Computed columns, those of a temporal table's period and a rowversion.
+    func columnsRefusingValues(in table: String) async throws -> Set<String>? {
+        let name = SQLServerDriver.quoted(table, prefix: "N")
+        let rows = try await run("""
+            select name, case when is_computed = 1 or system_type_id = 189
+                or isnull(columnproperty(object_id, name, 'GeneratedAlwaysType'), 0) <> 0 then 1 else 0 end
+            from sys.columns where object_id = object_id(\(name)) and isnull(parsename(\(name), 3), db_name()) = db_name()
+            """, rowLimit: .max).first?.rows ?? []
+        return rows.isEmpty ? nil : Set(rows.filter { $0[1] == "1" }.compactMap { $0[0] })
+    }
+
+    func isInTransaction() async -> Bool {
+        (try? await onQueue { self.connection != nil && self.session.transactions > 0 }) ?? false
+    }
+
+    private static func notYet(_ what: String) -> DatabaseError {
+        DatabaseError(kind: .query, message: "\(what) not available for SQL Server yet.")
+    }
+    func catalog() async throws -> [CatalogNode] { throw Self.notYet("Browsing a database is") }
+    func describe(_ table: CatalogObject) async throws -> TableDescription { throw Self.notYet("Table details are") }
+    func ddl(for object: CatalogObject) async throws -> String { throw Self.notYet("DDL is") }
+    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows { throw Self.notYet("DDL is") }
+    func counters(of table: CatalogObject) async throws -> String { throw Self.notYet("Exporting a table is") }
+    func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
+        throw Self.notYet("Duplicating a table is")
+    }
+
+    /// SQL Server has no read-only transaction, so it runs in one that is rolled back whatever
+    /// happens, and what could end that one or reach past it is refused.
+    func fetch(
+        _ sql: String, batchSize: Int, limit: Int?,
+        handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
+    ) async throws {
+        let stop = StopRequest()
+        try await withTaskCancellationHandler {
+            do {
+                let columns = try await onQueue { try self.startFetch(sql, stop) }
+                var handed = 0
+                while true {
+                    try Task.checkCancellation()
+                    let count = min(batchSize, (limit ?? .max) - handed)
+                    guard count > 0 else { break }
+                    let rows = try await onQueue { try self.fetchRows(count) }
+                    handed += rows.count
+                    guard try await handle(columns, rows), rows.count == count else { break }
+                }
+            } catch {
+                try? await onQueue { self.endFetch() }
+                throw error
+            }
+            try await onQueue { self.endFetch() }
+        } onCancel: {
+            stop.make()
+            self.cancel()
+        }
+    }
+
+    // MARK: On the queue
+
+    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try self.said.hears(body) }) }
+        }
+    }
+
+    private func open() throws -> OpaquePointer {
+        guard let connection else { throw DatabaseError(kind: .connection, message: "The connection is closed.") }
+        guard dbdead(connection) == 0 else { throw Self.lost }
+        return connection
+    }
+
+    private static let lost = DatabaseError(kind: .connection, message: "The connection to the server was lost.")
+
+    /// The same, when the server said why.
+    private static func lost(_ reason: DatabaseError?) -> DatabaseError {
+        guard var error = reason else { return lost }
+        error.kind = .connection
+        error.detail = lost.message
+        return error
+    }
+
+    /// `stop` is made before `cancel` is called, so one that came too early to find this running is seen here.
+    private func start(_ stop: StopRequest) {
+        lock.withLock {
+            isRunning = true
+            // So that what waits for the last batch does not take this for it.
+            batchNumber += 1
+            userCanceled = stop.isMade
+            sentAt = nil
+            holdsState = false
+        }
+    }
+
+    private var isCanceled: Bool { lock.withLock { userCanceled } }
+
+    /// Makes the connection fit for the next query. From the moment the lock is
+    /// had, no request to stop is on its way; one that came just as the query ended is
+    /// still marked on the connection, and `dbcancel` takes that off.
+    private func finish(_ connection: OpaquePointer) {
+        let wasCanceled = lock.withLock {
+            isRunning = false
+            return userCanceled
+        }
+        if wasCanceled { dbcancel(connection) }
+    }
+
+    private func canceled(_ results: [QueryResult]) -> DatabaseError {
+        DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
+    }
+
+    /// A lost connection, not only a stop, so that the next run makes a new one.
+    private static let stoppedAndLost = DatabaseError(
+        kind: .connection, message: "The query was stopped, and the connection was lost.", detail: "The server did not answer the stop.")
+
+    private func runScript(_ sql: String, rowLimit: Int, _ stop: StopRequest) throws -> [QueryResult] {
+        let connection = try open()
+        // The library would send only what is before it.
+        guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
+        // Before the splitting, which takes a while for a large script: a stop meanwhile counts.
+        start(stop)
+        let batches = SQLServerBatch.batches(in: sql)
+        let before = session
+        said.forget()
+        var gathered = Gathered()
+        var problem: DatabaseError?
+        var wasStopped = false
+        var ran: [SQLServerBatch] = []
+        // Of all batches so far, kept as they come: a script can have thousands.
+        var mayLeave = leftSomething
+        var mayAbort = session.endsTransactionWhenStopped
+        var mayBeInTransaction = session.transactions > 0 || session.opensTransactions
+
+        script: for (index, batch) in batches.enumerated() {
+            ran.append(batch)
+            mayLeave = mayLeave || batch.mayLeaveSomething
+            mayAbort = mayAbort || batch.mentions(["xact_abort"])
+            mayBeInTransaction = mayBeInTransaction || batch.mentions(["tran", "transaction", "implicit_transactions"])
+            lock.withLock { holdsState = mayLeave || mayBeInTransaction }
+            // With XACT_ABORT on, stopping a batch rolls back the transaction it is in, the user's too. Then what is past
+            // the row limit is read and thrown away. The answer of a procedure is always read, as it can do both by itself.
+            let readsToEnd = batch.runsProcedure || (mayAbort && mayBeInTransaction)
+            for turn in 0..<batch.count {
+                if isCanceled {
+                    problem = canceled([])
+                    break script
+                }
+                let outcome = send(batch, connection, rowLimit: rowLimit, readsToEnd: readsToEnd, into: &gathered)
+                if let error = outcome.error {
+                    problem = error
+                    break script
+                }
+                guard outcome.wasStopped else { continue }
+                wasStopped = true
+                if batch.isOneQuery { continue }
+                gathered.results[gathered.results.count - 1].mayHaveSkippedRest = true
+                // What comes next may count on what was not run.
+                let isLast = index == batches.count - 1 && turn == batch.count - 1
+                if !batch.onlyReads, !isLast { break script }
+            }
+        }
+        finish(connection)
+        gathered.sayWhatIsLeftOut(messages: said.messagesLeftOut, errors: said.errorsLeftOut)
+        var results = gathered.results
+
+        leftSomething = mayLeave
+        // Not asked when nothing can have changed: it would replace the @@ROWCOUNT the
+        // user's next statement may be about. An error can end a transaction.
+        if dbdead(connection) == 0, wasStopped || (before.transactions > 0 && problem != nil) || before.opensTransactions || ran.contains(where: \.mayChangeSession) {
+            readSession(connection)
+        }
+        // The server rolls back what a lost connection had open.
+        let lostTransaction = before.transactions > 0 && (session.transactions == 0 || dbdead(connection) != 0)
+        if var problem {
+            problem.resultsBefore = results
+            // Words of the script's own may have ended it.
+            if lostTransaction, !ran.contains(where: { $0.mentions(["commit", "rollback"]) }) { problem.rolledBackBefore = true }
+            throw problem
+        }
+        if wasStopped, lostTransaction, let last = results.indices.last, !ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
+            results[last].messages.append(ServerMessage(level: .warning, text: "Stopping at the row limit rolled back the open transaction."))
+        }
+        // Without a COMMIT in it, the script was going to leave it open.
+        if wasStopped, session.transactions > before.transactions, let last = results.indices.last, ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
+            results[last].messages.append(ServerMessage(
+                level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back."))
+        }
+        return results.isEmpty ? [QueryResult(status: "Done")] : results
+    }
+
+    private func readSession(_ connection: OpaquePointer) {
+        // Not the last row: with SET STATISTICS on, a plan can follow.
+        guard let row = (try? Self.ask("select @@trancount, @@options, schema_name()", connection, said))?.first(where: { $0.count == 3 })
+        else { return }
+        session = Session(transactions: row[0].flatMap(Int.init) ?? 0, options: row[1].flatMap(Int.init) ?? 0, schema: row[2])
+    }
+
+    /// The results of a script. A loop can give one for each of its turns, so past
+    /// the first of them, counts that follow each other are put together.
+    struct Gathered {
+        static let mostCounts = 100
+        /// The most results it keeps. A loop without an end can give a million in a second, and the app
+        /// shows a list of them.
+        static let mostResults = 1000
+
+        private var leftOut = 0
+        var isFull: Bool { results.count >= Self.mostResults }
+
+        private(set) var counts = 0
+        /// How many statements the last result is for, when that is several.
+        private var together = 0
+        var results: [QueryResult] = []
+
+        mutating func add(_ result: QueryResult) {
+            guard result.columns.isEmpty, let count = result.rowsAffected else {
+                together = 0
+                keep(result)
+                return
+            }
+            counts += 1
+            if counts > Self.mostCounts, result.messages.isEmpty, let last = results.last, last.columns.isEmpty, let before = last.rowsAffected {
+                together = max(together, 1) + 1
+                results[results.count - 1].rowsAffected = before + count
+                results[results.count - 1].status = Self.affected(before + count) + " in \(together) statements"
+                return
+            }
+            together = 0
+            keep(result)
+        }
+
+        /// What the server said with one that is left out goes to the last.
+        private mutating func keep(_ result: QueryResult) {
+            guard isFull else { return results.append(result) }
+            leftOut += 1
+            results[results.count - 1].messages += result.messages
+        }
+
+        /// With the last one that has rows, which is shown first, and before its own messages, as only a few of those are under a grid.
+        mutating func sayWhatIsLeftOut(messages: Int, errors: Int) {
+            guard let last = results.lastIndex(where: { !$0.columns.isEmpty }) ?? results.indices.last else { return }
+            let all = [(leftOut, Self.mostResults, "results"), (messages, Said.most, "messages"), (errors, Said.most, "errors")]
+            results[last].messages.insert(contentsOf: all.filter { $0.0 > 0 }.map { count, most, what in
+                ServerMessage(level: .warning, text: "Only the first \(most.formatted()) \(what) are kept. \(count.formatted()) more \(count == 1 ? "was" : "were") left out.")
+            }, at: 0)
+        }
+
+        static func affected(_ count: Int) -> String { "\(count) \(count == 1 ? "row" : "rows") affected" }
+    }
+
+    private struct Outcome {
+        /// The first; later ones are messages, as the batch goes on after most.
+        var error: DatabaseError?
+        /// Whether it was stopped at the row limit.
+        var wasStopped = false
+    }
+
+    /// Sends a batch and waits for the first of its answer. False when it
+    /// was stopped before that: then nothing is sent.
+    private func dispatch(_ sql: String, _ connection: OpaquePointer) -> Bool {
+        let isWanted = lock.withLock {
+            sentAt = nil
+            batchNumber += 1
+            return !userCanceled
+        }
+        guard isWanted else { return false }
+        said.startBatch()
+        dbfreebuf(connection)
+        dbcmd(connection, sql)
+        hasFailedUnsaid = false
+        guard dbsqlsend(connection) == SUCCEED else { return true }
+        lock.withLock {
+            sentAt = .now
+            // One that came while it was being sent.
+            if userCanceled { requestStop() }
+        }
+        hasFailedUnsaid = dbsqlok(connection) == FAIL
+        return true
+    }
+
+    private func send(_ batch: SQLServerBatch, _ connection: OpaquePointer, rowLimit: Int, readsToEnd: Bool, into gathered: inout Gathered) -> Outcome {
+        var outcome = Outcome()
+        /// Whether one of the results is this batch's.
+        var hasResult = false
+        /// Whether a statement of it has come to its end.
+        var isPastFirst = false
+        /// Messages from before the first result.
+        var early: [ServerMessage] = []
+
+        /// Whether one of what was said since the last time is an error.
+        @discardableResult func listen() -> Bool {
+            for message in said.takeMessages() {
+                let isError = message.severity > 10
+                if isError, outcome.error == nil {
+                    outcome.error = Self.error(message, in: batch)
+                    continue
+                }
+                let told = ServerMessage(level: isError ? .error : .info, text: message.text)
+                if hasResult { gathered.results[gathered.results.count - 1].messages.append(told) } else { early.append(told) }
+            }
+            return said.takeFailure()
+        }
+        func add(_ result: QueryResult) {
+            var result = result
+            result.messages = early + result.messages
+            early = []
+            hasResult = true
+            gathered.add(result)
+        }
+
+        guard dispatch(batch.text, connection) else {
+            outcome.error = canceled([])
+            return outcome
+        }
+        while true {
+            let code = dbresults(connection)
+            let hasFailed = listen()
+            if code == NO_MORE_RESULTS || isCanceled || dbdead(connection) != 0 { break }
+            guard code == SUCCEED else {
+                // A statement failed, and the next can be fine. With nothing said there is no next.
+                if hasFailed { continue }
+                hasFailedUnsaid = true
+                break
+            }
+            guard dbnumcols(connection) > 0 else {
+                isPastFirst = true
+                // One for a SELECT without columns, a SET or a DECLARE is of a variable that was given a value.
+                // One for a procedure is of its RETURN, always 1: those of its statements came before it.
+                if dbiscount(connection) != 0, ![Self.selectCommand, Self.procedureCommand].contains(dbdonecommand(connection)) {
+                    let count = Int(dbcount(connection))
+                    add(QueryResult(status: Gathered.affected(count), rowsAffected: count))
+                }
+                continue
+            }
+            let readsToEnd = readsToEnd || (batch.mayReturnWhatItChanges && (isPastFirst || !batch.startsWithQuery))
+            isPastFirst = true
+            var result = QueryResult(columns: Self.columns(connection))
+            var status: STATUS
+            if Self.isDocument(result.columns) {
+                (result.rows, status) = Self.document(connection)
+            } else {
+                status = dbnextrow(connection)
+            }
+            while status == REG_ROW {
+                if result.rows.count < rowLimit {
+                    result.rows.append(Self.row(connection, count: result.columns.count))
+                } else {
+                    result.isCutShort = true
+                    guard readsToEnd else { break }
+                }
+                status = dbnextrow(connection)
+            }
+            if !result.isCutShort { result.status = "\(result.rows.count) \(result.rows.count == 1 ? "row" : "rows")" }
+            if result.columns.contains(where: { $0.typeName == "sql_variant" }), !result.rows.isEmpty, !gathered.isFull {
+                result.messages.append(ServerMessage(level: .warning, text: Self.variantProblem))
+            }
+            // One that failed before its first row did not get here: `dbresults` says so.
+            // What was said until now can be about the statement before it.
+            add(result)
+            if result.isCutShort, !readsToEnd {
+                dbcancel(connection)
+                _ = said.takeMessages()
+                outcome.wasStopped = !isCanceled
+                break
+            }
+            // It can fail after its last row, too.
+            if !listen(), !hasFailed, status == FAIL { hasFailedUnsaid = true }
+        }
+
+        if isCanceled {
+            outcome.error = dbdead(connection) != 0 ? Self.stoppedAndLost : canceled([])
+        } else if dbdead(connection) != 0 {
+            outcome.error = Self.lost(said.lastError.map { Self.error($0, in: batch) })
+        } else if outcome.error == nil, let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) && !Self.isReplaced($0.number) }) {
+            outcome.error = DatabaseError(kind: .query, message: failed.text, code: String(failed.number))
+        } else if outcome.error == nil, hasFailedUnsaid {
+            outcome.error = Self.unsaid
+        }
+        // What is left of the answer would be in the way of the next batch.
+        if hasFailedUnsaid, dbdead(connection) == 0 { dbcancel(connection) }
+        if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = gathered.results.lastIndex(where: { !$0.columns.isEmpty }) {
+            gathered.results[last].messages.append(ServerMessage(level: .warning, text: Self.replaced))
+        }
+        if !early.isEmpty { add(QueryResult(status: "Done")) }
+        return outcome
+    }
+
+    /// A SELECT, as the server's count for it says.
+    private static let selectCommand: DBINT = 0xc1
+    /// The end of a procedure.
+    private static let procedureCommand: DBINT = 0xe0
+
+    /// Whether it is what `FOR JSON` or `FOR XML` makes: one text, which the server sends in
+    /// pieces of some 2,000 characters, each a row.
+    private static func isDocument(_ columns: [QueryResult.Column]) -> Bool {
+        columns.count == 1 && ["JSON_F52E2B61-18A1-11d1-B105-00805F49916B", "XML_F52E2B61-18A1-11d1-B105-00805F49916B"].contains(columns[0].name)
+    }
+
+    /// All its pieces as the one value they are, and how reading them ended.
+    private static func document(_ connection: OpaquePointer) -> ([[String?]], STATUS) {
+        var text = "", hasPiece = false
+        var status = dbnextrow(connection)
+        while status == REG_ROW {
+            // In place: a copy for each piece takes time with the square of the size.
+            text.append(row(connection, count: 1)[0] ?? "")
+            hasPiece = true
+            status = dbnextrow(connection)
+        }
+        return (hasPiece ? [[text]] : [], status)
+    }
+
+    private static let unsaid = DatabaseError(kind: .query, message: "The statement failed, and the server did not say why.")
+
+    /// Whether a library error is only about characters: the rows go on.
+    private static func isReplaced(_ number: Int32) -> Bool { [Int32(SYBEICONVI), Int32(SYBEICONVPARTIAL)].contains(number) }
+    private static let replaced = "Some characters could not be converted. They are missing or shown as question marks."
+
+    private static let variantProblem = "sql_variant values cannot be shown. Use CAST to give them a type."
+
+    private static func error(_ message: Said.Message, in batch: SQLServerBatch) -> DatabaseError {
+        // The server ends the session after one of severity 20 or more.
+        var error = DatabaseError(kind: message.severity >= 20 ? .connection : .query, message: message.text, code: String(message.number))
+        // One in a routine that the batch makes has its line in the batch, and the routine's name.
+        if message.procedure.isEmpty, batch.runsText, !batch.makesModule {
+            error.detail = "At line \(message.line) of the batch, or of the text it runs with EXEC."
+        } else if message.procedure.isEmpty || batch.makesModule {
+            error.position = batch.position(line: message.line, message: message.text).map { $0 + batch.offset }
+        } else {
+            error.detail = "In \(message.procedure), line \(message.line)."
+        }
+        return error
+    }
+
+    private static func columns(_ connection: OpaquePointer) -> [QueryResult.Column] {
+        // The last can be one for the client library, as the ROWSTAT of a cursor's FETCH is.
+        var count = dbnumcols(connection)
+        while count > 1, dbcolhidden(connection, count) != 0 { count -= 1 }
+        var columns = (1...count).map { index in
+            let (type, isIdentity) = declaration(connection, index)
+            // The server declares a rowversion as binary(8). Only this tells them apart.
+            let isRowVersion = dbcolutype(connection, index) == Self.rowVersion
+            return QueryResult.Column(
+                name: dbcolname(connection, index).map { String(cString: $0) } ?? "", typeName: isRowVersion ? "rowversion" : type,
+                isIdentity: isIdentity, refusesValues: isRowVersion)
+        }
+        // The server gives `count(*)` no name, and an INSERT cannot do without.
+        var taken = Set(columns.map { $0.name.lowercased() })
+        for index in columns.indices where columns[index].name.isEmpty {
+            var name = "column\(index + 1)"
+            while taken.contains(name) { name += "_" }
+            taken.insert(name)
+            columns[index].name = name
+        }
+        return columns
+    }
+
+    /// The user type of a rowversion, or timestamp, column.
+    private static let rowVersion: DBINT = 80
+
+    /// The type as the server declares it, such as `nvarchar(50)`, and whether the server numbers the rows with it.
+    private static func declaration(_ connection: OpaquePointer, _ index: Int32) -> (type: String, isIdentity: Bool) {
+        var column = DBCOL2()
+        column.SizeOfStruct = DBINT(MemoryLayout<DBCOL2>.size)
+        let isKnown = withUnsafeMutablePointer(to: &column) {
+            $0.withMemoryRebound(to: DBCOL.self, capacity: 1) { dbtablecolinfo(connection, index, $0) == SUCCEED }
+        }
+        let name = isKnown ? withUnsafeBytes(of: column.ServerTypeDeclaration) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } : ""
+        // A CLR type, such as geometry, does not come with its name.
+        return (name.isEmpty ? "udt" : name.lowercased(), isKnown && column.Identity != 0)
+    }
+
+    private static func row(_ connection: OpaquePointer, count: Int) -> [String?] {
+        (1...Int32(count)).map { index in
+            guard let data = dbdata(connection, index) else { return nil }
+            let type = dbcoltype(connection, index)
+            return type == SQLServerValue.variant ? "(sql_variant)" : SQLServerValue.text(type, data, dbdatlen(connection, index), connection)
+        }
+    }
+
+    /// Runs statements of the driver's own, which nobody can stop, and gives all their rows.
+    private static func ask(_ sql: String, _ connection: OpaquePointer, _ said: Said) throws -> [[String?]] {
+        try said.hears {
+            said.forget()
+            dbfreebuf(connection)
+            dbcmd(connection, sql)
+            dbsqlexec(connection)
+            var rows: [[String?]] = []
+            while dbresults(connection) == SUCCEED {
+                let count = Int(dbnumcols(connection))
+                while dbnextrow(connection) == REG_ROW { rows.append(row(connection, count: count)) }
+            }
+            dbcancel(connection)
+            if dbdead(connection) != 0 { throw lost }
+            if let failed = said.takeMessages().first(where: { $0.severity > 10 }) {
+                throw DatabaseError(kind: .query, message: failed.text, code: String(failed.number))
+            }
+            return rows
+        }
+    }
+
+    // MARK: Fetching
+
+    private func startFetch(_ sql: String, _ stop: StopRequest) throws -> [QueryResult.Column] {
+        let connection = try open()
+        if let refusal = SQLServerBatch.refusal(toRead: sql) { throw DatabaseError(kind: .query, message: refusal) }
+        // Without the `GO` it may end in, which is not for the server.
+        guard let batch = SQLServerBatch.batches(in: sql).first else { return [] }
+        guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
+        // The rollback after it would take the user's own work back as well.
+        guard session.transactions == 0 else { throw DatabaseError(kind: .query, message: "A query cannot be exported in an open transaction.") }
+        _ = try Self.ask("begin transaction", connection, said)
+        isFetching = true
+        fetched = []
+        start(stop)
+        guard dispatch(batch.text, connection) else { throw canceled([]) }
+        while true {
+            let code = dbresults(connection)
+            try checkFetch(connection, batch)
+            guard code == SUCCEED else {
+                throw code == FAIL || hasFailedUnsaid ? Self.unsaid : DatabaseError(kind: .query, message: "The query returned no rows to export.")
+            }
+            if dbnumcols(connection) > 0 { break }
+        }
+        let columns = Self.columns(connection)
+        fetched = columns
+        guard !columns.contains(where: { $0.typeName == "sql_variant" }) else { throw DatabaseError(kind: .query, message: Self.variantProblem) }
+        return columns
+    }
+
+    private func fetchRows(_ count: Int) throws -> [[String?]] {
+        let connection = try open()
+        var rows: [[String?]] = []
+        var status = STATUS(REG_ROW)
+        if Self.isDocument(fetched) {
+            // Nothing is left of it when more is asked for.
+            (rows, status) = Self.document(connection)
+        }
+        while status == REG_ROW, rows.count < count {
+            status = dbnextrow(connection)
+            guard status == REG_ROW else { break }
+            rows.append(Self.row(connection, count: fetched.count))
+        }
+        try checkFetch(connection, nil)
+        // What came before is not the whole result.
+        if status == FAIL { throw Self.unsaid }
+        return rows
+    }
+
+    private func checkFetch(_ connection: OpaquePointer, _ batch: SQLServerBatch?) throws {
+        if isCanceled { throw canceled([]) }
+        let errors = said.takeMessages().filter { $0.severity > 10 }
+        let isLost = dbdead(connection) != 0
+        guard let failed = isLost ? errors.last : errors.first else {
+            if isLost { throw Self.lost }
+            // A file with other characters in it than the table has must not pass for a good one.
+            if let failed = said.libraryErrors.first(where: { $0.number != Int32(SYBESMSG) }) {
+                throw DatabaseError(kind: .query, message: Self.isReplaced(failed.number) ? Self.unwritable : failed.text, code: String(failed.number))
+            }
+            return
+        }
+        var error = Self.error(failed, in: batch ?? SQLServerBatch(text: "", offset: 0, count: 1, words: []))
+        if batch == nil { error.position = nil }
+        if error.code == Self.needsSnapshot { error.message = Self.needsSnapshotHint }
+        throw isLost ? Self.lost(error) : error
+    }
+
+    /// READ COMMITTED on a memory-optimized table is only for a query outside of a transaction.
+    private static let needsSnapshot = "41368"
+    private static let needsSnapshotHint =
+        "An export runs in a transaction, and there a memory-optimized table needs a hint. Write WITH (SNAPSHOT) after its name in the query."
+
+    private static let unwritable = "The export stopped: some characters could not be converted. Cast their column to nvarchar or varbinary."
+
+    private func endFetch() {
+        guard isFetching, let connection else { return }
+        isFetching = false
+        // Rows still to come are stopped, not read. While this waits for the server, a stop can still give the connection up.
+        dbcancel(connection)
+        lock.withLock { isRunning = false }
+        // Takes off the mark of a stop that came just now, as `finish` does.
+        dbcancel(connection)
+        guard dbdead(connection) == 0 else { return }
+        _ = try? Self.ask("if @@trancount > 0 rollback transaction", connection, said)
+    }
+}

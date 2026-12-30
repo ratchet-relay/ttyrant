@@ -34,6 +34,9 @@ so write it for users.
 
 ## Release a minor version
 
+CI has no SQL Server. First run the SQL Server driver's tests on what is to be tagged, as
+[CONTRIBUTING.md](CONTRIBUTING.md) says, against 2022 and 2025.
+
 ```sh
 git fetch origin
 git tag -a v0.4.0 -m "TTYrant 0.4.0" origin/main

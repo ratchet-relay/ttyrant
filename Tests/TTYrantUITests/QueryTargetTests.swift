@@ -26,6 +26,9 @@ private final class ServerLog: @unchecked Sendable {
     /// Apart from the lines: tabs read catalogs when they like.
     private var catalogs = 0
     var catalogReads: Int { lock.withLock { catalogs } }
+    private var opened = 0
+    var connections: Int { lock.withLock { opened } }
+    func countConnection() { lock.withLock { opened += 1 } }
     func countCatalog() { lock.withLock { catalogs += 1 } }
     func clear() { lock.withLock { entries = [] } }
 }
@@ -36,16 +39,17 @@ private final class ServerLog: @unchecked Sendable {
 private struct FakeServer: DatabaseDriver {
     let id: String
     var hasSchemas = true
+    var capabilities = DriverCapabilities(planning: PlanSupport(parameters: .anyValue))
     let log: ServerLog
     var name: String { id }
     var urlSchemes: [String] { [id] }
     let dialect = SQLDialect(keywords: [])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
-    let capabilities = DriverCapabilities(planning: PlanSupport(parameters: .anyValue))
     func isSystemSchema(_ name: String) -> Bool { name == "sys" }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
+        log.countConnection()
+        return Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
     }
 
     actor Connection: DatabaseConnection {
@@ -72,6 +76,11 @@ private struct FakeServer: DatabaseDriver {
             switch words.first {
             case "schema": schema = words[1]
             case "use": now = words[1]
+            case "print":
+                var said = QueryResult(status: "Done")
+                said.messages = (1...12).map { ServerMessage(text: "step \($0)") } + [ServerMessage(level: .error, text: "bad")]
+                return [said]
+            case "rows": return [QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]])]
             // A table only `public` has.
             case "orders" where schema != "public":
                 throw DatabaseError(kind: .query, message: "no orders", position: 1)
@@ -125,7 +134,8 @@ private struct FakeServer: DatabaseDriver {
 
     init() {
         store = ConnectionStore(
-            registry: DriverRegistry([FakeServer(id: "tree", log: log), FakeServer(id: "flat", hasSchemas: false, log: log)]),
+            registry: DriverRegistry([FakeServer(id: "tree", log: log), FakeServer(id: "flat", hasSchemas: false, log: log),
+                FakeServer(id: "bare", capabilities: DriverCapabilities(hasCatalog: false), log: log)]),
             secrets: NoSecrets(), fileURL: folder.appendingPathComponent("connections.json"))
         store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "app"]))
         store.save(SavedConnection(id: "f", name: "Flat", driver: "flat", values: ["db": "app"]))
@@ -168,6 +178,38 @@ private struct FakeServer: DatabaseDriver {
         model.choose(connection: "f")
         await wait { model.query.database != nil }
         #expect(model.query.schema == nil && model.place.problem == nil)
+    }
+
+    /// All that a script prints is there to read, where the rows would be.
+    @Test func whatIsPrintedTakesTheGridsPlace() async {
+        let pane = pane(["connection": "t"])
+        #expect(pane.messages.scrollView.isHidden)
+        await run("print", in: pane)
+        #expect(pane.messages.text == ((1...12).map { "step \($0)" } + ["bad"]).joined(separator: "\n"))
+        #expect(!pane.messages.scrollView.isHidden)
+        await run("rows", in: pane)
+        #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+        // An error with no results before it leaves none of the last run's.
+        await run("print", in: pane)
+        await run("schema sales", in: pane)
+        await run("orders", in: pane)
+        #expect(pane.messages.scrollView.isHidden && pane.messages.text.isEmpty)
+    }
+
+    /// Another login can have another schema, and one kept from before would fail every run.
+    @Test func aSchemaThatCannotBeSetIsNotKept() async {
+        let store = ConnectionStore(
+            registry: DriverRegistry([FakeServer(id: "own", capabilities: DriverCapabilities(canSetSchema: false), log: log)]),
+            secrets: NoSecrets(), fileURL: folder.appendingPathComponent("own.json"))
+        store.save(SavedConnection(id: "o", name: "Own", driver: "own", values: ["db": "app"]))
+        let pane = QueryPane(settings: ["connection": "o", "schema": "gone", "text": "q"], appearance: Appearance(), connections: store)
+        await run("a", in: pane)
+        #expect(log.runs == ["a @ app.public"])
+        await run("schema sales", in: pane)
+        #expect(pane.schemaPicker.titleOfSelectedItem == "sales" && pane.savedSettings?["schema"] == nil)
+        pane.choose(schema: "public")
+        await run("b", in: pane)
+        #expect(log.runs == ["a @ app.public", "b @ app.sales"])
     }
 
     private func settle(_ pane: QueryPane) async {
@@ -229,6 +271,47 @@ private struct FakeServer: DatabaseDriver {
         // The panel was not turned on by any of it.
         #expect(store.catalog("t", database: "app") == nil)
         pane.terminate()
+    }
+
+    /// One login for all of its runs, and none for typing.
+    @Test func aDatabaseWithoutACatalogIsNotConnectedToForNames() async throws {
+        store.save(SavedConnection(id: "b", name: "Bare", driver: "bare", values: ["db": "app"]))
+        let pane = pane(["connection": "b"])
+        let editor = try #require(pane.keyView as? CodeTextView)
+        editor.insertText("q", replacementRange: NSRange(location: 0, length: 0))
+        for _ in 0..<2 { await run("q", in: pane) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.connections == 1 && log.catalogReads == 0)
+        pane.terminate()
+
+        // Nor by the panel, which a run and an editor of a macro have show where they are.
+        let panel = ConnectionsPanelModel(store: store)
+        panel.reveal("b", database: "app", named: [], current: nil)
+        let names = EditorNames(connection: "b", database: "app", store: store)
+        names.onNeeded = { panel.reveal($0, database: $1, named: [], current: nil) }
+        names.read(for: EditorAssistance())
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.connections == 1 && store.catalog("b", database: "app") == nil)
+        // Opened by hand, it says why there is nothing, without signing in for that.
+        store.connect("b")
+        await wait { if case .connected = store.state("b") { true } else { false } }
+        let before = log.connections
+        store.loadCatalog("b", database: "app")
+        #expect(store.catalog("b", database: "app") == .unavailable("bare databases cannot be browsed yet."))
+        #expect(log.connections == before)
+        // As a note, not as something that failed and can be tried again.
+        panel.show("b/app", under: ["b", "b/app"])
+        #expect(panel.rows.contains { if case .notReadable = $0.content { true } else { false } })
+        #expect(!panel.rows.contains { if case .readingFailed = $0.content { true } else { false } })
+        // Nor does reading again, by hand or after a change, try to: that would fail, in a login for each database.
+        let reads = log.catalogReads
+        store.refresh("b")
+        var changes = CatalogChanges()
+        changes.databases = ["app"]
+        store.reread("b", changes)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.catalog("b", database: "app") == .unavailable("bare databases cannot be browsed yet."))
+        #expect(log.catalogReads == reads && log.connections <= before + 1)
     }
 
     @Test func aTabLeavesReadingToThePanelAndReadsForAURL() async throws {

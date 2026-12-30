@@ -3,11 +3,12 @@ import DatabaseDriver
 import SwiftUI
 import MySQLDriver
 import PostgresDriver
+import SQLServerDriver
 import TTYrantKit
 
 /// The databases this build can talk to.
 enum Drivers {
-    static let registry = DriverRegistry([PostgresDriver(), MySQLDriver()])
+    static let registry = DriverRegistry([PostgresDriver(), MySQLDriver(), SQLServerDriver()])
     /// What a new query tab uses, and one whose connection line is no
     /// other driver's URL.
     static let standard = "postgres"
@@ -157,6 +158,8 @@ final class QueryPane: NSObject, Pane {
     private let grid = ResultGrid()
     /// In the grid's place after Explain, until the next run.
     private let planOutline = PlanOutline()
+    /// The same for what the server said, when a result is only that.
+    let messages = MessageText()
     /// A plan is being made: Cancel stops its task, not the tab's session.
     private var isPlanning = false
     private var resultsTable: StackedView?
@@ -276,6 +279,7 @@ final class QueryPane: NSObject, Pane {
         let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
         driverID = saved?.driver ?? settings["driver"] ?? Drivers.standard
         driver = (connections?.registry ?? Drivers.registry).driver(driverID)
+        if driver?.capabilities.canSetSchema == false { schema = nil }
         super.init()
         build()
         connectionField.stringValue = savedConnectionID == nil ? settings["url"] ?? "" : ""
@@ -315,7 +319,7 @@ final class QueryPane: NSObject, Pane {
         if viewTab != nil {
             return say("Write only the view's query. ⌘↩ runs it and shows its rows, and changes no view. ⌘S saves the view.")
         }
-        say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
+        say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query \(driver.dialect.limitsWithTop ? "has a TOP" : "ends in a LIMIT").")
     }
 
     private static let choosing = "Choose a connection above to run queries on."
@@ -344,6 +348,7 @@ final class QueryPane: NSObject, Pane {
         viewStatement.apply(font: appearance.font, text: text, background: editor.backgroundColor)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         planOutline.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
+        messages.apply(font: appearance.appFont, text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
         exportButton.style(text: text)
@@ -463,6 +468,10 @@ final class QueryPane: NSObject, Pane {
                 say("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
                 NSSound.beep()
                 return nil
+            case .partOfBatch:
+                say("Please highlight the query to run.")
+                NSSound.beep()
+                return nil
             case nil:
                 NSSound.beep()
                 return nil
@@ -521,6 +530,7 @@ final class QueryPane: NSObject, Pane {
             target.schema == nil || target.schema == sessionSchema {
             schemas = path
         }
+        if !driver.capabilities.canSetSchema { schemas = [] }
         do {
             try Task.checkCancellation()
             let opened = try await driver.open(try await connectionSettings(driver, target))
@@ -594,8 +604,23 @@ final class QueryPane: NSObject, Pane {
     private func showPlan(_ plan: QueryPlan?) {
         planOutline.show(plan)
         planOutline.scrollView.isHidden = plan == nil
-        grid.scrollView.isHidden = plan != nil
-        toolbar?.isHidden = plan != nil
+        placeGrid(beside: plan == nil ? nil : planOutline.scrollView)
+    }
+
+    /// Shows a result: its rows, or in their place what the server said when that is all there is.
+    private func showInGrid(_ result: QueryResult?) {
+        grid.show(result?.columns.isEmpty == false ? result : nil)
+        let said = result.flatMap { QueryText.isOnlyMessages($0) ? $0.messages : nil }
+        messages.show(said ?? [])
+        placeGrid(beside: said == nil ? nil : messages.scrollView)
+    }
+
+    /// One at a time is shown: the grid with its buttons, or `other` in its place.
+    private func placeGrid(beside other: NSScrollView?) {
+        planOutline.scrollView.isHidden = other !== planOutline.scrollView
+        messages.scrollView.isHidden = other !== messages.scrollView
+        grid.scrollView.isHidden = other != nil
+        toolbar?.isHidden = other != nil
         resultsTable?.needsLayout = true
     }
 
@@ -692,14 +717,14 @@ final class QueryPane: NSObject, Pane {
     /// place it runs on. A run tries again. Only on a saved connection: a URL
     /// may be half typed.
     private func readNamesToType() {
-        guard sql.assistance.usesNames, running == nil, let driver,
+        guard sql.assistance.usesNames, running == nil, let driver, driver.capabilities.hasCatalog,
             let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
         else { return }
         let place = namesTarget
         guard ownNames?.target != place, readFor.map({ $0.target != place || $0.connection != saved }) ?? true else { return }
         switch panelCatalog {
         case .loading, .loaded: return
-        case .failed, nil: break
+        case .failed, .unavailable, nil: break
         }
         readFor = (place, saved)
         // One the panel failed to read is left as it shows.
@@ -722,9 +747,10 @@ final class QueryPane: NSObject, Pane {
     /// be in a transaction or run again meanwhile. A failure says nothing:
     /// the next run tries again.
     private func readNames(_ driver: any DatabaseDriver, key: String) {
+        guard driver.capabilities.hasCatalog else { return }
         switch panelCatalog {
         case .loading, .loaded: return
-        case .failed, nil: break
+        case .failed, .unavailable, nil: break
         }
         guard sql.assistance.usesNames, readingNames?.key != key else { return }
         if let ownNames, ownNames.key == key, ownNames.target == namesTarget, !ownNames.isStale { return }
@@ -766,7 +792,8 @@ final class QueryPane: NSObject, Pane {
         }
         if let current, current != sessionSchema {
             sessionSchema = current
-            schema = current
+            // Kept only where another session can be put in it.
+            schema = driver.capabilities.canSetSchema ? current : nil
         }
         showTarget()
     }
@@ -809,7 +836,7 @@ final class QueryPane: NSObject, Pane {
         _ driver: any DatabaseDriver, _ settings: ConnectionSettings, schema: String?
     ) async throws -> any DatabaseConnection {
         let opened = try await driver.open(settings)
-        guard let schema, driver.hasSchemas else { return opened }
+        guard let schema, driver.hasSchemas, driver.capabilities.canSetSchema else { return opened }
         do {
             try await opened.setSchema(schema)
             return opened
@@ -900,11 +927,11 @@ final class QueryPane: NSObject, Pane {
         showPlan(nil)
         self.results = results
         self.elapsed = elapsed
-        resultPicker.removeAllItems()
-        for (number, result) in results.enumerated() {
+        // All at once: `addItem(withTitle:)` looks through the ones there are, which takes seconds for a loop's results.
+        resultPicker.menu?.items = results.enumerated().map { number, result in
             let count = result.rows.count
             let what = result.columns.isEmpty ? result.status : "\(count.formatted()) \(count == 1 ? "row" : "rows")"
-            resultPicker.addItem(withTitle: "\(number + 1). \(what)")
+            return NSMenuItem(title: "\(number + 1). \(what)", action: nil, keyEquivalent: "")
         }
         resultPicker.isHidden = results.count < 2
         relayoutBottom()
@@ -918,12 +945,12 @@ final class QueryPane: NSObject, Pane {
     @objc private func showPickedResult() {
         let index = resultPicker.indexOfSelectedItem
         guard results.indices.contains(index) else {
-            grid.show(nil)
+            showInGrid(nil)
             say("Nothing came back · \(QueryText.time(elapsed))")
             return
         }
         let result = results[index]
-        grid.show(result.columns.isEmpty ? nil : result)
+        showInGrid(result)
         say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
     }
 
@@ -943,9 +970,9 @@ final class QueryPane: NSObject, Pane {
             results = []
             resultPicker.isHidden = true
             relayoutBottom()
-            grid.show(nil)
+            showInGrid(nil)
         }
-        say(QueryText.describe(error, in: sql, after: before))
+        say(QueryText.footer(error, in: sql, after: before, shown: error.resultsBefore.isEmpty ? nil : resultPicker.indexOfSelectedItem))
         if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
             dropConnection()
@@ -1258,7 +1285,7 @@ final class QueryPane: NSObject, Pane {
 
     /// Another schema, on the connection that is open.
     func choose(schema name: String) {
-        guard name != schema else { return showTarget() }
+        guard name != schema, driver?.capabilities.canSetSchema != false else { return showTarget() }
         change { pane in
             if let connection = pane.connection {
                 do {
@@ -1498,7 +1525,7 @@ final class QueryPane: NSObject, Pane {
 
     private func build() {
         connectionField.placeholderString =
-            "postgresql://user@host/database, mysql://user@host/database, or blank for PG* and ~/.pgpass"
+            "postgresql://user@host/database, mysql://user@host/database, sqlserver://user@host/database, or blank for PG* and ~/.pgpass"
         connectionField.isBordered = false
         connectionField.isBezeled = true
         connectionField.bezelStyle = .roundedBezel
@@ -1545,7 +1572,7 @@ final class QueryPane: NSObject, Pane {
         resultPicker.target = self
         resultPicker.action = #selector(showPickedResult)
         resultPicker.setContentHuggingPriority(.required, for: .horizontal)
-        footer.maximumNumberOfLines = 6
+        footer.maximumNumberOfLines = QueryText.footerLines
         footer.isSelectable = true
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.lineBreakMode = .byTruncatingMiddle
@@ -1573,7 +1600,8 @@ final class QueryPane: NSObject, Pane {
         let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [statusLabel], spacing: 10)
 
         planOutline.scrollView.isHidden = true
-        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView]))
+        messages.scrollView.isHidden = true
+        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView, messages.scrollView]))
         resultsTable = table
         // The grid runs to the pane's edges; the rows around it keep the padding.
         let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
@@ -1808,6 +1836,52 @@ final class LayeredView: NSView {
     override func layout() {
         super.layout()
         for view in subviews { view.frame = bounds }
+    }
+}
+
+/// What the server said, to scroll, select and copy: each message on a line of its own, errors in red.
+@MainActor
+final class MessageText {
+    let scrollView = NSTextView.scrollableTextView()
+    private var textColor = NSColor.textColor
+    private var font = NSFont.systemFont(ofSize: 12)
+    private var shown: [ServerMessage] = []
+
+    private var textView: NSTextView? { scrollView.documentView as? NSTextView }
+    var text: String { textView?.string ?? "" }
+
+    init() {
+        scrollView.borderType = .noBorder
+        textView?.isEditable = false
+        textView?.isRichText = false
+        textView?.usesFindBar = true
+        textView?.layoutManager?.allowsNonContiguousLayout = true
+        textView?.textContainerInset = NSSize(width: PaddedView.padding - 5, height: 6)
+        textView?.setAccessibilityLabel("Messages")
+    }
+
+    func apply(font: NSFont, text: NSColor, background: NSColor) {
+        (self.font, textColor) = (font, text)
+        scrollView.backgroundColor = background
+        textView?.backgroundColor = background
+        fill()
+    }
+
+    func show(_ messages: [ServerMessage]) {
+        guard messages != shown else { return }
+        shown = messages
+        fill()
+        textView?.scroll(.zero)
+    }
+
+    private func fill() {
+        let text = NSMutableAttributedString()
+        for (number, message) in shown.enumerated() {
+            text.append(NSAttributedString(string: (number == 0 ? "" : "\n") + message.text, attributes: [
+                .font: font, .foregroundColor: message.level == .error ? NSColor.systemRed : textColor,
+            ]))
+        }
+        textView?.textStorage?.setAttributedString(text)
     }
 }
 

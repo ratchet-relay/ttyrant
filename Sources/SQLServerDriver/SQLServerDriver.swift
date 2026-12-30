@@ -1,0 +1,349 @@
+import CFreeTDS
+import DatabaseDriver
+import Foundation
+
+/// SQL Server and Azure SQL, through FreeTDS's db-lib. This module is the only
+/// one that imports it. The library reads no configuration file and no environment variable:
+/// see the patch in Vendor/freetds.
+public struct SQLServerDriver: DatabaseDriver {
+    public init() {}
+
+    public var id: String { "sqlserver" }
+    public var name: String { "SQL Server" }
+
+    public var connectionFields: [ConnectionField] {
+        [
+            // `connect` also takes a `url` setting, `sqlserver://user@host:port/database`,
+            // for the query tab's connection line; the form does not show it.
+            ConnectionField(id: "host", label: "Host", placeholder: "such as localhost", isRequired: true),
+            ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "1433"),
+            ConnectionField(id: "database", label: "Database", placeholder: "the user's default"),
+            ConnectionField(id: "user", label: "User", isRequired: true),
+            ConnectionField(id: "password", label: "Password", kind: .secret),
+        ] + ConnectionField.sshTunnel + [
+            ConnectionField(
+                id: "encrypt", label: "Mode",
+                kind: .choice([
+                    .init("", "Verify certificate and host name", note: "Encrypts or does not connect, and checks that it is the right server."),
+                    .init("strict", "Strict", note: "The same, with TDS 8.0: for SQL Server 2022 and newer, and Azure SQL."),
+                    .init("trust", "Do not verify", note: "Encrypts or does not connect. Does not check that it is the right server."),
+                ]), section: .ssl),
+            ConnectionField(
+                id: "ca-file", label: "CA Certificate", kind: .file, placeholder: "the system's authorities", section: .ssl,
+                condition: .init("encrypt", in: ["", "strict"], hides: false)),
+        ]
+    }
+
+    public var dialect: SQLDialect { .sqlServer }
+    public var capabilities: DriverCapabilities { DriverCapabilities(hasCatalog: false, canSetSchema: false) }
+    public var urlSchemes: [String] { ["sqlserver", "mssql"] }
+    public var defaultPort: Int? { 1433 }
+    public var databaseField: String? { "database" }
+    public var serverDatabase: String? { "master" }
+
+    public func isSystemSchema(_ name: String) -> Bool {
+        let name = name.lowercased()
+        return ["sys", "information_schema", "guest"].contains(name) || name.hasPrefix("db_")
+    }
+
+    public func isSystemDatabase(_ name: String) -> Bool {
+        ["master", "model", "msdb", "tempdb"].contains(name.lowercased())
+    }
+
+    public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(maxRows: 1000) }
+
+    /// Only where one of them is the table's own identity: the server refuses this for a table without one, and then wants
+    /// a value for it. A query can give the identity of another table.
+    public func givingIdentities(to table: String, columns: [String]) -> (before: String, after: String)? {
+        let object = "OBJECT_ID(\(Self.quoted(table, prefix: "N")))"
+        let isOne = columns.map { "COLUMNPROPERTY(\(object), \(Self.quoted($0, prefix: "N")), 'IsIdentity') = 1" }.joined(separator: " OR ")
+        func set(_ value: String) -> String { "IF \(isOne) SET IDENTITY_INSERT \(table) \(value);" }
+        return (set("ON"), set("OFF"))
+    }
+
+    public func literal(_ value: String?, type: String) -> String {
+        guard let value else { return "NULL" }
+        let isNumber = !value.isEmpty && value.utf8.allSatisfy { (0x30...0x39).contains($0) || "+-.eE".utf8.contains($0) }
+        switch type.lowercased().prefix(while: { $0.isLetter || $0.isNumber }) {
+        // Never as strings: in a statement of several rows one would take the type of the numbers beside it.
+        case "tinyint", "smallint", "int", "bigint", "decimal", "numeric", "money", "smallmoney", "bit":
+            if isNumber { return value }
+        case "float", "real":
+            // With an exponent it is a float, and keeps the sign of -0.
+            if isNumber { return value.lowercased().contains("e") ? value : value + "e0" }
+        case "datetime", "smalldatetime":
+            // With a space the session's DATEFORMAT says which is the day.
+            return Self.quoted(value.replacingOccurrences(of: " ", with: "T"))
+        case "binary", "varbinary", "image", "timestamp", "rowversion", "udt":
+            if value.hasPrefix("0x") { return value }
+        case "char", "varchar", "text", "date", "time", "datetime2", "datetimeoffset", "uniqueidentifier":
+            // A longer one beside one of the last line's would be cut at 4,000: the column of the statement is then
+            // `nvarchar(4000)`. With the N it is `nvarchar(max)`.
+            if value.utf8.count <= 4000, value.utf8.allSatisfy({ $0 < 128 }) { return Self.quoted(value) }
+        default: break
+        }
+        return Self.quoted(value, prefix: "N")
+    }
+
+    /// The server drops a backslash at the end of a line with the line end, even in a string. So another such pair
+    /// is written after it, for the server to drop instead. Doubling both is not enough before a return alone, where a
+    /// long text and a short one are read differently. In pieces put together with `+`, a few thousand such
+    /// lines are more than the server can take.
+    static func quoted(_ value: String, prefix: String = "") -> String {
+        let escaped = Array(value.escaping(["'": "''"]).utf8)
+        var written: [UInt8] = []
+        written.reserveCapacity(escaped.count + 2)
+        for (index, byte) in escaped.enumerated() {
+            written.append(byte)
+            if byte == 0x5C, index + 1 < escaped.count, [10, 13].contains(escaped[index + 1]) { written += [0x5C, 10] }
+        }
+        return "\(prefix)'\(String(decoding: written, as: UTF8.self))'"
+    }
+
+    public func wholeValue(of column: String, type: String) -> String { column }
+
+    public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
+        var kept = withoutSecrets(settings)
+        kept.values["url"] = settings.values["url"].flatMap(Self.withoutPassword)
+        return kept
+    }
+
+    /// `sqlserver://user:secret@host/db?password=secret` loses both. Nil for one that
+    /// is not read as it was meant, where the password could be anywhere: a `#`, `/` or `?` in
+    /// it does that, and so do the form JDBC has, `;password=secret`, and a parameter of another client's, `pwd`.
+    static func withoutPassword(_ url: String) -> String? {
+        guard var parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
+            SQLServerDriver().urlSchemes.contains(parts.scheme?.lowercased() ?? "")
+        else { return nil }
+        guard (parts.queryItems ?? []).allSatisfy({ SQLServerEndpoint.parameters.contains($0.name.lowercased()) }) else { return nil }
+        parts.password = nil
+        parts.queryItems = parts.queryItems?.filter { $0.name.lowercased() != "password" }
+        if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
+        guard parts.fragment == nil, let kept = parts.string, !kept.contains(";"),
+            !(parts.percentEncodedPath + (parts.percentEncodedQuery ?? "")).contains("@")
+        else { return nil }
+        return kept
+    }
+
+    public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        let endpoint = try SQLServerEndpoint(settings)
+        return try await withCheckedThrowingContinuation { continuation in
+            // Connecting blocks, on the network and on name lookup.
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try SQLServerConnection(endpoint) as any DatabaseConnection })
+            }
+        }
+    }
+}
+
+/// Where and how to connect, from the settings: a URL first, then the
+/// fields, which win.
+struct SQLServerEndpoint: Sendable {
+    enum Encryption: String, Sendable {
+        /// TLS with a certificate that a trusted authority signed for the host named.
+        case verify
+        /// The same, before anything of SQL Server's own protocol.
+        case strict
+        /// TLS or no connection, its certificate not checked.
+        case trust
+    }
+
+    var host: String
+    var port: UInt16 = 1433
+    var user: String
+    var password: String?
+    var database: String?
+    var encryption: Encryption = .verify
+    /// A file of authorities to trust; the system's when nil.
+    var certificateAuthority: String?
+    /// The way there when it is through SSH.
+    var tunnel: SSHTunnelLease?
+
+    init(_ settings: ConnectionSettings) throws {
+        try settings.requireTunnelIfOn()
+        tunnel = settings.tunnel
+        var values: [String: String] = [:]
+        if let url = settings["url"] { values = try Self.values(fromURL: url) }
+        for key in ["host", "port", "database", "user", "password", "encrypt"] {
+            if let value = settings[key] { values[key] = value }
+        }
+        if let path = settings.path("ca-file") { values["ca-file"] = path }
+
+        guard let host = values["host"] else { throw Self.problem("The host is missing.") }
+        guard !host.contains("\\") else {
+            throw Self.problem("A named instance, as in \(host), cannot be looked up. Give the host and the port the instance listens on.")
+        }
+        self.host = host
+        if let port = values["port"] {
+            guard let number = UInt16(port), number > 0 else { throw Self.problem("The port \(port) is not a port number.") }
+            self.port = number
+        }
+        guard let user = values["user"] else { throw Self.problem("The user is missing. Only SQL Server logins can be used.") }
+        self.user = user
+        password = values["password"]
+        database = values["database"]
+        if let mode = values["encrypt"] {
+            guard let encryption = Encryption(rawValue: mode.lowercased()) else {
+                throw Self.problem("encrypt=\(mode) is not one of verify, strict and trust.")
+            }
+            self.encryption = encryption
+        }
+        // One left over from another mode does not count.
+        certificateAuthority = encryption == .trust ? nil : values["ca-file"]
+        if let certificateAuthority, !FileManager.default.isReadableFile(atPath: certificateAuthority) {
+            throw Self.problem("The CA certificate \(certificateAuthority) cannot be read.")
+        }
+    }
+
+    private static func problem(_ message: String) -> DatabaseError { DatabaseError(kind: .connection, message: message) }
+
+    /// What a URL can have after its `?`.
+    static let parameters: Set = ["database", "encrypt", "ca-file", "password"]
+
+    /// `sqlserver://user:password@host:port/database?encrypt=strict&ca-file=/path`.
+    private static func values(fromURL url: String) throws -> [String: String] {
+        guard let parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
+            SQLServerDriver().urlSchemes.contains(parts.scheme?.lowercased() ?? ""), parts.fragment == nil, !url.contains(";")
+        else {
+            var error = problem("Not a SQL Server URL. Write it as sqlserver://user@host:port/database.")
+            error.hint = "In a password, write # as %23, / as %2F, ? as %3F, @ as %40 and ; as %3B."
+            throw error
+        }
+        var values: [String: String] = [:]
+        values["host"] = parts.host.flatMap { $0.isEmpty ? nil : $0 }
+        values["port"] = parts.port.map(String.init)
+        values["user"] = parts.user
+        values["password"] = parts.password
+        let path = parts.path.drop { $0 == "/" }
+        values["database"] = path.isEmpty ? nil : String(path)
+        for item in parts.queryItems ?? [] {
+            let name = item.name.lowercased()
+            guard parameters.contains(name) else {
+                throw problem("\(item.name) in the URL is not known. It can have database, encrypt and ca-file.")
+            }
+            guard let value = item.value, !value.isEmpty else { continue }
+            if name == "database", let instance = values["database"] {
+                // Other clients have the database here, and an instance where ours is.
+                throw problem("The URL names a database twice, \(instance) and \(value). A named instance cannot be looked up: give its port.")
+            }
+            values[name] = value
+        }
+        return values
+    }
+
+    /// FreeTDS's first connections race in what it sets up once, so one is made alone. Until one
+    /// has been made, each waits for the one before it.
+    private static let first = NSLock()
+    nonisolated(unsafe) private static var hasConnected = false
+
+    /// Opens a connection as these settings say, or throws what the server
+    /// or the library said.
+    func open() throws -> OpaquePointer {
+        SQLServerConnection.libraryReady
+        Self.first.lock()
+        if Self.hasConnected {
+            Self.first.unlock()
+            return try login()
+        }
+        defer { Self.first.unlock() }
+        let opened = try login()
+        Self.hasConnected = true
+        return opened
+    }
+
+    private func login() throws -> OpaquePointer {
+        guard let login = dblogin() else { throw Self.problem("out of memory") }
+        defer { dbloginfree(login) }
+        func set(_ value: String, _ which: Int32, _ what: String) throws {
+            guard !value.utf8.contains(0), dbsetlname(login, value, which) == SUCCEED else { throw Self.problem("The \(what) is too long.") }
+        }
+        // Always set: without a version the library tries older ones, which know no encryption.
+        dbsetlversion(login, BYTE(DBVERSION_74))
+        try set(user, Int32(DBSETUSER), "user")
+        if let password { try set(password, Int32(DBSETPWD), "password") }
+        if let database { try set(database, Int32(DBSETDBNAME), "database's name") }
+        try set("TTYrant", Int32(DBSETAPP), "app's name")
+        try set("UTF-8", Int32(DBSETCHARSET), "character set")
+        try set(encryption == .strict ? "strict" : "require", Int32(DBSETENCRYPTION), "encryption")
+        // Always set too: a path, or none for a certificate that is not checked.
+        dbsetlcafile(login, encryption == .trust ? "" : certificateAuthority ?? "/etc/ssl/cert.pem")
+        var server = "\(host):\(port)"
+        if let tunnel {
+            server = "127.0.0.1:\(tunnel.port)"
+            // The certificate is for the database's own name.
+            dbsetlcerthost(login, host)
+        }
+        let said = Said()
+        guard let opened = said.hears({ tdsdbopen(login, server, 1) }) else { throw failure(said) }
+        return opened
+    }
+
+    /// Why there is no connection.
+    private func failure(_ said: Said) -> DatabaseError {
+        let errors = said.messages.filter { $0.severity > 10 }
+        // Cannot open the database. A failed login is reported after it.
+        if let refused = errors.first(where: { $0.number == 4060 }) {
+            var error = DatabaseError(kind: .connection, message: refused.text, code: "4060")
+            error.refusesOnlyDatabase = true
+            return error
+        }
+        if let refused = errors.first { return DatabaseError(kind: .connection, message: refused.text, code: String(refused.number)) }
+        let place = "\(host):\(port)"
+        let numbers = Set(said.libraryErrors.map(\.number))
+        if numbers.contains(Int32(SYBEUHST)) { return Self.problem("The host \(host) was not found.") }
+        if let refused = said.libraryErrors.first(where: { $0.number == Int32(SYBEFCON) }), refused.reason > 0 {
+            var error = Self.problem("The server's certificate was not accepted: \(Self.reason(refused.reason, host: host)).")
+            error.hint = "Give the certificate of the authority that signed it, or choose not to verify it."
+            return error
+        }
+        if let unreachable = said.libraryErrors.first(where: { $0.number == Int32(SYBECONN) }), unreachable.reason > 0 {
+            return Self.problem("\(place) could not be reached: \(String(cString: strerror(unreachable.reason))).")
+        }
+        if numbers.contains(Int32(SYBETIME)) { return Self.problem("\(place) did not answer in time.") }
+        var error = Self.problem("The server at \(place) did not complete the sign-in.")
+        if encryption == .strict { error.hint = "It may not support strict encryption." }
+        return error
+    }
+
+    /// OpenSSL's reasons for refusing a certificate that a user is likely to meet.
+    private static func reason(_ code: Int32, host: String) -> String {
+        switch code {
+        case 9: "it is not valid yet"
+        case 10: "it has expired"
+        case 18: "it is self-signed"
+        case 19, 20, 21: "it is signed by an authority that is not trusted"
+        case 62, 64: "it is for another host than \(host)"
+        default: "error \(code)"
+        }
+    }
+}
+
+extension SQLDialect {
+    /// The words a query is colored with. Completion and the rest of T-SQL are issue 673's.
+    public static let sqlServer = SQLDialect(
+        keywords: Set(
+            """
+            add all alter and any as asc authorization backup begin between break browse bulk by cascade case check checkpoint
+            close clustered coalesce collate column commit compute constraint contains containstable continue convert create cross
+            current current_date current_time current_timestamp current_user cursor database dbcc deallocate declare default delete
+            deny desc disk distinct distributed double drop dump else end errlvl escape except exec execute exists exit external
+            fetch file fillfactor for foreign freetext freetexttable from full function goto grant group having holdlock identity
+            identity_insert identitycol if in index inner insert intersect into is join key kill left like lineno load merge
+            national nocheck nonclustered not null nullif of off offsets on open opendatasource openquery openrowset openxml option
+            or order outer over percent pivot plan precision primary print proc procedure public raiserror read readtext
+            reconfigure references replication restore restrict return revert revoke right rollback rowcount rowguidcol rule save
+            schema securityaudit select session_user set setuser shutdown some statistics system_user table tablesample textsize
+            then to top tran transaction trigger truncate tsequal union unique unpivot update updatetext use user values varying
+            view waitfor when where while with within writetext
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        unreservedKeywords: Set(
+            "apply catch go isolation nolock output partition returns throw try".split(separator: " ").map(String.init)),
+        typeNames: Set(
+            """
+            bigint binary bit char date datetime datetime2 datetimeoffset decimal float geography geometry hierarchyid image int json
+            money nchar ntext numeric nvarchar real rowversion smalldatetime smallint smallmoney sql_variant sysname text time timestamp tinyint
+            uniqueidentifier varbinary varchar vector xml
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        identifierQuotes: [QuotePair("[", "]"), QuotePair("\"", "\"")],
+        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true)
+}

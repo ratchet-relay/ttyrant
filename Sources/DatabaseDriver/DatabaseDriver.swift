@@ -86,6 +86,10 @@ public protocol DatabaseDriver: Sendable {
     /// whole table's rows, which may refer to each other in any order.
     func insertSession(copyingTable: Bool) -> InsertSession
 
+    /// What goes around the INSERTs into `table`, written as SQL, when they give values to `columns`, which are
+    /// identity columns of a query's result; nil when nothing is needed.
+    func givingIdentities(to table: String, columns: [String]) -> (before: String, after: String)?
+
     /// A value of a result as SQL, its type named as `QueryResult.Column`
     /// does; nil is NULL.
     func literal(_ value: String?, type: String) -> String
@@ -151,8 +155,12 @@ public protocol DatabaseConnection: Sendable {
     /// result for each one that ran. No result holds more than `rowLimit`
     /// rows: past it the result is marked as cut short, and what the script
     /// did before and does after stands. Where the statements after it could
-    /// not run, the result says so in `skippedRest`.
+    /// not run, the result says so in `skippedRest` or `mayHaveSkippedRest`.
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
+
+    /// The columns of `table`, written as SQL, that an INSERT has to leave out, as the server fills them in. Nil
+    /// when there is no such table here, or it is not known: then `QueryResult.Column.refusesValues` tells.
+    func columnsRefusingValues(in table: String) async throws -> Set<String>?
 
     /// Runs one maintenance statement, handing over what the server says as
     /// it says it, from any thread. One it reports on in rows can end without
@@ -286,6 +294,7 @@ extension DatabaseConnection {
     public func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
         _ = try await run(sql, rowLimit: 1)
     }
+    public func columnsRefusingValues(in table: String) async throws -> Set<String>? { nil }
     public var database: String? { nil }
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }
@@ -344,10 +353,16 @@ public struct QueryResult: Equatable, Sendable {
         public var name: String
         /// The type as the database names it, such as `timestamp with time zone`.
         public var typeName: String
+        /// Whether the server numbers the rows with it and takes no value for it, unless told to.
+        public var isIdentity: Bool
+        /// Whether the server fills it in and never takes a value for it, so that an INSERT has to leave it out.
+        public var refusesValues: Bool
 
-        public init(name: String, typeName: String) {
+        public init(name: String, typeName: String, isIdentity: Bool = false, refusesValues: Bool = false) {
             self.name = name
             self.typeName = typeName
+            self.isIdentity = isIdentity
+            self.refusesValues = refusesValues
         }
     }
 
@@ -359,6 +374,10 @@ public struct QueryResult: Equatable, Sendable {
     public var isCutShort: Bool
     /// True when stopping at the limit also stopped any statements after it.
     public var skippedRest = false
+    /// The same where the driver cannot tell whether there were any, or whether they ran.
+    public var mayHaveSkippedRest = false
+    /// What the server said while it ran, such as what `PRINT` prints.
+    public var messages: [ServerMessage] = []
     /// What the database said the statement did, such as `UPDATE 3`.
     public var status: String
     /// The rows a statement changed, when it says.
@@ -406,7 +425,8 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// What a review is told in place of a `message` that may quote a row.
     /// See `setMessageForReview`.
     public private(set) var messageForReview: String?
-    /// The results of the statements that ran before the one that failed.
+    /// The results of the statements that ran before the one that failed, and
+    /// after it where a script goes on, as a batch of SQL Server's does.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was
     /// rolled back with the one that failed.
@@ -558,6 +578,11 @@ public struct SQLDialect: Equatable, Sendable {
     /// True when a name written without quotes is taken in lower case, as
     /// in PostgreSQL.
     public var foldsBareNames: Bool
+    /// The word, in lower case, that alone on a line ends a batch, `go`, where a script
+    /// goes to the server in batches and not by statement; nil elsewhere.
+    public var batchSeparator: String?
+    /// True where a query says how many rows it wants with `TOP` or `FETCH NEXT`, and has no `LIMIT`.
+    public var limitsWithTop: Bool
 
     public struct BodyLanguage: Equatable, Sendable {
         public var name: String
@@ -586,7 +611,8 @@ public struct SQLDialect: Equatable, Sendable {
         tableFunctions: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
-        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false
+        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false, batchSeparator: String? = nil,
+        limitsWithTop: Bool = false
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -604,6 +630,8 @@ public struct SQLDialect: Equatable, Sendable {
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts
         self.foldsBareNames = foldsBareNames
+        self.batchSeparator = batchSeparator
+        self.limitsWithTop = limitsWithTop
     }
 
     /// The statement that gives a table another name, where it is.

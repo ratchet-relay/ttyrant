@@ -95,7 +95,8 @@ final class ExportWizardModel {
         format = includesStructure
             ? .sql : ResultExport(rawValue: UserDefaults.standard.string(forKey: Self.formatKey) ?? "") ?? .csv
         let rows = UserDefaults.standard.integer(forKey: Self.rowsPerStatementKey)
-        rowsPerStatementText = String(rows == 0 ? 100 : Self.clamped(rows))
+        maxRows = driver.insertSession(copyingTable: table != nil).maxRows ?? Self.rowsPerStatementRange.upperBound
+        rowsPerStatementText = String(rows == 0 ? 100 : min(Self.clamped(rows), maxRows))
         let saved = UserDefaults.standard.string(forKey: Self.folderKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
         folder = saved.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -111,11 +112,16 @@ final class ExportWizardModel {
         min(max(rows, rowsPerStatementRange.lowerBound), rowsPerStatementRange.upperBound)
     }
 
+    /// The most this database takes in one statement.
+    private let maxRows: Int
+
     /// What was typed, brought into the range; 100 for what is no number.
-    var rowsPerStatement: Int { Self.clamped(Int(rowsPerStatementText.trimmingCharacters(in: .whitespaces)) ?? 100) }
+    var rowsPerStatement: Int { min(Self.clamped(Int(rowsPerStatementText.trimmingCharacters(in: .whitespaces)) ?? 100), maxRows) }
 
     func settleRowsPerStatement() {
         rowsPerStatementText = String(rowsPerStatement)
+        // At this database's own limit, what was chosen for the others stays.
+        guard rowsPerStatement < maxRows || UserDefaults.standard.integer(forKey: Self.rowsPerStatementKey) < maxRows else { return }
         UserDefaults.standard.set(rowsPerStatement, forKey: Self.rowsPerStatementKey)
     }
 
@@ -279,6 +285,8 @@ final class ExportWizardModel {
             rows = "SELECT \(selected.joined(separator: ", ")) FROM "
                 + QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
         }
+        // A table's own query, above, has left them out already.
+        if table == nil { style.refused = try await connection.columnsRefusingValues(in: style.table).map { Set($0.map { $0.lowercased() }) } }
         writer?.inserts = style
         try writer?.write(script: session.opening)
         if let table, table.includesStructure {

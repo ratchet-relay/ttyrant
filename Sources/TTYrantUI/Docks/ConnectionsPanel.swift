@@ -265,7 +265,8 @@ final class ConnectionsPanelModel: HistoryPanel {
     /// below stay as the user left them, and so does the selection. The
     /// catalog is read either way: completion takes its names from it.
     func reveal(_ id: String, database: String?, named: [String], current: String?) {
-        guard store.saved.connection(id) != nil else { return }
+        // Without a catalog there is nothing to show, and no reason to sign in.
+        guard let saved = store.saved.connection(id), store.driver(of: saved)?.capabilities.hasCatalog != false else { return }
         switch store.state(id) {
         case .disconnected, .failed:
             store.connect(id)
@@ -321,7 +322,7 @@ final class ConnectionsPanelModel: HistoryPanel {
             then(nodes)
         case (.connected, nil):
             store.loadCatalog(id, database: database)
-        case (.disconnected, _), (.failed, _), (_, .failed?):
+        case (.disconnected, _), (.failed, _), (_, .failed?), (_, .unavailable?):
             waiting.isOver = true
         default:
             break
@@ -572,6 +573,12 @@ private struct TreeRowView: View {
             FailureRow(depth: row.depth, message: message) {
                 Button("Retry") { model.store.loadCatalog(row.connection, database: row.database) }
             }
+        case .notReadable(let message):
+            Text(message)
+                .foregroundStyle(Color.part(.faintText))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, indent(row.depth))
+                .padding(.vertical, 4)
         case .nothing:
             Text("Nothing here")
                 .foregroundStyle(Color.part(.faintText))
@@ -677,7 +684,7 @@ private struct DatabaseRow: View {
         case .loaded?: .on
         case .failed?: .failed
         case .loading?: .busy
-        case nil: model.store.isLive(connection, database: database) ? .on : .off
+        case .unavailable?, nil: model.store.isLive(connection, database: database) ? .on : .off
         }
     }
 
@@ -1166,7 +1173,7 @@ enum CatalogIcon {
         if any({ $0 == "bytea" || $0.hasSuffix("blob") || $0.hasSuffix("binary") }) { return .binary }
         let numbers = [
             "int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "bigserial", "smallserial",
-            "numeric", "decimal", "real", "double", "float", "money", "number",
+            "numeric", "decimal", "real", "double", "float", "money", "smallmoney", "number",
         ]
         if any({ numbers.contains($0) }) { return .number }
         if any({ $0.hasSuffix("char") || $0.hasSuffix("text") || ["character", "string", "name", "clob"].contains($0) }) {

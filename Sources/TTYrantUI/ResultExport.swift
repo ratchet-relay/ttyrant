@@ -74,7 +74,7 @@ enum ResultExport: String, CaseIterable {
         guard let value else { return "null" }
         switch CatalogIcon.valueKind(type) {
         case .number where isNumber(value): return value
-        case .boolean: return boolean(value).map { $0 ? "true" : "false" } ?? jsonString(value)
+        case .boolean: return boolean(value, type).map { $0 ? "true" : "false" } ?? jsonString(value)
         case .document where !type.lowercased().contains("xml") && isJSON(value): return value
         default: return jsonString(value)
         }
@@ -93,8 +93,8 @@ enum ResultExport: String, CaseIterable {
             switch CatalogIcon.valueKind(type) {
             case .number where isNumber(value):
                 out += "<c><v>\(value)</v></c>"
-            case .boolean where boolean(value) != nil:
-                out += "<c t=\"b\"><v>\(boolean(value)! ? 1 : 0)</v></c>"
+            case .boolean where boolean(value, type) != nil:
+                out += "<c t=\"b\"><v>\(boolean(value, type)! ? 1 : 0)</v></c>"
             default:
                 let text = xmlText(String(value.prefix(32_767)))
                 out += "<c t=\"inlineStr\"\(isHeader ? " s=\"1\"" : "")><is><t xml:space=\"preserve\">\(text)</t></is></c>"
@@ -107,8 +107,11 @@ enum ResultExport: String, CaseIterable {
         text.range(of: #"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"#, options: .regularExpression) != nil
     }
 
-    private static func boolean(_ text: String) -> Bool? {
+    private static func boolean(_ text: String, _ type: String) -> Bool? {
         switch text.lowercased() {
+        // As SQL Server has them.
+        case "1" where type.lowercased() == "bit": true
+        case "0" where type.lowercased() == "bit": false
         case "t", "true": true
         case "f", "false": false
         default: nil
@@ -153,17 +156,30 @@ struct InsertStyle {
     /// Whether an identity column that refuses values has to take these.
     var overridesIdentity = false
     var driver: any DatabaseDriver
+    /// The table's columns that take no value, in lower case; nil when they are not known.
+    var refused: Set<String>?
+
+    /// Whether an INSERT gives this one a value. The result knows only of the table it came from, which can be another.
+    func writes(_ column: QueryResult.Column) -> Bool {
+        refused.map { !$0.contains(column.name.lowercased()) } ?? !column.refusesValues
+    }
 
     /// Where a statement ends whatever its rows: servers refuse one too long.
     static let sizeLimit = 1 << 20
+    /// Where a batch ends, for a database that runs a file in those: with all of a large
+    /// export in one, SQL Server runs out of memory and loads nothing.
+    static let batchRows = 1000
+
+    /// What ends one, on a line of its own; nil for a database without them.
+    var batchEnd: String? { driver.dialect.batchSeparator.map { $0.uppercased() + "\n" } }
 
     func head(_ columns: [QueryResult.Column]) -> String {
-        let names = columns.map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
+        let names = columns.filter(writes).map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
         return "INSERT INTO \(table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
     }
 
     func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
-        "(" + zip(row, columns).map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
+        "(" + zip(row, columns).filter { writes($1) }.map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
     }
 }
 
@@ -184,6 +200,10 @@ final class ExportWriter {
     var inserts: InsertStyle?
     /// The rows and the size of the INSERT being written; no rows when none is open.
     private var statement = (rows: 0, size: 0)
+    /// The same for the batch, up to the end of the last INSERT.
+    private var batch = (rows: 0, size: 0)
+    /// What goes after the last INSERT when they give identities.
+    private var afterInserts: String?
     private var hasText = false
 
     init(format: ResultExport, to destination: URL, inserts: InsertStyle? = nil) throws {
@@ -203,15 +223,16 @@ final class ExportWriter {
     /// Writes SQL of its own between the rows' statements, for `.sql`.
     func write(script: String) throws {
         guard !script.isEmpty else { return }
-        try endStatement()
+        try endInserts()
         try append((hasText ? "\n" : "") + script)
         hasText = true
     }
 
-    private func endStatement() throws {
+    private func endInserts() throws {
         guard statement.rows > 0 else { return }
         statement = (0, 0)
-        try append(";\n")
+        try append(";\n" + (afterInserts.map { "\n" + $0 + "\n" } ?? ""))
+        afterInserts = nil
     }
 
     private func insert(_ row: [String?], columns: [QueryResult.Column], style: InsertStyle) -> String {
@@ -221,7 +242,20 @@ final class ExportWriter {
             let isFull = statement.rows >= style.rowsPerStatement
                 || statement.size + values.utf8.count > InsertStyle.sizeLimit
             text = isFull ? ";\n" : ",\n"
-            if isFull { statement = (0, 0) }
+            if isFull {
+                batch = (batch.rows + statement.rows, batch.size + statement.size)
+                statement = (0, 0)
+                if let end = style.batchEnd, batch.rows >= InsertStyle.batchRows || batch.size >= InsertStyle.sizeLimit {
+                    text += end
+                    batch = (0, 0)
+                }
+            }
+        }
+        let identities = rowsWritten == 0 ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
+        if !identities.isEmpty, let around = style.driver.givingIdentities(to: style.table, columns: identities) {
+            text += (hasText ? "\n" : "") + around.before + "\n"
+            hasText = true
+            afterInserts = around.after
         }
         if statement.rows == 0 { text += (hasText ? "\n" : "") + style.head(columns) }
         hasText = true
@@ -241,7 +275,9 @@ final class ExportWriter {
             case .json: text = "["
             case .excel: text = XLSX.sheetStart + ResultExport.xlsxRow(columns.map(\.name), columns: columns, isHeader: true)
             case .sql:
-                guard inserts != nil else { throw ExportFailure(message: "There is no table to write INSERT statements for.") }
+                guard let inserts else { throw ExportFailure(message: "There is no table to write INSERT statements for.") }
+                let columns = columns.filter(inserts.writes)
+                guard !columns.isEmpty else { throw ExportFailure(message: "The query has no column an INSERT can give a value.") }
                 var seen: Set<String> = []
                 if let twice = columns.first(where: { !seen.insert($0.name.lowercased()).inserted }) {
                     throw ExportFailure(
@@ -270,7 +306,7 @@ final class ExportWriter {
         if columns == nil, format != .sql { try write(columns: [], rows: []) }
         switch format {
         case .csv: break
-        case .sql: try endStatement()
+        case .sql: try endInserts()
         case .json: try append(rowsWritten == 0 ? "]\n" : "\n]\n")
         case .excel: try append(XLSX.sheetEnd)
         }

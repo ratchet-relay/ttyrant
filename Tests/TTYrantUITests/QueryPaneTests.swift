@@ -1,6 +1,7 @@
 import AppKit
 import DatabaseDriver
 import Foundation
+import SQLServerDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -93,6 +94,88 @@ import TTYrantKit
         #expect(try sql("|" + script.replacingOccurrences(of: "|", with: ""), .mysql) == "select 0;")
     }
 
+    /// A script for SQL Server goes in batches, and a part of one could do something else by itself.
+    @Test func onlyAWholeBatchRunsFromTheCursor() throws {
+        let dialect = SQLDialect.sqlServer
+        for script in [
+            "select| * from orders\nGO\ndelete from orders", "select 1\ngo 5|", "if @x = 1 begin delete a; del|ete b; end", "select 1;\nsel|ect 2;",
+            "sel|ect 1 /* a\n*/ GO\ndelete t",
+        ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
+        for script in ["select| 1\nfrom go_t;", "sel|ect 'a\nGO\n'", "sel|ect 1 -- a\n/*\nGO\n*/"] {
+            #expect(try sql(script, dialect) != nil, "\(script)")
+        }
+        #expect(try sql("select| 1\nGO") != nil)
+        // Nothing need stand between two statements, and the second is not to run unseen.
+        for script in [
+            "sel|ect * from orders\n\ndelete from orders where id = 5", "select 1\ndel|ete t", "set nocount on\ndelete| t", "sp_help|\ndrop table t",
+            "in|sert t values (1)\nexec p", "insert t select 1\nexec| p", "insert t exec p\nexec| q", "exec| p\nexec q", "upd|ate t set a = 1\nupdate u set a = 1",
+            "with a as (select 1 x) select| * from a\ntruncate table t", "if @x = 1 pr|int 'a'\ndelete t", "if @x = 1 delete a\ndel|ete b",
+            "grant select on t to u\ngrant| insert on t to u", "alter index i on t rebuild\ndrop| table t", "declare @x int = 1\ndelete| t where i = @x",
+            "merge t using u on 1 = 1 when matched then delete\ndelete| u", "alter table t drop column a\ndrop| table t",
+        ] { #expect(try atCursor(script, dialect) == .partOfBatch, "\(script)") }
+        for script in [
+            "with a as (select 1 x) delete| from a", "exec| p 'delete'", "drop| table if exists a, b", "truncate| table t", "set| nocount on",
+            "create| trigger r on t after insert, update as delete u drop table v", "select| [delete], 'drop' from t -- exec p",
+            "create| table t (a int references u on delete cascade)", "insert| t values (1), (2)", "insert| t (a) values (1)",
+        ] { #expect(try sql(script, dialect) != nil, "\(script)") }
+    }
+
+    /// One statement, or harmless, but it takes knowing where a statement ends to say so.
+    @Test(arguments: [
+        "insert| t select * from u", "insert| t exec p", "with a as (select 1 x) insert| t select * from a", "select| 1\nselect 2", "declare @x int = 1\nselect| @x",
+        "merge| t using u on 1 = 1 when matched then delete;", "select| * from a inner merge join b on 1 = 1", "grant| select, insert on t to u",
+        "alter| table t drop column a", "alter| table t add constraint c foreign key (a) references u (a) on delete cascade", "alter| table t set (lock_escalation = auto)",
+        "if @x = 1 dele|te a", "if @x = 1 delete a else sel|ect 1", "declare| c cursor for select a from t for update", "bulk| insert t from 'x'",
+        "drop| table a\nif exists (select 1 from t) print 'a'", "select| 1\ndisable trigger all on t", "select| 1 as rows\nfetch next from c into @x", "sel|ect 1\nset nocount on",
+    ])
+    func whatIsNotPlainlyOneStatementHasToBeSelected(script: String) throws {
+        #expect(try atCursor(script, .sqlServer) == .partOfBatch)
+        let text = script.replacingOccurrences(of: "|", with: "")
+        #expect(QueryText.toRun(text, selection: NSRange(location: 0, length: text.utf16.count))?.sql == text)
+    }
+
+    /// The other way around: what is at the cursor only reads, and what would run with it does not.
+    @Test(arguments: [
+        "delete from orders where id = 5\n\nsel|ect * from orders", "update t set a = 1\nselect| 1", "update t set a = 1\nset| nocount on", "truncate table t\nselect| 1",
+        "drop table t\nselect| 1", "insert t values (1)\nselect| 1", "insert t select 1\nselect| 1", "insert t (a) (select 1)\nselect| 1", "insert t exec p\nselect| 1",
+        "insert t select 1 union all select 2\nselect| 1", "merge t using u on 1 = 1 when matched then update set a = 1\nselect| 1", "exec p\nselect| 1", "exec p\nprint| 'a'",
+        "sp_rename 'a', 'b'\nselect| * from b", "[dbo].[p] 1\nselect| 1", "with a as (select 1 x) delete from a\nselect| 1", "if @x = 1 delete a\nselect| 1",
+        "create table t (a int)\nselect| * from t", "alter table t drop column a\nset| nocount on", "alter database d set recovery simple\nset| nocount on",
+        "update statistics t\nset| nocount on", "grant select on t to u\nselect| 1", "dbcc checkident (t, reseed, 0)\nselect| 1", "select * into n from t\nselect| * from n",
+        "sel|ect 1\nselect * into n from t", "sel|ect * from orders\n\nrollback", "sel|ect * from orders\ncommit tran", "rollback\nselect| 1", "commit\nselect| 1",
+        "begin tran\nselect| 1", "sel|ect 1\nbegin transaction", "sel|ect 1\nsave tran a", "if @x = 1 rollback\nselect| 1",
+        "alter table t nocheck constraint all\nselect| * from t", "alter table t with check check constraint all\nselect| 1", "alter table t disable trigger all\nselect| 1",
+        "sel|ect * from t\nif @@rowcount = 0 print 'none' else delete from t", "sel|ect 1\nif @x = 1 print 'a' else begin delete t end",
+        "sel|ect * from sys.conversation_endpoints\nend conversation '6F9619FF-8B86-D011-B42D-00C04FC964FF' with cleanup",
+        "sel|ect 1\nadd signature to p by certificate c", "sel|ect 1\nadd counter signature to p by certificate c",
+        "alter table t add a int\nadd signature to p by certif|icate c", "sel|ect 1 from t\nadd sensitivity classification to t.a with (label = 'x')",
+        // Nothing need stand between a name, a string or a number and the next word either.
+        "sel|ect * from [orders]delete from [orders]", "sel|ect * from dbo.[orders]delete from t", "sel|ect * from \"orders\"delete from t",
+        "sel|ect * from t where a = 'x'delete from t", "sel|ect * from t where a = 1delete from t", "sel|ect 1.delete from t", "sel|ect.5delete from t",
+        "sel|ect 1edelete from t", "sel|ect 0x1insert t values (1)", "sel|ect $1exec('x')", "sel|ect $ -1.5exec('x')", "sel|ect €1exec('x')", "sel|ect €delete from t",
+        "[p]del|ete from t",
+    ])
+    func aQueryDoesNotRunWithAChangeBesideIt(script: String) throws {
+        #expect(try atCursor(script, .sqlServer) == .partOfBatch)
+    }
+
+    @Test(arguments: [
+        "with a as (select 1 x) update| a set x = 2", "update| t set a = 1 from t join u on t.i = u.i", "delete| t output deleted.i into @d where i = 1",
+        "begin| tran", "comm|it tran a", "sel|ect * into n from t union all select * from u", "sp_help| 't'", "sel|ect all a from t",
+        "select| a from t order by a offset 0 rows fetch next 5 rows only", "select| a from t union select b from u except select c from v", "update| statistics t",
+        "alter| table t add a int", "alter| table t add signature int, [add] int", "alter| table t add sensitivity int", "end| conversation @h", "add| signature to p by certificate c",
+        "select| case a when 1 then 2 end from t", "select| t.enable, u.[delete], [x].send, t1.a from t", "select| $action, a1delete, @1delete from t",
+    ])
+    func oneStatementThatChangesSomethingStillRuns(script: String) throws {
+        #expect(try sql(script, .sqlServer) != nil)
+    }
+
+    @Test func theEndOfATransactionLeavesTheTopOfAQuery() {
+        for end in ["commit", "rollback tran"] {
+            #expect(QueryText.rowCap(for: "select top 5000 * from t\n" + end, dialect: .sqlServer, rowLimit: 1_000, maxRows: 100_000).count == 5_000)
+        }
+    }
+
     @Test func anErrorsLineIsTheEditors() {
         let error = DatabaseError(kind: .query, message: "no", position: 8)
         #expect(QueryText.describe(error, in: "select x", after: "select '😀';\n\n") == "no\nAt line 3, column 8.")
@@ -129,6 +212,25 @@ import TTYrantKit
                 == "10 rows, stopped at the query's LIMIT of 10; any statements after it did not run · 2.00 s")
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
         #expect(QueryText.footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+
+        // Alone they are in the grid's place, and not here as well.
+        var only = update
+        only.messages = [ServerMessage(text: "one\ntwo")]
+        #expect(QueryText.footer(only, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+        let stops = DatabaseError(kind: .query, message: "oops", resultsBefore: [only, only])
+        #expect(QueryText.footer(stops, in: "x", after: "", shown: 1) == "oops\none\ntwo")
+        var said = rows
+        said.messages = [ServerMessage(text: "one\ntwo")]
+        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)) == "1 row · 1.50 s\none\ntwo")
+        said.messages = (1...10).map { ServerMessage(text: "\($0)") }
+        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).hasSuffix("\n7\nand 3 more lines"))
+        #expect(QueryText.footer(said, cap: byDefault, elapsed: .milliseconds(1500)).split(separator: "\n").count == QueryText.footerLines)
+        // Under an error too, which stands where the result would show them.
+        let failed = DatabaseError(kind: .query, message: "oops", position: 1, resultsBefore: [said])
+        #expect(QueryText.footer(failed, in: "x", after: "") == "oops\nAt line 1, column 1.\n1\n2\n3\n4\n5\n6\nand 4 more lines")
+        var stopped = QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]], isCutShort: true)
+        stopped.mayHaveSkippedRest = true
+        #expect(QueryText.footer(stopped, cap: byDefault, elapsed: .seconds(2)).contains("; any statements after it may not have run"))
     }
 
     @Test func anExplicitLimitSetsTheRowCapUpToTheMaximum() {
@@ -148,6 +250,27 @@ import TTYrantKit
         #expect(cap("select * from customers limit all") == RowCap(count: 100_000, reason: .maximum))
         #expect(cap("select * from customers limit 99999999999999999999") == RowCap(count: 100_000, reason: .maximum))
         #expect(cap("select * from customers", rowLimit: 5_000, maxRows: 2_000) == RowCap(count: 2_000, reason: .maximum))
+    }
+
+    @Test func aTopSetsTheRowCapForSQLServer() {
+        func cap(_ sql: String) -> RowCap { QueryText.rowCap(for: sql, dialect: .sqlServer, rowLimit: 1_000, maxRows: 100_000) }
+        let byDefault = RowCap(count: 1_000, reason: .byDefault(maxRows: 100_000), isTop: true)
+        let asked = RowCap(count: 2_000, reason: .query, isTop: true), all = RowCap(count: 100_000, reason: .maximum, isTop: true)
+        for sql in [
+            "select top 2000 * from t", "SELECT DISTINCT TOP (2000) a from t;\nGO", "with c as (select top 5 a from t) select top 2000 * from c",
+            "select a from t order by a offset 0 rows fetch next 2000 rows only", "select a from t union all select b from u order by 1 offset 5 rows fetch first (2000) rows only option (recompile)",
+            "select top 2000[top] from t", "select top 2000 [top], 'select' from t -- select top 5", ";with c as (select 1 a) select top 2000 * from c",
+        ] { #expect(cap(sql) == asked, "\(sql)") }
+        for sql in ["select top 500000 * from t", "select top 10 percent * from t", "select top (@n) * from t", "select top 5 with ties * from t order by a", "select top (10 + 5) a from t"] {
+            #expect(cap(sql) == all, "\(sql)")
+        }
+        for sql in [
+            "select * from t", "select * from (select top 5 * from t) x", "select top 2000 * from t union all select * from u", "select top 5 * from t; select * from u",
+            "select top 5 * from t\nselect * from u", "select top 10 * from t\nGO\nexec sp_helpindex 't'\nGO", "select top 1 @id = id from t\nexec sp_report @id",
+            "select top 5 a from t\nfetch next from c", "select * from t\nselect a from u order by a offset 0 rows fetch next 5 rows only", "select top 5 a from t delete u output deleted.*",
+            "select [top], 5 from t", "select * from t limit 5", "exec p", "fetch next from c", "select max(top5) from t", "",
+        ] { #expect(cap(sql) == byDefault, "\(sql)") }
+        #expect(byDefault.stopped == "stopped at the default of 1,000; use TOP to see up to 100,000")
     }
 
     @Test func anErrorSaysWhereItIs() {

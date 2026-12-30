@@ -2,6 +2,7 @@ import DatabaseDriver
 import Foundation
 import MySQLDriver
 import PostgresDriver
+import SQLServerDriver
 import Testing
 @testable import TTYrantUI
 
@@ -107,6 +108,34 @@ import Testing
         return try String(contentsOf: url, encoding: .utf8)
     }
 
+    @Test func aBitIsABooleanAndSmallMoneyANumber() {
+        let columns: [QueryResult.Column] = [.init(name: "a", typeName: "bit"), .init(name: "b", typeName: "smallmoney"), .init(name: "c", typeName: "bit(8)")]
+        #expect(ResultExport.jsonObject(["1", "2.5000", "1"], keys: ["\"a\"", "\"b\"", "\"c\""], columns: columns)
+            == "  {\n    \"a\": true,\n    \"b\": 2.5000,\n    \"c\": \"1\"\n  }")
+        #expect(ResultExport.xlsxRow(["0", "2.5000"], columns: columns) == "<row><c t=\"b\"><v>0</v></c><c><v>2.5000</v></c></row>")
+    }
+
+    /// A database with a limit of its own holds what is typed to it, and leaves what was chosen for the others.
+    @Test @MainActor func anInsertHasNoMoreRowsThanTheDatabaseTakes() {
+        let key = "ResultExportRowsPerStatement", before = UserDefaults.standard.object(forKey: "ResultExportRowsPerStatement")
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        func model(_ driver: any DatabaseDriver) -> ExportWizardModel {
+            ExportWizardModel(
+                query: QueryText.exportQuery("select 1", dialect: driver.dialect), source: "", name: "a", driver: driver, insertTable: "t",
+                connect: { throw CancellationError() })
+        }
+        UserDefaults.standard.set(5000, forKey: key)
+        #expect(model(PostgresDriver()).rowsPerStatement == 5000)
+        let limited = model(SQLServerDriver())
+        #expect(limited.rowsPerStatement == 1000)
+        limited.rowsPerStatementText = "4000"
+        limited.settleRowsPerStatement()
+        #expect(limited.rowsPerStatementText == "1000" && UserDefaults.standard.integer(forKey: key) == 5000)
+        limited.rowsPerStatementText = "20"
+        limited.settleRowsPerStatement()
+        #expect(UserDefaults.standard.integer(forKey: key) == 20)
+    }
+
     @Test func writesInsertsOfSoManyRowsQuotedForTheDriver() throws {
         let columns: [QueryResult.Column] = [.init(name: "id", typeName: "integer"), .init(name: "Note", typeName: "text")]
         // A statement goes on over the batches the rows come in.
@@ -134,6 +163,22 @@ import Testing
         #expect(throws: ExportFailure.self) { try self.inserts([columns[0], columns[0]], [[["1", "2"]]], rows: 5) }
     }
 
+    @Test func aFileForSQLServerHasBatchesAndSetsIdentities() throws {
+        let columns: [QueryResult.Column] = [.init(name: "id", typeName: "int", isIdentity: true), .init(name: "v", typeName: "int")]
+        let some = try inserts(columns, [[["1", "2"], ["3", "4"]]], rows: 1, driver: SQLServerDriver())
+        let set = "IF COLUMNPROPERTY(OBJECT_ID(N't'), N'id', 'IsIdentity') = 1 SET IDENTITY_INSERT t"
+        #expect(some == "BEFORE;\n\n\(set) ON;\n\nINSERT INTO t (id, v) VALUES\n(1, 2);\n\nINSERT INTO t (id, v) VALUES\n(3, 4);\n\n\(set) OFF;\n\nAFTER;\n")
+        let rows = (0..<2500).map { ["\($0)", "1"] as [String?] }
+        let many = try inserts(columns, [rows], rows: 300, driver: SQLServerDriver())
+        #expect(many.components(separatedBy: ";\nGO\n\nINSERT INTO").count == 3)
+        #expect(many.components(separatedBy: "IDENTITY_INSERT").count == 3)
+        // Without rows, or for the others, there is nothing of this.
+        #expect(try inserts(columns, [[]], rows: 5, driver: SQLServerDriver()) == "BEFORE;\n\nAFTER;\n")
+        #expect(try !inserts(columns, [rows], rows: 300).contains("GO\n"))
+        let plain = columns.map { QueryResult.Column(name: $0.name, typeName: $0.typeName) }
+        #expect(try !inserts(plain, [[["1", "2"]]], rows: 5, driver: SQLServerDriver()).contains("IDENTITY"))
+    }
+
     @Test func checksumsLikeZip() {
         var crc = CRC32()
         crc.update(Data("123456789".utf8))
@@ -154,6 +199,54 @@ import Testing
         #expect(QueryText.exportQuery("select 1 as climit", dialect: dialect).limitClause == nil)
         #expect(QueryText.exportQuery("select 1; select 2;", dialect: dialect).hasSeveralStatements)
         #expect(!QueryText.exportQuery("select ';' as semi;", dialect: dialect).hasSeveralStatements)
+    }
+
+    @Test func aSemicolonBeforeTheQueryEndsNothing() {
+        for sql in [";with a as (select 1 x) select * from a", " ;\n; with a as (select 1 x) select * from a;", "-- a\n;with a as (select 1 x) select * from a"] {
+            let query = QueryText.exportQuery(sql, dialect: .sqlServer)
+            #expect(query.sql == "with a as (select 1 x) select * from a" && !query.hasSeveralStatements, "\(sql)")
+        }
+        #expect(QueryText.exportQuery(";select 1; select 2", dialect: .sqlServer).hasSeveralStatements)
+        #expect(QueryText.exportQuery("/*+ a */ select 1", dialect: .mysql).sql == "/*+ a */ select 1")
+        #expect(QueryText.exportQuery(";select 1 limit 5", dialect: .postgres).withoutLimit == "select 1")
+        #expect(QueryText.exportQuery(" ; ", dialect: .sqlServer).sql.isEmpty)
+    }
+
+    @Test func anInsertLeavesOutWhatTheServerFillsIn() throws {
+        let columns: [QueryResult.Column] = [.init(name: "id", typeName: "int"), .init(name: "r", typeName: "rowversion", refusesValues: true)]
+        #expect(try inserts(columns, [[["1", "0x01"]]], rows: 5, driver: SQLServerDriver()).contains("INSERT INTO t (id) VALUES\n(1);"))
+        #expect(throws: ExportFailure.self) { try self.inserts([columns[1]], [[["0x01"]]], rows: 5, driver: SQLServerDriver()) }
+        // What is known of the table itself comes first.
+        var style = InsertStyle(table: "t", driver: SQLServerDriver())
+        style.refused = ["id"]
+        #expect(style.head(columns) == "INSERT INTO t (r) VALUES\n" && style.values(["1", "0x01"], columns: columns) == "(0x01)")
+    }
+
+    @Test func aNameOrAStringAtTheEndIsAPartOfTheQuery() {
+        for (dialect, sql) in [
+            (SQLDialect.sqlServer, "select * from [dbo].[Orders]"), (.sqlServer, "select * from t where region = 'EU'"),
+            (.postgres, #"select * from "Orders""#), (.mysql, "select * from `Orders`"), (.postgres, "select * from t where a = 'x;'"),
+        ] {
+            for end in ["", ";", " ; -- done", "\n/* a */\n"] {
+                let query = QueryText.exportQuery(sql + end, dialect: dialect)
+                #expect(query.sql == sql && query.withoutLimit == sql && !query.hasSeveralStatements, "\(sql + end)")
+            }
+        }
+        for end in ["\nGO", ";\ngo\n", "\nGO -- a\nGO"] { #expect(QueryText.exportQuery("select 1" + end, dialect: .sqlServer).sql == "select 1") }
+        #expect(QueryText.exportQuery("select 1\ngo", dialect: .postgres).sql == "select 1\ngo")
+    }
+
+    @Test func theTableIsTheLastOfTheNamesWritten() {
+        func table(_ from: String, _ dialect: SQLDialect = .sqlServer) -> [String?]? {
+            QueryText.firstTable(in: "select * from " + from + " where a = 1", dialect: dialect).map { [$0.schema, $0.table] }
+        }
+        #expect(table("orders") == [nil, "orders"] && table("dbo.orders o") == ["dbo", "orders"])
+        #expect(table("shop.dbo.orders") == ["dbo", "orders"] && table("[a.b] . [Shop].[dbo].[Or]]ders]") == ["dbo", "Or]ders"])
+        #expect(table("shop..orders") == [nil, "orders"] && table("srv.shop..orders, u") == [nil, "orders"])
+        // SQL Server and MySQL keep a name without quotes as it is written.
+        #expect(table("dbo.OrderLines") == ["dbo", "OrderLines"] && table("OrderLines", .mysql) == [nil, "OrderLines"])
+        #expect(table("Public.OrderLines", .postgres) == ["public", "orderlines"])
+        #expect(table("shop.public.orders", .postgres) == ["public", "orders"] && table("`shop`.`t`", .mysql) == ["shop", "t"])
     }
 
     @Test func namesTheFileDatabaseSchemaTable() {
