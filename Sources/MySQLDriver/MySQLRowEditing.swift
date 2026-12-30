@@ -196,6 +196,7 @@ extension MySQLConnection {
             // An update that leaves the row as it was counts none, as does one
             // that finds none: a delete before it can have taken the row along.
             let isUnchanged = count == 0 && statement.sql.hasPrefix("UPDATE") && Self.matched(result?.status ?? "") == 1
+            if count == 0, statement.sql.hasPrefix("DELETE") { throw NoRowDeleted() }
             guard count == 1 || isUnchanged else {
                 throw DatabaseError(kind: .query, message: "The server changed \(count) rows, not one. Nothing was saved.")
             }

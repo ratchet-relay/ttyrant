@@ -48,6 +48,14 @@ extension PostgresConnection {
             keyProblem: Self.keyProblem)
         guard case .editable(var rows) = editability else { return editability }
         rows.session = reading
+        let money = try await moneyColumns(of: oid)
+        for place in rows.columns.indices {
+            guard let column = rows.columns[place], let isPlain = money[column.name] else { continue }
+            rows.columns[place]?.isMoney = isPlain
+            if !isPlain {
+                rows.columns[place]?.readOnlyReason = "“\(column.name)” holds several amounts of money, which are read by a setting of the server's"
+            }
+        }
         let operators = try await keyOperators(of: oid)
         for place in rows.key {
             guard let column = rows.columns[place], let found = operators[column.name] else {
@@ -62,6 +70,26 @@ extension PostgresConnection {
             }
         }
         return .editable(rows)
+    }
+
+    /// The columns of `money`, or of a domain over it, and whether each holds
+    /// one amount and not an array of them.
+    private func moneyColumns(of oid: String) async throws -> [String: Bool] {
+        let found = try await reading {
+            try self.rows(
+                """
+                with recursive base(name, type, is_plain) as (
+                  select attname, atttypid, true from pg_catalog.pg_attribute
+                  where attrelid = \(oid) and attnum > 0 and not attisdropped
+                  union all
+                  select b.name, case t.typtype when 'd' then t.typbasetype else t.typelem end, b.is_plain and t.typtype = 'd'
+                  from base b join pg_catalog.pg_type t on t.oid = b.type
+                  where t.typtype = 'd' or t.typcategory = 'A' and t.typelem <> 0
+                )
+                select name, is_plain from base where type = 'pg_catalog.money'::regtype
+                """)
+        }
+        return Dictionary(found.map { ($0[0] ?? "", $0[1] == "t") }, uniquingKeysWith: { first, _ in first })
     }
 
     private static func keyProblem(_ type: String) -> String? {
@@ -160,6 +188,13 @@ extension PostgresConnection {
         literal: { text, column, _ in
             // It would end the statement there.
             if text.utf8.contains(0) { throw RowSyntax.BadValue("text cannot hold a NUL character.") }
+            if column.isMoney {
+                // In quotes, `12,50` would be 1250 where a comma groups digits.
+                guard RowSyntax.isNumber(text) else {
+                    throw RowSyntax.BadValue("write the amount as a plain number, such as 1250.50.")
+                }
+                return text
+            }
             switch column.type.prefix(while: { $0 != "(" && $0 != "[" }) {
             // A fraction without quotes would be rounded; in them the server refuses it.
             case "smallint" where !column.type.hasSuffix("]"), "integer" where !column.type.hasSuffix("]"),
@@ -202,9 +237,7 @@ extension PostgresConnection {
             let result = try connection.runBlocking(statement.sql, rowLimit: .max).last
             guard let count = result?.rowsAffected, count == 1 else {
                 let count = result?.rowsAffected ?? 0
-                if count == 0, statement.returns != nil {
-                    throw DatabaseError(kind: .query, message: "The row is no longer there, or cannot be deleted. Nothing was saved.")
-                }
+                if count == 0, statement.returns != nil { throw NoRowDeleted() }
                 throw DatabaseError(kind: .query, message: "The server changed \(count) rows, not one. Nothing was saved.")
             }
             return result?.rows.first

@@ -3547,6 +3547,12 @@ struct PostgresRowEditingTests {
         }
         let (rows, table) = try await editable("select * from edit_rights.secured", on: connection)
         #expect(try await failure([.delete(row: rows[0])], table, on: connection).description.contains("cannot be deleted"))
+        // Nor when a delete before it went through: the row is still there.
+        _ = try await owner.run("insert into edit_rights.secured values (1, 'a')", rowLimit: 1)
+        #expect(
+            try await failure([.delete(row: ["1", "a"]), .delete(row: rows[0])], table, on: connection).description
+                .contains("cannot be deleted"))
+        #expect(try await query("select count(*) from edit_rights.secured", on: owner).rows == [["2"]])
         await connection.close()
         _ = try await owner.run("drop schema edit_rights cascade; drop role edit_deleter", rowLimit: 1)
         await owner.close()
@@ -3598,6 +3604,45 @@ struct PostgresRowEditingTests {
         let error = try await failure([.delete(row: rows[0]), .update(row: rows[1], values: [.init(2, "x")])], table, on: connection)
         #expect(error.change == 1)
         #expect(try await query("select * from n order by id", on: connection).rows == rows)
+        await connection.close()
+    }
+
+    @Test func aRowAndItsChildAreDeletedTogether() async throws {
+        let connection = try await connect(
+            "edit_family",
+            """
+            create table t (id int primary key, parent int, foreign key (parent) references t (id) on delete cascade);
+            insert into t values (1, null), (2, 1), (3, 2), (4, null)
+            """)
+        let other = try await connect("edit_family")
+        let (rows, table) = try await editable("select * from t order by id", on: connection)
+        // One that someone else took is still missed, though it comes after a delete.
+        _ = try await other.run("delete from t where id = 4", rowLimit: 1)
+        #expect(try await failure(rows.map { .delete(row: $0) }, table, on: connection).change == 3)
+        #expect(try await query("select * from t order by id", on: connection).rows == Array(rows[..<3]))
+        #expect(try await save(rows[..<3].map { .delete(row: $0) }, table, on: connection).keys == [nil, nil, nil])
+        #expect(try await query("select * from t", on: connection).rows.isEmpty)
+        await other.close()
+        await connection.close()
+    }
+
+    /// Where a comma groups digits, the server reads `12,50` as 1250.
+    @Test func anAmountOfMoneyIsAPlainNumber() async throws {
+        let connection = try await connect(
+            "edit_money",
+            """
+            create domain price as money; create domain fee as price;
+            create table t (id int primary key, a money, b fee, c money[]); insert into t values (1, 1, 2, array[3::money])
+            """)
+        let (rows, table) = try await editable("select * from t", on: connection)
+        #expect(table.columns.map { $0?.readOnlyReason == nil } == [true, true, true, false])
+        for column in [1, 2] {
+            for text in ["12,50", "$12.50", "1,250.00", "--1", ""] {
+                #expect(try await failure([.update(row: rows[0], values: [.init(column, text)])], table, on: connection).change == 0)
+            }
+        }
+        _ = try await save([.update(row: rows[0], values: [.init(1, "12.50"), .init(2, "-3")])], table, on: connection)
+        #expect(try await query("select a::numeric, b::money::numeric from t", on: connection).rows == [["12.50", "-3.00"]])
         await connection.close()
     }
 }

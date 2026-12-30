@@ -25,6 +25,9 @@ public struct EditableRows: Equatable, Sendable {
         package var equals = "="
         package var cast: String?
         package var isDomain = false
+        /// It holds amounts whose text is read by a setting of the server's:
+        /// PostgreSQL's `money`, or a domain over it.
+        package var isMoney = false
 
         public init(
             name: String, type: String, isNullable: Bool = true, isNumbered: Bool = false, readOnlyReason: String? = nil
@@ -95,7 +98,8 @@ public struct RowScript: Equatable, Sendable {
         package var returns: [String?]?
     }
 
-    /// Reads a row and holds on to it, to compare it with what was shown.
+    /// Reads a row, to compare it with what was shown, and holds on to it
+    /// where that takes no right the change does not.
     package struct Lock: Equatable, Sendable {
         package var sql: String
         package var shown: [String?]
@@ -241,8 +245,9 @@ package struct RowSyntax: Sendable {
     /// What an INSERT says after the table's name to give a row all its defaults.
     package var rowOfDefaults: String
     /// Whether `RETURNING` gives the key of a written row, and a deleted row
-    /// as it was. That one is then compared as it goes: to lock it first takes
-    /// the right to update it, which a user who may delete it can lack.
+    /// as it was. That one is then read but not locked, and compared again as
+    /// it goes: to lock it takes the right to update it, which a user who may
+    /// delete it can lack.
     package var returnsRows: Bool
 
     package init(
@@ -350,6 +355,9 @@ package struct RowSyntax: Sendable {
                 try checkIsFirst(row, place)
                 let sql = "DELETE FROM \(table) WHERE \(condition(key))"
                 if returnsRows {
+                    locks.append(
+                        .init(
+                            sql: "SELECT \(shownNames) FROM \(table) WHERE \(condition(key))", shown: shown.map { row[$0] }, change: place))
                     deletes.append(
                         .init(sql: "\(sql) RETURNING \(shownNames)", change: place, key: key, returns: shown.map { row[$0] }))
                 } else {
@@ -388,6 +396,11 @@ package struct RowSyntax: Sendable {
     }
 }
 
+/// A DELETE found no row, where there was one before the first statement.
+package struct NoRowDeleted: Error {
+    package init() {}
+}
+
 /// A connection as it saves changes, on its own thread.
 package protocol RowWriter {
     /// Starts a transaction, or in the user's own a savepoint. True when the
@@ -396,7 +409,8 @@ package protocol RowWriter {
     func read(_ sql: String) throws -> [[String?]]
     /// Runs one statement, which has to change one row, and gives the row's
     /// key as the server has it now, where that can be told. For one with
-    /// `returns`, it gives what the statement gave back.
+    /// `returns`, it gives what the statement gave back. Throws `NoRowDeleted`
+    /// for a DELETE that changed none.
     func write(_ statement: RowScript.Statement, in rows: EditableRows) throws -> [String?]?
     /// Not to be stopped once it is sent.
     func commit() throws
@@ -414,9 +428,9 @@ extension RowWriter {
         DatabaseError(kind: .query, message: "The row has changed since the query ran. Nothing was saved.")
     }
 
-    /// Saves all the changes or none. Every row is locked and compared before
-    /// the first one is written, so none is compared with what we did
-    /// ourselves; but for one whose statement returns it, compared as it goes.
+    /// Saves all the changes or none. Every row is compared before the first
+    /// one is written, so none is compared with what we did ourselves; but for
+    /// one whose statement returns it, compared again as it goes.
     package func save(_ script: RowScript) throws -> SavedRows {
         var keys: [[String?]?] = script.changes.map { change in
             if case .update(let row, _) = change { script.rows.key(of: row) } else { nil }
@@ -427,6 +441,7 @@ extension RowWriter {
 
         var change: Int?
         var isCommitting = false
+        var hasDeleted = false
         do {
             for lock in script.locks {
                 change = lock.change
@@ -443,9 +458,22 @@ extension RowWriter {
             for statement in script.statements {
                 change = statement.change
                 try checkCanceled()
-                let key = try write(statement, in: script.rows)
+                let key: [String?]?
+                do {
+                    key = try write(statement, in: script.rows)
+                } catch is NoRowDeleted {
+                    // A delete before it can have taken the row along, as a key
+                    // that cascades does: what was asked for. Not when the row
+                    // is still there, as one that may not be deleted is.
+                    let lock = script.locks.first { $0.change == statement.change }
+                    if hasDeleted, let lock, try read(lock.sql).isEmpty { continue }
+                    throw DatabaseError(kind: .query, message: "The row is no longer there, or cannot be deleted. Nothing was saved.")
+                }
                 if let shown = statement.returns, !isSame(key ?? [], shown) { throw Self.rowHasChanged }
-                if case .delete = script.changes[statement.change] { continue }
+                if case .delete = script.changes[statement.change] {
+                    hasDeleted = true
+                    continue
+                }
                 keys[statement.change] = key
             }
             change = nil

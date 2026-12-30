@@ -3088,4 +3088,22 @@ struct MySQLRowEditingTests {
         }
         await connection.close()
     }
+
+    @Test func aRowAndItsChildAreDeletedTogether() async throws {
+        let connection = try await connect(
+            """
+            create table edit_family (id int primary key, parent int, foreign key (parent) references edit_family (id) on delete cascade);
+            insert into edit_family values (1, null), (2, 1), (3, 2), (4, null)
+            """)
+        let other = try await connect()
+        let (rows, table) = try await editable("select * from edit_family order by id", on: connection)
+        // One that someone else took is still missed, though it comes after a delete.
+        _ = try await other.run("delete from edit_family where id = 4", rowLimit: 1)
+        #expect(try await failure(rows.map { .delete(row: $0) }, table, on: connection).change == 3)
+        #expect(try await query("select * from edit_family order by id", on: connection).rows == Array(rows[..<3]))
+        #expect(try await save(rows[..<3].map { .delete(row: $0) }, table, on: connection).keys == [nil, nil, nil])
+        #expect(try await query("select * from edit_family", on: connection).rows.isEmpty)
+        await other.close()
+        await connection.close()
+    }
 }
