@@ -114,7 +114,7 @@ struct TableDesignReviewSheet: View {
 
     @MainActor
     static func window(_ model: TableDesignReview) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: TableDesignReviewSheet(model: model)))
+        let window = NSWindow(contentViewController: NSHostingController(rootView: TableDesignReviewSheet(model: model).themedDialog()))
         window.styleMask = [.titled]
         return window
     }
@@ -129,7 +129,7 @@ struct TableDesignReviewSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(model.warnings, id: \.self) { Label($0, icon: .warning) }
                 }
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.dialogPart(.warning))
                 .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
@@ -140,7 +140,7 @@ struct TableDesignReviewSheet: View {
                     .padding(10)
             }
             .frame(height: 260)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .background(Color.part(.card), in: RoundedRectangle(cornerRadius: 6))
             Text(
                 model.script.isAtomic
                     ? "It runs in one transaction: all of it is done, or none."
@@ -149,7 +149,7 @@ struct TableDesignReviewSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let failure = model.failure {
                 Label(failure, icon: .error)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.dialogPart(.failure))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
@@ -164,6 +164,7 @@ struct TableDesignReviewSheet: View {
                     .disabled(model.phase == .stopping)
                 if model.phase != .halfApplied {
                     Button("Run") { model.run() }
+                        .accentButton()
                         .keyboardShortcut(.defaultAction)
                         .disabled(model.phase != .asking)
                 }

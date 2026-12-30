@@ -46,7 +46,7 @@ struct PluginsPane: View {
                 self.package = nil
                 if agreed { install(package) } else { store.discard(package) }
             }
-            .systemFills()
+            .themedDialog()
         }
         .alert(
             problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
@@ -160,7 +160,7 @@ struct PluginInstallSheet: View {
         Label {
             Text(text)
         } icon: {
-            IconView(.warning, size: 13).foregroundStyle(.orange)
+            IconView(.warning, size: 13).foregroundStyle(Color.dialogPart(.warning))
         }
         .fontWeight(.medium)
     }
@@ -395,7 +395,7 @@ private struct AbilityList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("•").foregroundStyle(.secondary)
                     Text(ability)
-                    if let former, !former.contains(ability) { Text("New").font(.caption.bold()).foregroundStyle(.orange) }
+                    if let former, !former.contains(ability) { Text("New").font(.caption.bold()).foregroundStyle(Color.dialogPart(.warning)) }
                 }
             }
         }

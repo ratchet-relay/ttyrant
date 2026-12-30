@@ -32,7 +32,7 @@ struct AppearancePane: View {
                 self.choice = nil
                 store.importThemes(themes)
             }
-            .systemFills()
+            .themedDialog()
         }
     }
 

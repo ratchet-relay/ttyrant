@@ -316,10 +316,11 @@ final class ExportWizardModel {
 
 struct ExportWizard: View {
     @Bindable var model: ExportWizardModel
+    @Environment(\.fillAccent) private var accent
 
     @MainActor
     static func window(_ model: ExportWizardModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: ExportWizard(model: model)))
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ExportWizard(model: model).themedDialog()))
         window.styleMask = [.titled]
         return window
     }
@@ -370,14 +371,14 @@ struct ExportWizard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
             }
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(Color.part(.card))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
             Text("On \(model.source).").font(.caption).foregroundStyle(.secondary)
             if model.query.hasSeveralStatements {
                 Label("This holds more than one statement, and an export runs one query. Select that query in the editor, run it, and export again.",
                       icon: .warning)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.dialogPart(.warning))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -392,6 +393,7 @@ struct ExportWizard: View {
                     Text("Remove it, and export:").tag(false)
                 }
                 .pickerStyle(.radioGroup)
+                .accentFill()
                 .labelsHidden()
             } else {
                 Text("The query has no LIMIT or OFFSET.")
@@ -405,7 +407,7 @@ struct ExportWizard: View {
             }
             .padding(.leading, model.hasLimitClause ? 20 : 0)
             if !model.limitIsValid {
-                Text("The limit is a whole number above zero.").foregroundStyle(.red)
+                Text("The limit is a whole number above zero.").foregroundStyle(Color.dialogPart(.failure))
             }
         }
     }
@@ -419,6 +421,7 @@ struct ExportWizard: View {
                         ForEach(ResultExport.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .accentFill()
                     .labelsHidden()
                     .frame(width: 340)
                     .gridCellAnchor(.leading)
@@ -497,7 +500,7 @@ struct ExportWizard: View {
                     Text(model.destination.path(percentEncoded: false)).textSelection(.enabled)
                     if model.replacesFile {
                         Label("A file of that name is there now; the export replaces it.", icon: .warning)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.dialogPart(.warning))
                     }
                 }
             }
@@ -529,24 +532,24 @@ struct ExportWizard: View {
     private var progressStep: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let limit = model.limit, model.isRunning || model.outcome == nil {
-                ProgressView(value: Double(min(model.rowsWritten, limit)), total: Double(limit))
+                ProgressView(value: Double(min(model.rowsWritten, limit)), total: Double(limit)).accentFill()
             } else if model.isRunning {
-                ProgressView().progressViewStyle(.linear)
+                ProgressView().progressViewStyle(.linear).accentFill()
             } else {
-                ProgressView(value: 1).tint(model.outcome == .finished(model.destination) ? .accentColor : .secondary)
+                ProgressView(value: 1).tint(model.outcome == .finished(model.destination) ? accent : .secondary)
             }
             Text("\(model.rowsWritten.formatted()) rows written · \(time(model.elapsed))")
                 .monospacedDigit()
             switch model.outcome {
             case .finished(let url):
                 Label("Exported to \(url.path(percentEncoded: false))", icon: .checkmarkCircleFilled)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color.dialogPart(.success))
                     .textSelection(.enabled)
             case .stopped:
                 Label("Stopped. Nothing was written.", icon: .stop).foregroundStyle(.secondary)
             case .failed(let message):
                 Label(message, icon: .error)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.dialogPart(.failure))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             case nil:
@@ -569,13 +572,16 @@ struct ExportWizard: View {
                     Button("Stop") { model.stop() }
                 } else if case .finished = model.outcome {
                     Button("Show in Finder") { model.showInFinder() }
+                        .accentButton()
                         .keyboardShortcut(.defaultAction)
                 }
             case .confirm:
                 Button("Start Export") { model.next() }
+                    .accentButton()
                     .keyboardShortcut(.defaultAction)
             default:
                 Button("Next") { model.next() }
+                    .accentButton()
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canGoNext)
             }

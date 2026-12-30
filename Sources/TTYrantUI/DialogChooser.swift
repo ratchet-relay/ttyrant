@@ -7,7 +7,8 @@ struct DialogChooser: View {
         let id: String
         let title: String
         let icon: Icon
-        let color: Color
+        /// The theme's accent color when it has none of its own.
+        var color: Color?
         /// What it is, for a title that does not say.
         var note: String?
     }
@@ -67,7 +68,6 @@ struct DialogChooser: View {
         .padding(.horizontal, Self.margin)
         .frame(minWidth: Self.width)
         .frame(height: 420)
-        .background { DialogBackground() }
         // It takes the arrows for all its buttons, as a sidebar does.
         .focusable()
         .focused($hasFocus)
@@ -83,27 +83,14 @@ struct DialogChooser: View {
     }
 }
 
-/// What is behind a window that asks or tells one thing: the welcome
-/// window's in the dark, and nearly white in the light.
-struct DialogBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if colorScheme == .dark {
-            WelcomeBackground()
-        } else {
-            LinearGradient(colors: [Color(hex: 0xfcfcfd), Color(hex: 0xebecef)], startPoint: .top, endPoint: .bottom)
-        }
-    }
-}
-
 private struct ChoiceLabel: View {
     let choice: DialogChooser.Choice
     let cards: DialogChooser.Cards
+    @Environment(\.fillAccent) private var accent
 
     var body: some View {
         VStack(spacing: 0) {
-            IconView(choice.icon, size: cards.icon).foregroundStyle(choice.color)
+            IconView(choice.icon, size: cards.icon).foregroundStyle(choice.color ?? accent)
             Text(choice.title).font(.system(size: cards.title, weight: .semibold)).padding(.top, 14)
             if let note = choice.note {
                 Text(note)
@@ -121,18 +108,14 @@ private struct ChoiceLabel: View {
 
 private struct ChoiceButton: ButtonStyle {
     let isMarked: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var fill: Color {
-        colorScheme == .dark ? Color(hex: isMarked ? 0x363a44 : 0x2b2e36) : .white
-    }
+    @Environment(\.fillAccent) private var accent
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         configuration.label
-            .background(fill, in: shape)
+            .background(Color.part(isMarked ? .rowHover : .card), in: shape)
             .overlay {
-                shape.strokeBorder(isMarked ? Color(hex: 0xffa526) : .primary.opacity(0.12), lineWidth: isMarked ? 2 : 1)
+                shape.strokeBorder(isMarked ? accent : .part(.separator), lineWidth: isMarked ? 2 : 1)
             }
             .brightness(configuration.isPressed ? -0.08 : 0)
             .contentShape(shape)

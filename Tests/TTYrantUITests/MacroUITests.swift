@@ -399,7 +399,7 @@ private final class NoSecrets: SecretStore {
         app.macros.save(queryMacro("select {$user_id}"))
         window.showMacroSheet("q")
         let sheet = try #require(window.window?.attachedSheet)
-        let model = try #require((sheet.contentViewController as? NSHostingController<MacroRunSheet>)?.rootView.model)
+        let model = try #require(sheet.shownDialog(MacroRunSheet.self)?.model)
         model.values["u"] = "a"
         model.runsNow = false
         model.run()
@@ -505,7 +505,7 @@ private final class NoSecrets: SecretStore {
     }
 
     private var sheetModel: MacroRunModel? {
-        (window.window?.attachedSheet?.contentViewController as? NSHostingController<MacroRunSheet>)?.rootView.model
+        window.window?.attachedSheet?.shownDialog(MacroRunSheet.self)?.model
     }
     private var queryTabs: Int { window.layout.panes.count { window.panes[$0] is QueryPane } }
 

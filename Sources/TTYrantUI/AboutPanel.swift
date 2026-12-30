@@ -145,7 +145,6 @@ struct AboutView: View {
                 .padding(.bottom, 26)
         }
         .frame(width: 520, height: 470)
-        .background { DialogBackground() }
     }
 }
 
@@ -166,11 +165,12 @@ private struct LinkButton: View {
     let help: String
     let action: () -> Void
     @State private var isHovered = false
+    @Environment(\.fillAccent) private var accent
 
     var body: some View {
         Button(title, action: action)
             .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(accent)
             .underline(isHovered)
             .onHover { isHovered = $0 }
             .help(help)

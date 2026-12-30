@@ -114,7 +114,7 @@ struct TableMaintenanceSheet: View {
 
     @MainActor
     static func window(_ model: TableMaintenanceModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: TableMaintenanceSheet(model: model)))
+        let window = NSWindow(contentViewController: NSHostingController(rootView: TableMaintenanceSheet(model: model).themedDialog()))
         window.styleMask = [.titled]
         return window
     }
@@ -143,13 +143,14 @@ struct TableMaintenanceSheet: View {
                     .padding(10)
             }
             .frame(height: 300)
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(Color.part(.card))
             .border(Color(nsColor: .separatorColor))
 
             HStack {
                 Spacer()
                 if model.isOver {
                     Button("Close") { model.cancel() }
+                        .accentButton()
                         .keyboardShortcut(.defaultAction)
                 } else {
                     Button("Cancel") { model.cancel() }
@@ -178,10 +179,10 @@ struct TableMaintenanceSheet: View {
         case .connecting: progress("Connecting…")
         case .running: progress("Running…")
         case .stopping: progress("Stopping…")
-        case .succeeded: Label("Succeeded", icon: .checkmarkCircleFilled).foregroundStyle(.green)
-        case .warned: Label("Finished with warnings", icon: .warning).foregroundStyle(.orange)
-        case .denied: Label("Not permitted: the table was skipped", icon: .error).foregroundStyle(.red)
-        case .failed: Label("Failed", icon: .error).foregroundStyle(.red)
+        case .succeeded: Label("Succeeded", icon: .checkmarkCircleFilled).foregroundStyle(Color.dialogPart(.success))
+        case .warned: Label("Finished with warnings", icon: .warning).foregroundStyle(Color.dialogPart(.warning))
+        case .denied: Label("Not permitted: the table was skipped", icon: .error).foregroundStyle(Color.dialogPart(.failure))
+        case .failed: Label("Failed", icon: .error).foregroundStyle(Color.dialogPart(.failure))
         }
     }
 

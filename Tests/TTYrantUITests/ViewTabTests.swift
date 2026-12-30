@@ -222,7 +222,7 @@ private struct ViewServer: DatabaseDriver {
         controller.saveActiveQuery()
         let sheet = try #require(controller.window?.attachedSheet)
         #expect(pane.isSavingView)
-        let model = try #require((sheet.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
+        let model = try #require(sheet.shownDialog(ViewSaveSheet.self)?.model)
         model.name = "late"
         model.save()
         await waitFor { pane.title == "late" }
@@ -244,7 +244,7 @@ private struct ViewServer: DatabaseDriver {
         type("select 1", in: pane)
         controller.saveActiveQuery()
         let sheet = try #require(controller.window?.attachedSheet)
-        let model = try #require((sheet.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
+        let model = try #require(sheet.shownDialog(ViewSaveSheet.self)?.model)
         #expect(model.isMaterialized && model.action == "Create Materialized View")
         #expect(pane.viewTab?.head == "CREATE MATERIALIZED VIEW (named when you save) AS")
         model.name = "sums"
@@ -256,7 +256,7 @@ private struct ViewServer: DatabaseDriver {
         type("select 2", in: pane)
         controller.saveActiveQuery()
         let again = try #require(controller.window?.attachedSheet)
-        let changing = try #require((again.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
+        let changing = try #require(again.shownDialog(ViewSaveSheet.self)?.model)
         #expect(!changing.isNew && changing.action == "Drop and Recreate")
         changing.cancel()
     }

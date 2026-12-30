@@ -11,10 +11,10 @@ struct NewMacroChooser: View {
             title: "New Macro", question: "What should it run?",
             choices: [
                 .init(
-                    id: "command", title: "CLI", icon: .terminal, color: Color(hex: 0xffa526),
+                    id: "command", title: "CLI", icon: .terminal,
                     note: "A command or a script, in a new terminal tab"),
                 .init(
-                    id: "query", title: "SQL", icon: .database, color: Color(hex: 0xffa526),
+                    id: "query", title: "SQL", icon: .database,
                     note: "A query on one of your connections, in a query tab"),
             ],
             choose: { choose($0 == "query" ? .query : .command) }, cancel: cancel)

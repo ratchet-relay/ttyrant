@@ -68,7 +68,7 @@ struct CustomShortcutSheet: View {
                     if let holder = model.holder {
                         Label("Used by \(holder). Adding this takes it over.", icon: .warning)
                             .font(.callout)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.dialogPart(.warning))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -77,6 +77,7 @@ struct CustomShortcutSheet: View {
                         ForEach(CustomShortcutModel.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .accentFill()
                     .labelsHidden()
                     .fixedSize()
                 }
