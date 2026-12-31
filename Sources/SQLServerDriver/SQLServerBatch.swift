@@ -273,6 +273,32 @@ extension SQLServerBatch {
         return (scalars[start..<end].firstIndex { !$0.properties.isWhitespace } ?? start) + 1
     }
 
+    /// Finds the places of many errors, with the text read once. A name is looked for on the error's line only: to look
+    /// through the rest of a large script for each of a thousand errors takes minutes.
+    struct Places {
+        private let scalars: [Unicode.Scalar]
+        private var lines = [0]
+        private let offset: Int
+
+        init(_ batch: SQLServerBatch) {
+            scalars = Array(batch.text.unicodeScalars)
+            offset = batch.offset
+            for (index, scalar) in scalars.enumerated() where scalar == "\n" { lines.append(index + 1) }
+        }
+
+        /// In the whole script, in code points from 1.
+        func position(line: Int, message: String) -> Int? {
+            guard lines.indices.contains(line - 1) else { return nil }
+            let text = scalars[lines[line - 1]..<(line < lines.count ? lines[line] - 1 : scalars.count)]
+            if let name = SQLServerBatch.quoted(in: message) {
+                for part in [name, name.split(separator: ".").last.map(String.init) ?? name] {
+                    if let found = SQLServerBatch.only(Array(part.unicodeScalars), in: text) { return offset + found + 1 }
+                }
+            }
+            return offset + (text.firstIndex { !$0.properties.isWhitespace } ?? text.startIndex) + 1
+        }
+    }
+
     /// What a message has in quotes, when it is one thing: `Invalid column name 'x'.`
     private static func quoted(in message: String) -> String? {
         let parts = message.split(separator: "'", omittingEmptySubsequences: false)

@@ -73,6 +73,16 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
+    /// What the server said in all of `results`.
+    private var said: [ServerMessage] = []
+    /// What the line under the grid says of the last run's error, until a result is picked, or of a plan.
+    private var runLine: [QueryText.Part]?
+    private var hasPlan = false
+    private var runMessages = RunMessages()
+    /// Whether the last run has anything to read besides its rows and counts.
+    private var runHasMessages = false
+    /// An error since then that is not of a run, such as of a schema that could not be set.
+    private var problem: String?
     /// How the last run ended, and what the line under the grid said of it
     /// then, for the card under the tab. Set only where a run ends: the line
     /// changes again when another of its results is picked. Nil once the
@@ -164,7 +174,7 @@ final class QueryPane: NSObject, Pane {
     private var isPlanning = false
     private var resultsTable: StackedView?
     private let resultPicker = NSPopUpButton()
-    private let footer = NSTextField(wrappingLabelWithString: "")
+    let footer = StatusText()
     private let statusLabel = NSTextField(labelWithString: "")
     /// Turns while a run has gone on longer than a second.
     private let spinner = NSProgressIndicator()
@@ -172,6 +182,8 @@ final class QueryPane: NSObject, Pane {
     private var waiting: (label: String, since: ContinuousClock.Instant)?
     /// Counts the seconds of a run in the footer, once it has taken one.
     private var ticker: Task<Void, Never>?
+    /// Shows the rows of a run or its messages, when it has both.
+    let viewSwitch = NSSegmentedControl(labels: ["Results", "Messages"], trackingMode: .selectOne, target: nil, action: nil)
     private let exportButton = ToolbarButton(icon: .export, help: "Export Results…")
     private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
@@ -299,6 +311,7 @@ final class QueryPane: NSObject, Pane {
         showViewBar()
         editor.onEdit = { [weak self] in
             self?.editedStateMayHaveChanged()
+            self?.messages.forgetPlaces()
             self?.readNamesToType()
         }
         followConnectionLine()
@@ -352,10 +365,9 @@ final class QueryPane: NSObject, Pane {
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
         exportButton.style(text: text)
-        for label in [footer, statusLabel] {
-            label.font = appearance.appFont
-            label.textColor = text.withAlphaComponent(0.7)
-        }
+        statusLabel.font = appearance.appFont
+        statusLabel.textColor = text.withAlphaComponent(0.7)
+        footer.apply(font: appearance.appFont, text: text.withAlphaComponent(0.7))
         connectionField.font = appearance.font
         showTarget()
     }
@@ -547,23 +559,21 @@ final class QueryPane: NSObject, Pane {
             try Task.checkCancellation()
             // The ticker would say `Planning…` over it.
             waiting = nil
-            show(plan, unseen: nil)
+            show(plan)
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
-                say(PlanText.footer(plan, unseen: unseen))
+                note(plan, unseen: unseen)
             }
         } catch {
             waiting = nil
             showPlan(nil)
-            guard !Task.isCancelled, let error = error as? DatabaseError, error.kind != .canceled else {
-                return say(error is DatabaseError || error is CancellationError ? "Canceled." : String(describing: error))
-            }
-            let text = QueryText.describe(error, in: sql, after: before)
-            say(text)
+            if Task.isCancelled || error is CancellationError || (error as? DatabaseError)?.kind == .canceled { return say("Canceled.") }
+            guard let error = error as? DatabaseError else { return showProblem(error) }
+            show([], error: error, sql: sql, after: before, elapsed: .zero)
             mark(error, in: sql, after: before)
             // What the tab's session has and the plan's connection lacks may be why.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
-                say(text + "\n" + PlanText.unseenNote(unseen))
+                show([], error: error, sql: sql, after: before, note: PlanText.unseenNote(unseen), elapsed: .zero)
             }
         }
     }
@@ -592,27 +602,92 @@ final class QueryPane: NSObject, Pane {
         return last
     }
 
-    private func show(_ plan: QueryPlan, unseen: String?) {
+    private func show(_ plan: QueryPlan) {
         results = []
-        resultPicker.isHidden = true
-        grid.show(nil)
         showPlan(plan)
-        say(PlanText.footer(plan, unseen: unseen))
+        note(plan, unseen: nil)
+        grid.show(nil)
     }
 
-    /// Puts a plan in the grid's place, or the grid back for nil.
+    /// Says what a plan is not, and has the rest of it with the messages.
+    private func note(_ plan: QueryPlan, unseen: String?) {
+        showMessages(RunMessages(note: unseen.map(PlanText.unseenNote)), areAny: unseen != nil)
+        runLine = PlanText.footer(plan, unseen: unseen)
+        placeResults()
+        sayResults()
+    }
+
+    /// Puts a plan in the grid's place, or the results back for nil.
     private func showPlan(_ plan: QueryPlan?) {
         planOutline.show(plan)
-        planOutline.scrollView.isHidden = plan == nil
-        placeGrid(beside: plan == nil ? nil : planOutline.scrollView)
+        hasPlan = plan != nil
+        placeResults()
     }
 
-    /// Shows a result: its rows, or in their place what the server said when that is all there is.
-    private func showInGrid(_ result: QueryResult?) {
-        grid.show(result?.columns.isEmpty == false ? result : nil)
-        let said = result.flatMap { QueryText.isOnlyMessages($0) ? $0.messages : nil }
-        messages.show(said ?? [])
-        placeGrid(beside: said == nil ? nil : messages.scrollView)
+    private var hasMessages: Bool { runHasMessages || problem != nil }
+
+    /// Whether there are messages and rows or a plan, so that there is something to switch to.
+    private var hasBoth: Bool { hasMessages && (hasPlan || results.contains { !$0.columns.isEmpty }) }
+
+    /// Puts the last run's messages there, and picks its rows or its plan, or the messages when it has neither.
+    private func showMessages(_ messages: RunMessages, areAny: Bool) {
+        said = results.flatMap(\.messages)
+        problem = nil
+        runHasMessages = areAny
+        runMessages = areAny ? messages : RunMessages()
+        self.messages.show(runMessages, hasPlaces: editor.version == ranVersion)
+        viewSwitch.selectedSegment = !hasMessages || hasBoth ? 0 : 1
+    }
+
+    /// Shows an error that is not of a run, in full, after the messages there are. The rows stay where they are.
+    private func showProblem(_ text: String) {
+        waiting = nil
+        problem = text
+        messages.show(runMessages.adding(problem: text), hasPlaces: messages.hasPlaces)
+        viewSwitch.selectedSegment = 1
+        placeResults()
+        messages.scrollToEnd()
+        show([.init(kind: .error, text: text)], leadsToMessages: false)
+    }
+
+    private func showProblem(_ error: any Error) {
+        showProblem((error as? DatabaseError).map { QueryText.describe($0, in: "") } ?? String(describing: error))
+    }
+
+    /// Takes it away again, once what failed has worked.
+    private func clearProblem() {
+        guard problem != nil else { return }
+        problem = nil
+        messages.show(runMessages, hasPlaces: messages.hasPlaces)
+        viewSwitch.selectedSegment = !hasMessages || hasBoth ? 0 : 1
+        placeResults()
+    }
+
+    /// Goes to the place of an error among the messages, and marks it.
+    private func open(_ line: RunMessages.Line) {
+        guard let place = line.place, messages.hasPlaces, NSMaxRange(place) <= editor.string.utf16.count else { return }
+        let mark = QueryText.errorMark(place, in: editor.string)
+        editor.setProblems([CodeProblem(range: mark, message: line.text, version: editor.version)], from: Self.running)
+        // The cursor only: with a selection, the next Command-Return would run just that.
+        editor.setSelectedRange(NSRange(location: place.location, length: 0))
+        editor.scrollRangeToVisible(mark)
+        editor.window?.makeFirstResponder(editor)
+    }
+
+    private func openMessages() {
+        viewSwitch.selectedSegment = 1
+        viewSwitched()
+    }
+
+    @objc private func viewSwitched() {
+        placeResults()
+        // While something runs, the line is about that.
+        if waiting == nil { sayResults() }
+    }
+
+    /// The rows or the plan, or the messages, as the switch says.
+    private func placeResults() {
+        placeGrid(beside: viewSwitch.selectedSegment == 1 ? messages.scrollView : hasPlan ? planOutline.scrollView : nil)
     }
 
     /// One at a time is shown: the grid with its buttons, or `other` in its place.
@@ -620,8 +695,13 @@ final class QueryPane: NSObject, Pane {
         planOutline.scrollView.isHidden = other !== planOutline.scrollView
         messages.scrollView.isHidden = other !== messages.scrollView
         grid.scrollView.isHidden = other != nil
-        toolbar?.isHidden = other != nil
+        viewSwitch.isHidden = !hasBoth
+        exportButton.isHidden = other != nil
+        toolbar?.isHidden = other != nil && viewSwitch.isHidden
+        toolbar?.needsLayout = true
+        resultPicker.isHidden = results.count < 2 || other != nil
         resultsTable?.needsLayout = true
+        relayoutBottom()
     }
 
     /// `before` is what the editor has before `sql`, for pointing at an error.
@@ -655,7 +735,7 @@ final class QueryPane: NSObject, Pane {
             isDone = true
             uncommitted.merge(changes)
             shownSQL = sql
-            show(results, elapsed: clock.now - start)
+            show(results, sql: sql, after: before, elapsed: clock.now - start)
         } catch {
             elapsed = clock.now - start
             shownSQL = sql
@@ -923,56 +1003,57 @@ final class QueryPane: NSObject, Pane {
         }
     }
 
-    private func show(_ results: [QueryResult], elapsed: Duration) {
-        showPlan(nil)
+    private func show(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, note: String? = nil, elapsed: Duration) {
+        // It is over: the ticker is not to say otherwise.
+        waiting = nil
         self.results = results
         self.elapsed = elapsed
+        hasPlan = false
+        // An error is there in full, as the line under the grid has only its start. A plain stop has no more to say.
+        let isWorthReading = error.map { $0.kind != .canceled || $0.rolledBackBefore } ?? false
+        showMessages(
+            RunMessages(results, error: error, sql: sql, after: before, note: note),
+            areAny: isWorthReading || results.contains { !$0.messages.isEmpty })
+        runLine = error.map { QueryText.footer($0, in: sql, after: before, messages: said) }
         // All at once: `addItem(withTitle:)` looks through the ones there are, which takes seconds for a loop's results.
         resultPicker.menu?.items = results.enumerated().map { number, result in
-            let count = result.rows.count
-            let what = result.columns.isEmpty ? result.status : "\(count.formatted()) \(count == 1 ? "row" : "rows")"
-            return NSMenuItem(title: "\(number + 1). \(what)", action: nil, keyEquivalent: "")
+            NSMenuItem(title: "\(number + 1). \(QueryText.count(result))", action: nil, keyEquivalent: "")
         }
-        resultPicker.isHidden = results.count < 2
-        relayoutBottom()
         // The last result that has rows, as a script usually ends on what it is for.
         let index = results.lastIndex { !$0.columns.isEmpty } ?? results.count - 1
         if index >= 0 { resultPicker.selectItem(at: index) }
-        showPickedResult()
-        lastRun = (footer.stringValue, .finished)
+        showPickedRows()
+        showPlan(nil)
+        sayResults()
+        if error == nil { lastRun = (footer.stringValue, .finished) }
     }
 
-    @objc private func showPickedResult() {
+    @objc private func resultPicked() {
+        runLine = nil
+        showPickedRows()
+        sayResults()
+    }
+
+    private var pickedResult: QueryResult? {
         let index = resultPicker.indexOfSelectedItem
-        guard results.indices.contains(index) else {
-            showInGrid(nil)
-            say("Nothing came back · \(QueryText.time(elapsed))")
-            return
-        }
-        let result = results[index]
-        showInGrid(result)
-        say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
+        return results.indices.contains(index) ? results[index] : nil
+    }
+
+    private func showPickedRows() { grid.show(pickedResult.flatMap { $0.columns.isEmpty ? nil : $0 }) }
+
+    /// Says what the run came to: its error, or the result that is shown.
+    private func sayResults() {
+        if let runLine { return show(runLine, leadsToMessages: true) }
+        guard let result = pickedResult else { return say("Nothing came back · \(QueryText.time(elapsed))") }
+        show(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
         // Stopping a query is the user's doing, not a failure.
-        let outcome: TabCard.Run = (error as? DatabaseError)?.kind == .canceled ? .canceled : .failed
-        defer { lastRun = (footer.stringValue, outcome) }
-        guard let error = error as? DatabaseError else {
-            say(String(describing: error))
-            return
-        }
-        showPlan(nil)
+        let error = error as? DatabaseError ?? DatabaseError(kind: .query, message: String(describing: error))
+        lastRun = (QueryText.describe(error, in: sql, after: before), error.kind == .canceled ? .canceled : .failed)
         // What ran before the statement that failed still has its results.
-        if !error.resultsBefore.isEmpty {
-            show(error.resultsBefore, elapsed: elapsed)
-        } else {
-            results = []
-            resultPicker.isHidden = true
-            relayoutBottom()
-            showInGrid(nil)
-        }
-        say(QueryText.footer(error, in: sql, after: before, shown: error.resultsBefore.isEmpty ? nil : resultPicker.indexOfSelectedItem))
+        show(error.resultsBefore, error: error, sql: sql, after: before, elapsed: elapsed)
         if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
             dropConnection()
@@ -1001,11 +1082,18 @@ final class QueryPane: NSObject, Pane {
     private var ranVersion = 0
 
     /// Takes the mark of the last run's error off the text.
-    private func clearErrorMark() { editor.setProblems([], from: Self.running) }
+    private func clearErrorMark() {
+        editor.setProblems([], from: Self.running)
+        clearProblem()
+    }
 
     /// The line under the grid.
-    private func say(_ text: String) {
-        footer.stringValue = text
+    private func say(_ text: String) { show([.init(text: text)], leadsToMessages: false) }
+
+    /// `leadsToMessages` for a line about what they are of: a click on any other would only lose it.
+    private func show(_ parts: [QueryText.Part], leadsToMessages: Bool) {
+        footer.show(parts)
+        footer.onClick = leadsToMessages && hasBoth && viewSwitch.selectedSegment == 0 ? { [weak self] in self?.openMessages() } : nil
         relayoutBottom()
     }
 
@@ -1290,7 +1378,7 @@ final class QueryPane: NSObject, Pane {
                 do {
                     try await connection.setSchema(name)
                 } catch {
-                    pane.say((error as? DatabaseError).map { QueryText.describe($0, in: "") } ?? String(describing: error))
+                    pane.showProblem(error)
                     return
                 }
             }
@@ -1451,11 +1539,12 @@ final class QueryPane: NSObject, Pane {
             readingView = nil
             defer { showViewBar() }
             switch read {
-            case .failure(let error): say(ConnectionStore.describe(error))
+            case .failure(let error): showProblem(ConnectionStore.describe(error))
             // Typed in meanwhile: that is not to be lost unasked.
             case .success where editor.string != before: say("You changed the query meanwhile, so it was left as it is.")
             case .success(let definition):
                 let text = SQLFormatter.format(definition.query, dialect: driver.dialect)
+                clearProblem()
                 self.viewTab?.definition = definition
                 unedited = text
                 editor.rewrite(as: text)
@@ -1569,10 +1658,8 @@ final class QueryPane: NSObject, Pane {
         resultPicker.isHidden = true
         resultPicker.controlSize = .small
         resultPicker.target = self
-        resultPicker.action = #selector(showPickedResult)
+        resultPicker.action = #selector(resultPicked)
         resultPicker.setContentHuggingPriority(.required, for: .horizontal)
-        footer.maximumNumberOfLines = QueryText.footerLines
-        footer.isSelectable = true
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.alignment = .right
@@ -1586,9 +1673,19 @@ final class QueryPane: NSObject, Pane {
         grid.onExport = { [weak self] in self?.showExportWizard() }
         grid.onResultChange = { [weak self] hasRows in self?.exportButton.isEnabled = hasRows }
 
+        viewSwitch.controlSize = .small
+        viewSwitch.selectedSegment = 0
+        viewSwitch.isHidden = true
+        viewSwitch.target = self
+        viewSwitch.action = #selector(viewSwitched)
+        viewSwitch.setAccessibilityLabel("Show")
+        messages.onOpen = { [weak self] in self?.open($0) }
+
         // Above the grid: what can be done with the results shown.
         let toolbar = ToolbarStrip(
-            RowView(leading: [], flexible: NSView(), trailing: [exportButton], spacing: 6), padding: NSSize(width: 8, height: 2))
+            RowView(leading: [viewSwitch], flexible: NSView(), trailing: [exportButton], spacing: 6), padding: NSSize(width: 8, height: 2),
+            // The same without the button, so that the switch stays where it is.
+            rowHeight: exportButton.fittingSize.height)
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
         spinner.style = .spinning
@@ -1654,10 +1751,10 @@ final class QueryPane: NSObject, Pane {
             }
             do {
                 _ = try await connected(driver)
+                clearProblem()
                 say("Connected.")
             } catch {
-                say((error as? DatabaseError).map { QueryText.describe($0, in: "") }
-                    ?? String(describing: error))
+                showProblem(error)
             }
             editor.window?.makeFirstResponder(editor)
         }
@@ -1835,52 +1932,6 @@ final class LayeredView: NSView {
     override func layout() {
         super.layout()
         for view in subviews { view.frame = bounds }
-    }
-}
-
-/// What the server said, to scroll, select and copy: each message on a line of its own, errors in red.
-@MainActor
-final class MessageText {
-    let scrollView = NSTextView.scrollableTextView()
-    private var textColor = NSColor.textColor
-    private var font = NSFont.systemFont(ofSize: 12)
-    private var shown: [ServerMessage] = []
-
-    private var textView: NSTextView? { scrollView.documentView as? NSTextView }
-    var text: String { textView?.string ?? "" }
-
-    init() {
-        scrollView.borderType = .noBorder
-        textView?.isEditable = false
-        textView?.isRichText = false
-        textView?.usesFindBar = true
-        textView?.layoutManager?.allowsNonContiguousLayout = true
-        textView?.textContainerInset = NSSize(width: PaddedView.padding - 5, height: 6)
-        textView?.setAccessibilityLabel("Messages")
-    }
-
-    func apply(font: NSFont, text: NSColor, background: NSColor) {
-        (self.font, textColor) = (font, text)
-        scrollView.backgroundColor = background
-        textView?.backgroundColor = background
-        fill()
-    }
-
-    func show(_ messages: [ServerMessage]) {
-        guard messages != shown else { return }
-        shown = messages
-        fill()
-        textView?.scroll(.zero)
-    }
-
-    private func fill() {
-        let text = NSMutableAttributedString()
-        for (number, message) in shown.enumerated() {
-            text.append(NSAttributedString(string: (number == 0 ? "" : "\n") + message.text, attributes: [
-                .font: font, .foregroundColor: message.level == .error ? NSColor.systemRed : textColor,
-            ]))
-        }
-        textView?.textStorage?.setAttributedString(text)
     }
 }
 

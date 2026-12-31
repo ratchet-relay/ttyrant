@@ -96,10 +96,12 @@ enum PlanText {
 
     /// What goes under a plan. `unseen` is what the tab's own session has
     /// that the connection the plan was made on does not see.
-    static func footer(_ plan: QueryPlan, unseen: String?) -> String {
+    /// It is first, as the end can be cut off, and `unseenNote` has it in full.
+    static func footer(_ plan: QueryPlan, unseen: String?) -> [QueryText.Part] {
         var parts = ["Estimated by the server, not run", "Costs compare within this plan only"]
         if plan.dependsOnValues { parts.append("Other values could get another plan") }
-        return parts.joined(separator: " · ") + (unseen.map { "\n" + unseenNote($0) } ?? "")
+        let notice = unseen.map { "Does not see this tab's \($0.hasPrefix("in a transaction") ? "transaction" : "session")" }
+        return (notice.map { [.init(kind: .notice, text: $0)] } ?? []) + parts.map { .init(text: $0) }
     }
 
     /// Why a plan may not be the tab's own, or why none could be made of

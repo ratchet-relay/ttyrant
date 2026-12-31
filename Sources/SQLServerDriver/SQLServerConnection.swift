@@ -1,4 +1,5 @@
 import CFreeTDS
+import Darwin
 import DatabaseDriver
 import Foundation
 
@@ -416,6 +417,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private var isCanceled: Bool { lock.withLock { userCanceled } }
 
+    /// Whether `cancel` finds something to stop. For the tests.
+    var takesAStop: Bool { lock.withLock { isRunning } }
+
     /// Makes the connection fit for the next query. From the moment the lock is
     /// had, no request to stop is on its way; one that came just as the query ended is
     /// still marked on the connection, and `dbcancel` takes that off.
@@ -437,10 +441,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private func runScript(_ sql: String, rowLimit: Int, _ stop: StopRequest) throws -> [QueryResult] {
         let connection = try open()
-        // The library would send only what is before it.
-        guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
-        // Before the splitting, which takes a while for a large script: a stop meanwhile counts.
+        // Before the looking through and the splitting, which take a while for a large script: a stop meanwhile counts.
         start(stop)
+        // The library would send only what is before it.
+        guard !sql.utf8.contains(0) else {
+            finish(connection)
+            throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.")
+        }
         let batches = SQLServerBatch.batches(in: sql)
         let before = session
         said.forget()
@@ -500,12 +507,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             throw problem
         }
         if wasStopped, lostTransaction, let last = results.indices.last, !ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
-            results[last].messages.append(ServerMessage(level: .warning, text: "Stopping at the row limit rolled back the open transaction."))
+            results[last].messages.append(ServerMessage(
+                level: .warning, text: "Stopping at the row limit rolled back the open transaction.", notice: "Transaction rolled back"))
         }
         // Without a COMMIT in it, the script was going to leave it open.
         if wasStopped, session.transactions > before.transactions, let last = results.indices.last, ran.contains(where: { $0.mentions(["commit", "rollback"]) }) {
             results[last].messages.append(ServerMessage(
-                level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back."))
+                level: .warning, text: "Stopping at the row limit left a transaction open. Commit it or roll it back.", notice: "Transaction left open"))
         }
         return results.isEmpty ? [QueryResult(status: "Done")] : results
     }
@@ -557,13 +565,34 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             results[results.count - 1].messages += result.messages
         }
 
-        /// With the last one that has rows, which is shown first, and before its own messages, as only a few of those are under a grid.
+        /// How many results and messages there are, as `DatabaseError.place` counts them.
+        var size: Int { results.reduce(results.count) { $0 + $1.messages.count } }
+
+        /// Puts a message where `place` says, which counts as `size` does.
+        mutating func insert(_ message: ServerMessage, at place: Int) {
+            var left = place
+            for index in results.indices {
+                let size = results[index].messages.count + 1
+                if left <= size {
+                    let isBefore = left <= results[index].messagesBefore
+                    results[index].messages.insert(message, at: isBefore ? left : left - 1)
+                    if isBefore { results[index].messagesBefore += 1 }
+                    return
+                }
+                left -= size
+            }
+            var alone = QueryResult(status: "Done")
+            (alone.messages, alone.messagesBefore) = ([message], 1)
+            results.append(alone)
+        }
+
+        /// At the very end, so that no place before it changes.
         mutating func sayWhatIsLeftOut(messages: Int, errors: Int) {
-            guard let last = results.lastIndex(where: { !$0.columns.isEmpty }) ?? results.indices.last else { return }
+            guard let last = results.indices.last else { return }
             let all = [(leftOut, Self.mostResults, "results"), (messages, Said.most, "messages"), (errors, Said.most, "errors")]
-            results[last].messages.insert(contentsOf: all.filter { $0.0 > 0 }.map { count, most, what in
+            results[last].messages.append(contentsOf: all.filter { $0.0 > 0 }.map { count, most, what in
                 ServerMessage(level: .warning, text: "Only the first \(most.formatted()) \(what) are kept. \(count.formatted()) more \(count == 1 ? "was" : "were") left out.")
-            }, at: 0)
+            })
         }
 
         static func affected(_ count: Int) -> String { "\(count) \(count == 1 ? "row" : "rows") affected" }
@@ -607,22 +636,32 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         var isPastFirst = false
         /// Messages from before the first result.
         var early: [ServerMessage] = []
+        var places: SQLServerBatch.Places?
 
         /// Whether one of what was said since the last time is an error.
         @discardableResult func listen() -> Bool {
             for message in said.takeMessages() {
                 let isError = message.severity > 10
                 if isError, outcome.error == nil {
-                    outcome.error = Self.error(message, in: batch)
+                    var error = Self.error(message, in: batch)
+                    error.place = gathered.size + early.count
+                    outcome.error = error
                     continue
                 }
-                let told = ServerMessage(level: isError ? .error : .info, text: message.text)
+                var told = ServerMessage(level: isError ? .error : .info, text: message.text)
+                // As `error` has it: not for a line of a routine that was called, or of text run with EXEC.
+                if isError, batch.makesModule || (message.procedure.isEmpty && !batch.runsText) {
+                    let known = places ?? SQLServerBatch.Places(batch)
+                    places = known
+                    told.position = known.position(line: message.line, message: message.text)
+                }
                 if hasResult { gathered.results[gathered.results.count - 1].messages.append(told) } else { early.append(told) }
             }
             return said.takeFailure()
         }
         func add(_ result: QueryResult) {
             var result = result
+            result.messagesBefore = early.count
             result.messages = early + result.messages
             early = []
             hasResult = true
@@ -688,6 +727,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             if !listen(), !hasFailed, status == FAIL { hasFailedUnsaid = true }
         }
 
+        let first = outcome.error
         if isCanceled {
             outcome.error = dbdead(connection) != 0 ? Self.stoppedAndLost : canceled([])
         } else if dbdead(connection) != 0 {
@@ -699,10 +739,14 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
         // What is left of the answer would be in the way of the next batch.
         if hasFailedUnsaid, dbdead(connection) == 0 { dbcancel(connection) }
-        if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = gathered.results.lastIndex(where: { !$0.columns.isEmpty }) {
+        if !early.isEmpty { add(QueryResult(status: "Done")) }
+        // The stop, or the lost connection, is the run's error now.
+        if let first, let place = first.place, first.message != outcome.error?.message {
+            gathered.insert(ServerMessage(level: .error, text: first.message, position: first.position), at: place)
+        }
+        if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = gathered.results.indices.last {
             gathered.results[last].messages.append(ServerMessage(level: .warning, text: Self.replaced))
         }
-        if !early.isEmpty { add(QueryResult(status: "Done")) }
         return outcome
     }
 
