@@ -53,10 +53,11 @@ fi
 # The build leaves what an earlier run wrote here, and this one may have no secret, or another.
 rm -f "$built/Contents/Resources/Plugins/github/client.json"
 
+# Not piped into anything: sh would take the pipe's status for the build's, and a failed build
+# would install the app that an earlier run left here.
 # The generic destination builds for Apple silicon and Intel; without it, only for this Mac.
 xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
-    -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" build \
-    | grep -E "error:|warning: unable|BUILD" || true
+    -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" -quiet build
 [ -d "$built" ] || { echo "No build at $built" >&2; exit 1; }
 if [ -n "$identity" ]; then
     # Before the last signing, which covers it.
