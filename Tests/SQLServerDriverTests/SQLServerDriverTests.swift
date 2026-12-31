@@ -688,9 +688,11 @@ struct SQLServerDriverTests {
                     try? await Task.sleep(for: .milliseconds(20))
                 } while !isShort && !Task.isCancelled
             }
-            if await running.value?.kind == .canceled { stopped += 1 }
+            let ended = await running.value
+            if ended?.kind == .canceled { stopped += 1 }
             asking.cancel()
             await asking.value
+            try #require(ended?.kind != .connection, "stop \(turn) of \(sql) lost the connection after \(ContinuousClock.now - start): \(ended?.message ?? "")")
             slowest = max(slowest, ContinuousClock.now - start)
             let answer = try await connection.run("select \(turn)", rowLimit: 1)
             try #require(answer.first?.rows == [["\(turn)"]], "after \(sql)")
