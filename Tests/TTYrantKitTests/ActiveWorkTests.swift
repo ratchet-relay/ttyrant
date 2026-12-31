@@ -69,7 +69,7 @@ import Testing
         #expect(
             ActiveWork.warning([], unappliedDesigns: ["users"])
                 == "Changes to “users” haven't been applied and will be lost.")
-        #expect(ActiveWork.warning([], unappliedDesigns: ["a", "b"]) == "Unapplied changes to 2 designs will be lost.")
+        #expect(ActiveWork.warning([], unappliedDesigns: ["a", "b"]) == "Unapplied changes to 2 tables or functions will be lost.")
         #expect(
             ActiveWork.warning([.query], unappliedDesigns: ["users"])
                 == "A query is running. Unapplied changes to “users” will be lost.")

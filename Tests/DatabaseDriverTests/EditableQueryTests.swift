@@ -141,6 +141,20 @@ import Testing
         #expect(rows.missingFromNewRows == ["must"])
     }
 
+    @Test func aColumnTheServerNumbersIsKnown() throws {
+        let description = TableDescription(
+            columns: [
+                .init(name: "id", type: "integer", isNullable: false, defaultValue: "nextval('public.users_id_seq'::regclass)"),
+                .init(name: "auto", type: "integer", isNullable: false, generation: .autoIncrement),
+                .init(name: "plain", type: "integer", defaultValue: "1"),
+            ], primaryKey: .init(name: "pk", columns: ["id"]))
+        guard case .editable(let rows) = editability(description, ["id", "auto", "plain"]) else {
+            Issue.record("not editable")
+            return
+        }
+        #expect(rows.columns.map { $0?.isNumbered } == [true, true, false])
+    }
+
     @Test func onlyAShownKeyToTheTableItselfOrdersItsRows() {
         func places(_ key: TableDescription.ForeignKey, _ names: [String?], folds: Bool = false) -> [EditableRows.OwnReference]? {
             let description = TableDescription(

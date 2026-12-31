@@ -68,7 +68,7 @@ public enum ActiveWork: Equatable, Sendable {
 
     private static func sentence(designs: [String], alone: Bool) -> String? {
         guard let first = designs.first else { return nil }
-        if designs.count > 1 { return "Unapplied changes to \(designs.count) designs will be lost." }
+        if designs.count > 1 { return "Unapplied changes to \(designs.count) tables or functions will be lost." }
         return alone
             ? "Changes to “\(first)” haven't been applied and will be lost."
             : "Unapplied changes to “\(first)” will be lost."

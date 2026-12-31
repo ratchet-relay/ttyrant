@@ -195,7 +195,8 @@ extension EditableRows {
                 isNumbered = true
                 if always { reason = "“\(name)” is always numbered by the server" }
             case .autoIncrement: isNumbered = true
-            case nil: break
+            // PostgreSQL's `serial` is a default, not a kind of column.
+            case nil: isNumbered = column.defaultValue?.hasPrefix("nextval(") == true
             }
             if !seen.insert(name).inserted { reason = "“\(name)” is in the result twice" }
             return Column(
