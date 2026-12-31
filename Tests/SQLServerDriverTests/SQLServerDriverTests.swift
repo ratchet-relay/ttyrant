@@ -455,17 +455,15 @@ struct SQLServerDriverTests {
         #expect(ContinuousClock.now - start < .seconds(15))
     }
 
-    /// While the driver looks for where its batches end.
+    /// While the driver looks for where its batches end. Only the connection is told, as by the app's Stop.
     @Test(arguments: Servers.all) func aStopBeforeALargeScriptIsSentCounts(_ server: String) async throws {
-        let connection = try await connect(server)
-        let running = Task { await failure(connection, "waitfor delay '00:00:05' -- " + String(repeating: "x", count: 8_000_000)) }
-        try await Task.sleep(for: .milliseconds(500))
-        // Both, as the app does: on a slow machine the query may not have begun.
-        running.cancel()
+        let connection = try #require(try await connect(server) as? SQLServerConnection)
+        let script = "waitfor delay '00:00:05' -- " + String(repeating: "x", count: 8_000_000)
+        let running = Task { await failure(connection, script) }
+        let start = ContinuousClock.now
+        while !connection.takesAStop, ContinuousClock.now - start < .seconds(30) { try await Task.sleep(for: .milliseconds(1)) }
         connection.cancel()
-        // Or it is being sent already, and the server then hangs up.
-        let kind = await running.value?.kind
-        #expect(kind == .canceled || kind == .connection)
+        #expect(await running.value?.kind == .canceled)
     }
 
     /// The server can take a moment to notice that its last connection is closed, and refuses until then (15434).

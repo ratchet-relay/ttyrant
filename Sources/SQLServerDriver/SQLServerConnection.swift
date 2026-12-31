@@ -417,6 +417,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private var isCanceled: Bool { lock.withLock { userCanceled } }
 
+    /// Whether `cancel` finds something to stop. For the tests.
+    var takesAStop: Bool { lock.withLock { isRunning } }
+
     /// Makes the connection fit for the next query. From the moment the lock is
     /// had, no request to stop is on its way; one that came just as the query ended is
     /// still marked on the connection, and `dbcancel` takes that off.
@@ -438,10 +441,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private func runScript(_ sql: String, rowLimit: Int, _ stop: StopRequest) throws -> [QueryResult] {
         let connection = try open()
-        // The library would send only what is before it.
-        guard !sql.utf8.contains(0) else { throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.") }
-        // Before the splitting, which takes a while for a large script: a stop meanwhile counts.
+        // Before the looking through and the splitting, which take a while for a large script: a stop meanwhile counts.
         start(stop)
+        // The library would send only what is before it.
+        guard !sql.utf8.contains(0) else {
+            finish(connection)
+            throw DatabaseError(kind: .query, message: "The text has a NUL character in it, which cannot be sent.")
+        }
         let batches = SQLServerBatch.batches(in: sql)
         let before = session
         said.forget()
