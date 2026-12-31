@@ -1,8 +1,10 @@
 @testable import DatabaseDriver
+import AppKit
 import Foundation
 @testable import PostgresDriver
 import os
 import Testing
+import TTYrantKit
 @testable import TTYrantUI
 
 /// A PostgreSQL server of the tests' own: a new data directory in the
@@ -3761,5 +3763,291 @@ struct PostgresRowEditingTests {
         _ = try await save([.update(row: rows[0], values: [.init(1, "12.50"), .init(2, "-3")])], table, on: connection)
         #expect(try await query("select a::numeric, b::money::numeric from t", on: connection).rows == [["12.50", "-3.00"]])
         await connection.close()
+    }
+}
+
+/// A query tab on the tests' server, worked as a user does. Its window is never on screen.
+@MainActor
+private final class RowTab {
+    let pane: QueryPane
+    private let window: NSWindow
+
+    init(_ settings: [String: String]) {
+        pane = QueryPane(settings: settings, appearance: Appearance())
+        // Never the real question, which would wait for a click.
+        pane.confirm = { _, _, _ in true }
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.layoutIfNeeded()
+    }
+
+    private func wait(for condition: () -> Bool) async throws {
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(condition(), "The tab did not get there: \(pane.footer.stringValue)")
+    }
+
+    func run(_ sql: String) async throws {
+        (pane.keyView as? NSTextView)?.string = sql
+        pane.runAll()
+        try await wait { !pane.isBusy }
+    }
+
+    /// Types over what has the keyboard, which adding a row leaves in a cell.
+    func type(_ text: String) throws {
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try #require(editor !== pane.keyView)
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    }
+
+    func change(_ row: Int, _ column: Int, to text: String) throws {
+        pane.grid.edit(row: row, column: column)
+        try type(text)
+    }
+
+    /// Shows each result of a script in turn, until it is the one.
+    func pick(_ isMeant: (RowTab) -> Bool) async throws {
+        func picker(_ view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton, button.itemTitles.first?.hasPrefix("1. ") == true { return button }
+            return view.subviews.lazy.compactMap(picker).first
+        }
+        let results = try #require(picker(pane.view))
+        for index in 0..<results.numberOfItems {
+            results.selectItem(at: index)
+            results.sendAction(results.action, to: results.target)
+            try await wait { !pane.isBusy }
+            if isMeant(self) { return }
+        }
+        Issue.record("No result is the one.")
+    }
+
+    func delete(_ row: Int) {
+        pane.grid.select([row])
+        pane.grid.deleteRows()
+    }
+
+    /// Goes through the review; gives why it failed, or nil.
+    func save() async throws -> String? {
+        pane.reviewRows()
+        try await wait { !pane.isBusy }
+        let review = try #require(pane.rowReview, "\(pane.footer.stringValue)")
+        review.save()
+        try await wait { review.failure != nil || (pane.rowReview == nil && !pane.isBusy) }
+        let failure = review.failure
+        if failure != nil { review.cancel() }
+        return failure
+    }
+
+    func shown(_ row: Int) -> [RowEdits.Value] {
+        (0..<(pane.grid.edits?.table.columns.count ?? 0)).compactMap { pane.grid.edits?.value(row: row, column: $0) }
+    }
+
+    func close() {
+        pane.terminate()
+        window.close()
+    }
+}
+
+/// From the grid to the server and back. What the table has is read on another connection.
+@MainActor
+@Suite(.enabled(if: TestServer.shared != nil, "no PostgreSQL server: it is not installed, or aPostgresServerStarts says why"))
+struct PostgresRowGridTests {
+    /// A tab in a new schema with these tables, and another connection there.
+    private func open(_ schema: String, _ setup: String) async throws -> (tab: RowTab, other: any DatabaseConnection) {
+        let server = try #require(TestServer.shared)
+        let settings = server.settings
+        let other = try await PostgresDriver().connect(settings)
+        _ = try await other.run("create schema \(schema); set search_path = \(schema)", rowLimit: 1)
+        _ = try await other.run(setup, rowLimit: 1)
+        let folder = try #require(server.directory.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        return (RowTab(["driver": "postgres", "url": "postgresql://tester@/postgres?host=\(folder)&port=\(server.port)", "schema": schema]), other)
+    }
+
+    private func rows(_ sql: String, _ connection: any DatabaseConnection) async throws -> [[String?]] {
+        try #require(try await connection.run(sql, rowLimit: 100).last).rows
+    }
+
+    @Test func whatIsChangedInTheGridIsWhatTheTableHas() async throws {
+        let (tab, other) = try await open(
+            "grid_all",
+            """
+            create table t_all (id serial primary key, name varchar(80), born date, note text);
+            insert into t_all (name, born, note) values ('Ann', '1990-01-02', 'x'), ('Bo', null, 'y'), ('Cy', '2001-05-06', null)
+            """)
+        try await tab.run("select * from t_all order by id")
+        let hostile = "Zoë \"q\" \\ '; drop table t_all; --"
+        try tab.change(0, 1, to: hostile)
+        tab.pane.grid.setValue(.null, row: 2, column: 2)
+        tab.pane.grid.setValue(.text(""), row: 2, column: 3)
+        tab.delete(1)
+        // The keyboard is in the name: the server numbers the row.
+        tab.pane.grid.addRow()
+        try tab.type("New")
+        #expect(try await rows("select name from t_all order by id", other) == [["Ann"], ["Bo"], ["Cy"]])
+
+        #expect(try await tab.save() == nil)
+        #expect(
+            try await rows("select * from t_all order by id", other) == [
+                ["1", hostile, "1990-01-02", "x"], ["3", "Cy", nil, ""], ["4", "New", nil, nil],
+            ])
+        #expect(tab.shown(0)[1] == .text(hostile) && tab.shown(2) == [.text("4"), .text("New"), .null, .null])
+        #expect(tab.pane.grid.selectedRows == [0, 1, 2] && tab.pane.tablesWithUnsavedRows.isEmpty)
+        #expect(tab.pane.footer.stringValue.hasPrefix("Saved 4 rows · 3 rows"))
+        // The rows read again can be changed in turn.
+        try tab.change(2, 1, to: "Newer")
+        #expect(try await tab.save() == nil)
+        #expect(try await rows("select name from t_all where id = 4", other) == [["Newer"]])
+        tab.close()
+        await other.close()
+    }
+
+    @Test func aFailedSaveLeavesTheTableAndTheChanges() async throws {
+        let (tab, other) = try await open(
+            "grid_bad",
+            """
+            create table t_bad (id int primary key, name varchar(80), born date);
+            insert into t_bad values (1, 'a', null), (2, 'b', null), (3, 'c', null)
+            """)
+        try await tab.run("select * from t_bad order by id")
+        try tab.change(0, 1, to: "A")
+        tab.delete(1)
+        try tab.change(2, 2, to: "not a date")
+        let before = try await rows("select * from t_bad order by id", other)
+        #expect(try await tab.save()?.contains("not a date") == true)
+        #expect(try await rows("select * from t_bad order by id", other) == before)
+        #expect(tab.pane.grid.edits?.count == 3 && tab.pane.grid.selectedRows == [2])
+
+        // Put right, but someone else was at the first row meanwhile.
+        try tab.change(2, 2, to: "2020-02-03")
+        _ = try await other.run("update t_bad set name = 'theirs' where id = 1", rowLimit: 1)
+        #expect(try await tab.save()?.contains("has changed since the query ran") == true)
+        #expect(try await rows("select * from t_bad order by id", other) == [["1", "theirs", nil], ["2", "b", nil], ["3", "c", nil]])
+        #expect(tab.pane.grid.edits?.count == 3 && tab.pane.grid.selectedRows == [0])
+
+        // Without that row's change, the rest can be saved.
+        tab.pane.grid.setValue(.text("a"), row: 0, column: 1)
+        #expect(try await tab.save() == nil)
+        #expect(try await rows("select * from t_bad order by id", other) == [["1", "theirs", nil], ["3", "c", "2020-02-03"]])
+        tab.close()
+        await other.close()
+    }
+
+    @Test func whatIsSavedInAnOpenTransactionGoesWithIt() async throws {
+        let (tab, other) = try await open("grid_tx", "create table t_tx (id int primary key, name varchar(80)); insert into t_tx values (1, 'a'), (2, 'b')")
+        try await tab.run("begin")
+        try await tab.run("select * from t_tx order by id")
+        try tab.change(0, 1, to: "A")
+        tab.delete(1)
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.hasPrefix("Saved 2 rows in the open transaction") && tab.pane.status.isInTransaction)
+        #expect(tab.shown(0) == [.text("1"), .text("A")])
+        #expect(try await rows("select * from t_tx order by id", other) == [["1", "a"], ["2", "b"]])
+        try await tab.run("rollback")
+        #expect(try await rows("select * from t_tx order by id", other) == [["1", "a"], ["2", "b"]])
+
+        try await tab.run("begin")
+        try await tab.run("select * from t_tx order by id")
+        try tab.change(0, 1, to: "A")
+        #expect(try await tab.save() == nil)
+        try await tab.run("commit")
+        #expect(try await rows("select * from t_tx order by id", other) == [["1", "A"], ["2", "b"]])
+        tab.close()
+        await other.close()
+    }
+
+    @Test func aSavedRowTheQueryNoLongerGivesIsSaid() async throws {
+        let (tab, other) = try await open("grid_gone", "create table t_gone (id int primary key, name varchar(80)); insert into t_gone values (1, 'a'), (2, 'a')")
+        try await tab.run("select * from t_gone where name = 'a' order by id")
+        try tab.change(0, 1, to: "b")
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.hasPrefix("Saved 1 row · 1 not in this result · 1 row"))
+        #expect(tab.shown(0) == [.text("2"), .text("a")] && tab.pane.grid.selectedRows.isEmpty)
+        #expect(try await rows("select name from t_gone order by id", other) == [["b"], ["a"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// Known by the key it got.
+    @Test func aNewRowWithAKeyTheServerMakesIsSaved() async throws {
+        let (tab, other) = try await open("grid_uuid", "create table t_uuid (id uuid default gen_random_uuid() primary key, name varchar(80))")
+        try await tab.run("select * from t_uuid")
+        #expect(tab.pane.grid.edits?.isEmpty == true)
+        tab.pane.grid.addRow()
+        tab.pane.grid.commitTyping()
+        tab.pane.grid.setValue(.text("New"), row: 0, column: 1)
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.hasPrefix("Saved 1 row · 1 row") && tab.pane.grid.selectedRows == [0])
+        #expect(tab.shown(0).last == .text("New"))
+        #expect(try await rows("select name from t_uuid", other) == [["New"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// The rows just saved are not lost with a query that then fails.
+    @Test func aQueryThatFailsWhenRunAgainKeepsTheTransaction() async throws {
+        let (tab, other) = try await open(
+            "grid_again",
+            "create table t_again (id int primary key, n int); insert into t_again values (1, 1), (2, 2)")
+        try await tab.run("begin")
+        try await tab.run("select id, n, 10 / n as part from t_again order by id")
+        try tab.change(0, 1, to: "0")
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.contains("Saved 1 row in the open transaction, but they could not be read again: "))
+        #expect(tab.pane.status.isInTransaction)
+        try await tab.run("commit")
+        #expect(try await rows("select n from t_again order by id", other) == [["0"], ["2"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// The script ends on another search path than its first query ran on.
+    @Test func aResultIsNotFilledFromAnotherSchema() async throws {
+        let (tab, other) = try await open(
+            "grid_path",
+            """
+            create schema grid_path_b; create table t_path (id int primary key, name text); insert into t_path values (1, 'a');
+            create table grid_path_b.t_path (id int primary key, name text); insert into grid_path_b.t_path values (1, 'b')
+            """)
+        try await tab.run("set search_path = grid_path; select * from t_path; set search_path = grid_path_b; select * from t_path")
+        try await tab.pick { $0.pane.grid.edits?.table.table.schema == "grid_path" }
+        try tab.change(0, 1, to: "A")
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.contains("Saved 1 row. They were not read again: the query now reads another table"))
+        #expect(tab.pane.grid.edits == nil && tab.pane.grid.result?.rows == [["1", "a"]])
+        #expect(try await rows("select name from grid_path.t_path union all select name from grid_path_b.t_path", other) == [["A"], ["b"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// The catalog is held in a database of its own, so that the stop comes in the middle of reading it.
+    @Test(arguments: ["pg_class", "pg_attribute"]) func aStopWhileAskingKeepsTheTransaction(_ catalog: String) async throws {
+        var settings = try #require(TestServer.shared).settings
+        let watcher = try await PostgresDriver().connect(settings)
+        let database = "edit_stop_\(catalog)"
+        _ = try await watcher.run("create database \(database)", rowLimit: 1)
+        settings["dbname"] = database
+        let connection = try await PostgresDriver().connect(settings), holder = try await PostgresDriver().connect(settings)
+        _ = try await connection.run("create table t (id int primary key, n int)", rowLimit: 1)
+        _ = try await connection.run("begin", rowLimit: 1)
+        _ = try await connection.run("insert into t values (1, 1)", rowLimit: 1)
+        let result = try #require(try await connection.run("select * from t", rowLimit: 10).last)
+        _ = try await holder.run("begin", rowLimit: 1)
+        _ = try await holder.run("lock table pg_catalog.\(catalog) in access exclusive mode", rowLimit: 1)
+
+        let asking = Task { try await connection.editability(of: result) }
+        let waits = "select count(*) from pg_stat_activity where datname = '\(database)' and wait_event_type = 'Lock'"
+        for _ in 0..<1000 where try await rows(waits, watcher) != [["1"]] { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await rows(waits, watcher) == [["1"]])
+        connection.cancel()
+        await #expect(throws: DatabaseError.self) { _ = try await asking.value }
+        _ = try await holder.run("rollback", rowLimit: 1)
+
+        #expect(await connection.isInTransaction())
+        _ = try await connection.run("commit", rowLimit: 1)
+        #expect(try await rows("select * from t", connection) == [["1", "1"]])
+        await connection.close()
+        await holder.close()
+        await watcher.close()
     }
 }

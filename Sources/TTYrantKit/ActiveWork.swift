@@ -33,8 +33,11 @@ public enum ActiveWork: Equatable, Sendable {
 
     /// What quitting or closing would lose, in a sentence or two. One thing
     /// is named, more are counted. Nil when there is nothing to ask about.
-    public static func warning(_ work: [ActiveWork], unappliedDesigns designs: [String] = []) -> String? {
-        let sentences = [sentence(work), sentence(designs: designs, alone: work.isEmpty)].compactMap { $0 }
+    /// `uncertain` are tables with changes that may be saved or not.
+    public static func warning(
+        _ work: [ActiveWork], unappliedDesigns designs: [String] = [], uncertain: [String] = []
+    ) -> String? {
+        let sentences = [sentence(work), sentence(designs: designs, alone: work.isEmpty), sentence(uncertain: uncertain)].compactMap { $0 }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 
@@ -66,9 +69,15 @@ public enum ActiveWork: Equatable, Sendable {
         number == 0 ? nil : "\(number) \(number == 1 ? one : many)"
     }
 
+    private static func sentence(uncertain tables: [String]) -> String? {
+        guard let first = tables.first else { return nil }
+        let names = tables.count == 1 ? "“\(first)”" : "\(tables.count) tables"
+        return "Changes to \(names) may be saved already. Any that are not will be lost."
+    }
+
     private static func sentence(designs: [String], alone: Bool) -> String? {
         guard let first = designs.first else { return nil }
-        if designs.count > 1 { return "Unapplied changes to \(designs.count) designs will be lost." }
+        if designs.count > 1 { return "Unapplied changes to \(designs.count) tables or functions will be lost." }
         return alone
             ? "Changes to “\(first)” haven't been applied and will be lost."
             : "Unapplied changes to “\(first)” will be lost."

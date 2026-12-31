@@ -364,7 +364,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Windows, tabs and Claude sessions come back at the next launch, so
         // only what would be lost is asked about.
         let detail = ActiveWork.warning(
-            controllers.flatMap(\.activeWork), unappliedDesigns: controllers.flatMap(\.unappliedDesigns))
+            controllers.flatMap(\.activeWork), unappliedDesigns: controllers.flatMap(\.unappliedDesigns),
+            uncertain: controllers.flatMap(\.uncertainRows))
         guard let detail else { return .terminateNow }
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }

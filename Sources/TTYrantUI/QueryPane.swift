@@ -15,7 +15,8 @@ enum Drivers {
 }
 
 /// A query tab: a connection, an editor above, results below. It runs what
-/// is typed and shows what comes back; nothing in it changes a row by itself.
+/// is typed and shows what comes back; rows changed in the grid are saved only
+/// through a review of the SQL.
 @MainActor
 final class QueryPane: NSObject, Pane {
     /// How saved state names it.
@@ -123,6 +124,21 @@ final class QueryPane: NSObject, Pane {
     /// Where it ran, which the bar may since have left.
     private var shownTarget: QueryTarget?
     private var exportSheet: NSWindow?
+    /// Whether the rows of a result can be changed, and what was changed in them.
+    private enum RowState {
+        case editable(RowEdits)
+        /// Why not, to go after `Read-only: `.
+        case readOnly(String)
+    }
+    /// For each result that was asked about, by its place in `results`.
+    private var rowStates: [Int: RowState] = [:]
+    /// What the connection the results came from was made with.
+    private var rowsKey: String?
+    /// The result whose rows the grid shows: the picker may be on another already.
+    private var shownIndex = -1
+    private var rowSheet: DialogSheet?
+    /// What the sheet shows. Tests answer it.
+    private(set) var rowReview: RowSaveReview?
     /// Rows shown when a query ends in no LIMIT, and at most, from the settings.
     private var rowLimit = Appearance.defaultDatabaseRowLimit
     private var maxRows = Appearance.defaultDatabaseMaxRows
@@ -195,7 +211,7 @@ final class QueryPane: NSObject, Pane {
     /// Only in a view's tab: the start of the statement its text is the rest of.
     private let viewStatement = StatementHead()
     private let editorScroll = NSScrollView()
-    private let grid = ResultGrid()
+    let grid = ResultGrid()
     /// In the grid's place after Explain, until the next run.
     private let planOutline = PlanOutline()
     /// The same for what the server said, when a result is only that.
@@ -210,6 +226,13 @@ final class QueryPane: NSObject, Pane {
     /// Shows the rows of a run or its messages, when it has both.
     let viewSwitch = NSSegmentedControl(labels: ["Results", "Messages"], trackingMode: .selectOne, target: nil, action: nil)
     private let exportButton = ToolbarButton(icon: .export, help: "Export Results…")
+    private let addRowButton = ToolbarButton(icon: .add, help: "Add a row")
+    private let deleteRowButton = ToolbarButton(icon: .delete, help: "Delete the selected rows, or keep them (⌘⌫)")
+    private let discardRowsButton = ToolbarButton(icon: .reset, help: "Discard all changes to these rows")
+    private let saveRowsButton = ToolbarButton(icon: .save, help: "Review and save the changes to these rows (⌘S)")
+    private var rowButtons: [ToolbarButton] { [addRowButton, deleteRowButton, discardRowsButton, saveRowsButton] }
+    /// Why the rows are read-only, or how many are changed.
+    let rowNote = NSTextField(labelWithString: "")
     private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
     private var hasPlacedDivider = false
@@ -417,7 +440,9 @@ final class QueryPane: NSObject, Pane {
         messages.apply(font: appearance.appFont, text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
-        exportButton.style(text: text)
+        for button in rowButtons + [exportButton] { button.style(text: text) }
+        rowNote.font = appearance.appFont
+        rowNote.textColor = text.withAlphaComponent(0.7)
         footer.apply(font: appearance.appFont, text: text.withAlphaComponent(0.7))
         connectionField.font = appearance.font
         showTarget()
@@ -507,7 +532,8 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         followConnectionLine()
-        guard let driver, let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing ran") else { return }
+        guard let driver, let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing ran"), mayDiscardRows()
+        else { return }
         makeWayForRun()
         running = Task { [weak self] in
             await self?.run(sql, after: before, on: driver)
@@ -569,7 +595,8 @@ final class QueryPane: NSObject, Pane {
         // The driver of what the connection line says now, without making
         // the tab follow it: that would close a session Explain does not need.
         guard let driver = lineDriver(),
-            let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain")
+            let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain"),
+            mayDiscardRows()
         else { return }
         isPlanning = true
         makeWayForRun()
@@ -662,9 +689,10 @@ final class QueryPane: NSObject, Pane {
 
     private func show(_ plan: QueryPlan) {
         results = []
+        rowStates = [:]
         showPlan(plan)
         note(plan, unseen: nil)
-        grid.show(nil)
+        showPickedRows()
     }
 
     /// Says what a plan is not, and has the rest of it with the messages.
@@ -759,6 +787,7 @@ final class QueryPane: NSObject, Pane {
         grid.scrollView.isHidden = other != nil
         viewSwitch.isHidden = !hasBoth
         exportButton.isHidden = other != nil
+        showRowBar()
         toolbar?.isHidden = other != nil && viewSwitch.isHidden
         toolbar?.needsLayout = true
         resultPicker.isHidden = results.count < 2 || other != nil
@@ -813,6 +842,8 @@ final class QueryPane: NSObject, Pane {
             if (error as? DatabaseError)?.resultsBefore.isEmpty == false { uncommitted.merge(changes) }
             show(error, sql: sql, after: before)
         }
+        // Before anything else, as it looks at what the session is set to.
+        if self.connection != nil, !Task.isCancelled { await seeWhetherEditable(connection) }
         let isOpen = await connection.isInTransaction()
         // It may have been closed meanwhile, from the Connections panel.
         isInTransaction = isOpen && self.connection != nil
@@ -820,6 +851,7 @@ final class QueryPane: NSObject, Pane {
         shownSchema = schema
         follow(database: await connection.currentDatabase(), schema: schema, driver)
         shownTarget = target
+        rowsKey = connectedTo
         await tellOfChanges(connection, driver)
         if isDone, self.connection != nil, let key = connectedTo { readNames(driver, key: key) }
         if let savedConnectionID {
@@ -1098,6 +1130,7 @@ final class QueryPane: NSObject, Pane {
     private func show(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, note: String? = nil, elapsed: Duration) {
         waiting = nil
         self.results = results
+        rowStates = [:]
         self.elapsed = elapsed
         hasPlan = false
         // An error is there in full, as the line under the grid has only its start. A plain stop has no more to say.
@@ -1120,9 +1153,345 @@ final class QueryPane: NSObject, Pane {
     }
 
     @objc private func resultPicked() {
+        grid.commitTyping()
         runLine = nil
         showPickedRows()
         sayResults()
+        guard running == nil, rowStates[pickedIndex] == nil, pickedResult?.columns.isEmpty == false else { return }
+        guard let connection, connectedTo == rowsKey else { return setRows(.readOnly(Self.isOld)) }
+        idleClose?.cancel()
+        running = Task { [weak self] in
+            await self?.seeWhetherEditable(connection)
+            self?.endRowTask()
+        }
+        querying = true
+        showRunning(true)
+    }
+
+    // MARK: Changing rows
+
+    private static let isOld = "run the query again to edit these rows"
+
+    private var pickedIndex: Int { resultPicker.indexOfSelectedItem }
+
+    /// The changes to the rows shown, when they can be changed.
+    private var pickedEdits: RowEdits? { if case .editable(let edits)? = rowStates[pickedIndex] { edits } else { nil } }
+
+    /// All that were changed and not saved, those of results not shown too.
+    private var unsavedRows: [RowEdits] {
+        rowStates.sorted { $0.key < $1.key }.compactMap { if case .editable(let edits) = $1, !edits.isEmpty { edits } else { nil } }
+    }
+
+    /// The tables with changed rows that are not saved, each once.
+    var tablesWithUnsavedRows: [String] {
+        grid.commitTyping()
+        return Self.tables(unsavedRows)
+    }
+
+    /// Those of them whose changes may be saved after all.
+    var tablesMaybeSaved: [String] { Self.tables(unsavedRows.filter { $0.lock != nil }) }
+
+    private static func tables(_ rows: [RowEdits]) -> [String] {
+        rows.map(\.table.table.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// Whether Save is for the changed rows, and not for the query's text.
+    var savesRows: Bool { grid.hasKeyboard && !tablesWithUnsavedRows.isEmpty }
+
+    var isReviewingRows: Bool { rowSheet != nil }
+
+    /// Whether changed rows may go. True when there are none, or the user says so.
+    private func mayDiscardRows() -> Bool {
+        grid.commitTyping()
+        return unsavedRows.isEmpty || confirm(Self.discarding(unsavedRows), Self.fate(of: unsavedRows), "Discard")
+    }
+
+    private static func discarding(_ rows: [RowEdits]) -> String {
+        let count = rows.map(\.count).reduce(0, +)
+        let names = tables(rows).map { "“\($0)”" }.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+        return "Discard the changes to \(count == 1 ? "a row" : "\(count.formatted()) rows") of \(names)?"
+    }
+
+    private static func fate(of rows: [RowEdits]) -> String { RowEdits.fate(mayBeSaved: rows.contains { $0.lock != nil }) }
+
+    private func setRows(_ state: RowState, of index: Int? = nil) {
+        let index = index ?? pickedIndex
+        rowStates[index] = state
+        guard index == pickedIndex else { return }
+        grid.allow(pickedEdits)
+        showRowBar()
+    }
+
+    /// Asks once a run is over, or only says what the query's text says, where
+    /// to ask would take the warnings and counts the user may want of it next.
+    private func seeWhetherEditable(_ connection: any DatabaseConnection) async {
+        guard driver?.capabilities.editabilityClearsWarnings == true else { return await askWhetherEditable(connection) }
+        guard let driver, let result = pickedResult, !result.columns.isEmpty, rowStates[pickedIndex] == nil else { return }
+        guard let sql = result.source?.sql else { return setRows(.readOnly("it is not known where these rows are from")) }
+        do {
+            _ = try EditableQuery.table(in: sql, dialect: driver.dialect)
+        } catch let refusal as EditableQuery.Refusal {
+            // What is in double quotes goes by the session: only the server can tell.
+            if !sql.contains("\"") { return setRows(.readOnly(refusal.reason)) }
+        } catch {}
+        grid.askFirst = { [weak self] in self?.askNow(then: $0) }
+        showRowBar()
+    }
+
+    /// The user goes to change a row for the first time: asks, then goes on with it.
+    private func askNow(then goOn: @escaping () -> Void) {
+        guard running == nil else { return NSSound.beep() }
+        guard let connection, connectedTo == rowsKey else {
+            setRows(.readOnly(Self.isOld))
+            return goOn()
+        }
+        idleClose?.cancel()
+        running = Task { [weak self] in
+            await self?.askWhetherEditable(connection)
+            self?.endRowTask()
+            // Answered, also when it was already: going on is not to ask again.
+            self?.grid.askFirst = nil
+            self?.showRowBar()
+            goOn()
+        }
+        querying = true
+        showRunning(true)
+    }
+
+    /// Asks the server whether the rows shown can be changed, and those of
+    /// another result when that is picked meanwhile.
+    private func askWhetherEditable(_ connection: any DatabaseConnection) async {
+        while let result = pickedResult, !result.columns.isEmpty, rowStates[pickedIndex] == nil {
+            let index = pickedIndex
+            let state: RowState
+            do {
+                switch try await connection.editability(of: result) {
+                case .editable(let table): state = .editable(RowEdits(result, table))
+                case .readOnly(let reason): state = .readOnly(reason)
+                }
+            } catch {
+                state = .readOnly(Self.isOld)
+            }
+            setRows(state, of: index)
+        }
+    }
+
+    private func endRowTask() {
+        running = nil
+        querying = false
+        showRunning(false)
+        scheduleIdleClose()
+    }
+
+    /// The tab runs somewhere else from here on.
+    private func forgetRows() {
+        guard !results.isEmpty else { return }
+        for index in results.indices { rowStates[index] = .readOnly(Self.isOld) }
+        grid.allow(nil)
+        showRowBar()
+    }
+
+    private func showRowBar() {
+        let isShown = !grid.scrollView.isHidden && pickedResult?.columns.isEmpty == false
+        let edits = pickedEdits
+        let isAsked = grid.askFirst == nil
+        for button in rowButtons { button.isHidden = !isShown || edits == nil && isAsked }
+        rowNote.isHidden = !isShown
+        let changed = edits?.count ?? 0
+        let isFree = running == nil && edits?.lock == nil
+        addRowButton.isEnabled = isFree
+        deleteRowButton.isEnabled = isFree && !grid.selectedRows.isEmpty
+        discardRowsButton.isEnabled = running == nil && changed > 0
+        saveRowsButton.isEnabled = isFree && changed > 0
+        switch rowStates[pickedIndex] {
+        case .readOnly(let reason): rowNote.stringValue = "Read-only: \(reason)"
+        case .editable(let edits) where edits.lock != nil: rowNote.stringValue = "Read-only: \(edits.lock ?? "")"
+        case .editable where changed > 0:
+            rowNote.stringValue = changed == 1 ? "1 unsaved row" : "\(changed.formatted()) unsaved rows"
+        case .editable, nil: rowNote.stringValue = ""
+        }
+        rowNote.toolTip = rowNote.stringValue.isEmpty ? nil : rowNote.stringValue
+        toolbar?.needsLayout = true
+    }
+
+    @objc func discardRows() {
+        grid.commitTyping()
+        guard running == nil, let edits = pickedEdits, !edits.isEmpty, let result = pickedResult else { return NSSound.beep() }
+        guard confirm(Self.discarding([edits]), Self.fate(of: [edits]), "Discard") else { return }
+        // What may be saved already cannot be told from what is not.
+        setRows(edits.lock == nil ? .editable(RowEdits(result, edits.table)) : .readOnly(Self.isOld))
+    }
+
+    /// Shows the statements that save the changed rows. Nothing is saved
+    /// until the user says so there.
+    @objc func reviewRows() {
+        grid.commitTyping()
+        guard running == nil, rowSheet == nil, let window = view.window, window.attachedSheet == nil, let driver,
+            let edits = pickedEdits, !edits.isEmpty, edits.lock == nil
+        else { return NSSound.beep() }
+        guard isWhereRowsAre(driver) else {
+            refuse("The tab no longer runs where these rows are from. Go back there to save them.")
+            return NSSound.beep()
+        }
+        let (changes, rows) = edits.changes
+        let index = pickedIndex
+        idleClose?.cancel()
+        running = Task { [weak self] in
+            guard let self else { return }
+            var made: (script: RowScript, isInTransaction: Bool, place: String)?
+            do {
+                let connection = try await connected(driver)
+                querying = true
+                made = (
+                    try await connection.script(for: changes, in: edits.table), await connection.isInTransaction(),
+                    connection.summary
+                )
+                waiting = nil
+                clearProblem()
+                sayResults()
+            } catch {
+                rowsFailed(error, rows)
+                showProblem((error as? RowSaveError)?.error ?? error)
+            }
+            endRowTask()
+            // Not when another result was picked meanwhile: the sheet is about the one shown.
+            if let made, !Task.isCancelled, index == pickedIndex { review(made.script, made.isInTransaction, made.place, rows, on: driver, window) }
+        }
+        showRunning(true)
+    }
+
+    private func isWhereRowsAre(_ driver: any DatabaseDriver) -> Bool {
+        rowsKey != nil && lineDriver()?.id == driver.id && (try? connectionKey(driver, target)) == rowsKey
+    }
+
+    private func review(
+        _ script: RowScript, _ isInTransaction: Bool, _ place: String, _ rows: [Int], on driver: any DatabaseDriver, _ window: NSWindow
+    ) {
+        let review = RowSaveReview(place: place, script: script, isInTransaction: isInTransaction)
+        review.perform = { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await save(script, on: driver)
+        }
+        review.stop = { [weak self] in self?.running?.cancel() }
+        review.onFailed = { [weak self] in self?.rowsFailed($0, rows) }
+        review.onSaved = { [weak self] in self?.rowsWereSaved($0, on: driver) }
+        review.onClose = { [weak self] in
+            self?.rowSheet?.close()
+            self?.rowSheet = nil
+            self?.rowReview = nil
+        }
+        rowSheet = DialogSheet.show(RowSaveSheet(model: review), titled: "Save Rows", on: window)
+        rowReview = rowSheet == nil ? nil : review
+    }
+
+    /// Saves as the tab's own run, so that nothing else runs meanwhile.
+    private func save(_ script: RowScript, on driver: any DatabaseDriver) async throws -> SavedRows {
+        // The saved connection can be edited in another window meanwhile.
+        guard running == nil, isWhereRowsAre(driver) else {
+            throw DatabaseError(kind: .query, message: "The tab's connection has changed since the query ran. Run it again.")
+        }
+        idleClose?.cancel()
+        let saving = Task { [weak self] () throws -> SavedRows in
+            guard let self else { throw CancellationError() }
+            let connection = try await connected(driver)
+            querying = true
+            return try await connection.save(script)
+        }
+        running = Task { [weak self] in
+            await withTaskCancellationHandler { _ = await saving.result } onCancel: { saving.cancel() }
+            self?.waiting = nil
+            self?.endRowTask()
+        }
+        showRunning(true)
+        let ending = running
+        let result = await saving.result
+        await ending?.value
+        return try result.get()
+    }
+
+    /// Selects the row that could not be saved. The changes stay.
+    private func rowsFailed(_ error: any Error, _ rows: [Int]) {
+        guard let error = error as? RowSaveError ?? (error as? DatabaseError).map({ RowSaveError($0) }) else { return }
+        if let change = error.change, rows.indices.contains(change) { grid.select([rows[change]]) }
+        if error.endedTransaction {
+            uncommitted = CatalogChanges()
+            isInTransaction = false
+        }
+        if error.mayBeSaved, var edits = pickedEdits {
+            // Saved a second time, a new row would be there twice.
+            edits.lock = "these changes may be saved already; run the query again"
+            setRows(.editable(edits))
+        }
+        if error.error.kind == .connection {
+            dropConnection()
+        }
+        // Connecting again emptied the line.
+        if error.error.kind == .canceled { say("Canceled. Nothing was saved.") } else { sayResults() }
+    }
+
+    /// Runs the query again, for the rows as the server has them now.
+    private func rowsWereSaved(_ saved: SavedRows, on driver: any DatabaseDriver) {
+        let index = pickedIndex
+        let count = saved.keys.count
+        let keys = saved.keys.compactMap { $0 }
+        let done = "Saved \(count == 1 ? "1 row" : "\(count.formatted()) rows")"
+        let sql = pickedResult?.source?.sql
+        let table = pickedEdits?.table.table
+        setRows(.readOnly(Self.isOld))
+        guard let sql, let table, let connection, running == nil else { return say(done) }
+        idleClose?.cancel()
+        running = Task { [weak self] in
+            guard let self else { return }
+            defer { endRowTask() }
+            querying = true
+            wait(for: "Running…")
+            let wasInTransaction = await connection.isInTransaction()
+            do {
+                let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
+                guard let fresh = try await connection.runAgain(sql, rowLimit: cap.count).last(where: { !$0.columns.isEmpty }) else {
+                    return say(done)
+                }
+                let isOpen = await connection.isInTransaction()
+                let saved = done + (isOpen ? " in the open transaction" : "")
+                // The session may look for the name in another schema than when the query first ran.
+                let rows: EditableRows
+                switch try await connection.editability(of: fresh) {
+                case .editable(let found) where found.table == table: rows = found
+                case .editable: return showProblem("\(saved). They were not read again: the query now reads another table.")
+                case .readOnly(let reason): return showProblem("\(saved). They were not read again: \(reason).")
+                }
+                waiting = nil
+                results[index] = fresh
+                rowStates[index] = .editable(RowEdits(fresh, rows))
+                resultPicker.item(at: index)?.title = "\(index + 1). \(QueryText.count(fresh))"
+                if results.count == 1 { shownCap = cap }
+                // The line of the last run was of the rows before.
+                runLine = nil
+                showPickedRows()
+                await askWhetherEditable(connection)
+                guard index == pickedIndex else { return say(done) }
+                let found = pickedEdits?.find(keys)
+                if let found, !found.rows.isEmpty { grid.select(found.rows) }
+                say([
+                    saved,
+                    found.flatMap { $0.missing == 0 ? nil : "\($0.missing.formatted()) not in this result" }, QueryText.count(fresh),
+                ].compactMap { $0 }.joined(separator: " · "))
+            } catch {
+                let isLost = (error as? DatabaseError)?.kind == .connection
+                let isOpen = isLost ? false : await connection.isInTransaction()
+                let why = ConnectionStore.describe(error)
+                if wasInTransaction, !isOpen {
+                    // They were only part of it.
+                    uncommitted = CatalogChanges()
+                    isInTransaction = false
+                    showProblem("The open transaction was rolled back, with the rows just saved in it: \(why)")
+                } else {
+                    showProblem("\(done)\(isOpen ? " in the open transaction" : ""), but they could not be read again: \(why)")
+                }
+                if isLost { dropConnection() }
+            }
+        }
+        showRunning(true)
     }
 
     private var pickedResult: QueryResult? {
@@ -1130,7 +1499,11 @@ final class QueryPane: NSObject, Pane {
         return results.indices.contains(index) ? results[index] : nil
     }
 
-    private func showPickedRows() { grid.show(pickedResult.flatMap { $0.columns.isEmpty ? nil : $0 }) }
+    private func showPickedRows() {
+        shownIndex = pickedIndex
+        grid.show(pickedResult.flatMap { $0.columns.isEmpty ? nil : $0 }, edits: pickedEdits)
+        showRowBar()
+    }
 
     /// Says what the run came to: its error, or the result that is shown.
     private func sayResults() {
@@ -1221,6 +1594,9 @@ final class QueryPane: NSObject, Pane {
         connectionField.isEnabled = !isRunning
         enablePickers(!isRunning)
         showViewBar()
+        // What is changed while the rows are saved or read again would be lost.
+        grid.isHeld = isRunning
+        showRowBar()
         if !isRunning { waiting = nil }
     }
 
@@ -1568,8 +1944,9 @@ final class QueryPane: NSObject, Pane {
     func choose(connection id: String) {
         guard id != savedConnectionID, let saved = connections?.saved.connection(id) else { return showTarget() }
         change { pane in
-            guard await pane.mayLeaveSession() else { return }
+            guard pane.mayDiscardRows(), await pane.mayLeaveSession() else { return }
             pane.dropConnection()
+            pane.forgetRows()
             let saysHint = !pane.hasPlace || pane.isPlaceMissing
             pane.clearErrorMark()
             pane.savedConnectionID = id
@@ -1592,8 +1969,9 @@ final class QueryPane: NSObject, Pane {
     func choose(database name: String) {
         guard name != knownDatabase else { return showTarget() }
         change { pane in
-            guard await pane.mayLeaveSession() else { return }
+            guard pane.mayDiscardRows(), await pane.mayLeaveSession() else { return }
             pane.dropConnection()
+            pane.forgetRows()
             pane.clearChoices()
             pane.clearErrorMark()
             pane.database = name
@@ -1607,6 +1985,8 @@ final class QueryPane: NSObject, Pane {
     func choose(schema name: String) {
         guard name != schema, driver?.capabilities.canSetSchema != false else { return showTarget() }
         change { pane in
+            // The rows are of the table its name led to before.
+            guard pane.mayDiscardRows() else { return }
             if let connection = pane.connection {
                 do {
                     try await connection.setSchema(name)
@@ -1615,6 +1995,7 @@ final class QueryPane: NSObject, Pane {
                     return
                 }
             }
+            pane.forgetRows()
             pane.clearErrorMark()
             pane.forgetMissing()
             pane.schema = name
@@ -1706,6 +2087,8 @@ final class QueryPane: NSObject, Pane {
     /// Before the tab closes: asks what to do with unsaved changes. False
     /// when it should stay open, a save called off or failed among them.
     func offerToSave(_ prompts: QueryPrompts) -> Bool {
+        grid.commitTyping()
+        if !unsavedRows.isEmpty, !prompts.discardRows(Self.discarding(unsavedRows), Self.fate(of: unsavedRows)) { return false }
         guard isEdited else { return true }
         if let viewTab { return prompts.discardDesign(viewTab.title) }
         return switch prompts.closing(file?.name ?? title, file != nil) {
@@ -1912,6 +2295,24 @@ final class QueryPane: NSObject, Pane {
 
         exportButton.target = grid
         exportButton.action = #selector(ResultGrid.exportResults)
+        for (button, target, action) in [
+            (addRowButton, grid, #selector(ResultGrid.addRow)), (deleteRowButton, grid, #selector(ResultGrid.deleteRows)),
+            (discardRowsButton, self, #selector(discardRows)), (saveRowsButton, self, #selector(reviewRows)),
+        ] as [(ToolbarButton, AnyObject, Selector)] {
+            button.target = target
+            button.action = action
+            button.isHidden = true
+            button.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        rowNote.lineBreakMode = .byTruncatingTail
+        rowNote.isHidden = true
+        grid.onEdit = { [weak self] edits in
+            guard let self else { return }
+            rowStates[shownIndex] = .editable(edits)
+            showRowBar()
+        }
+        grid.onSelect = { [weak self] in self?.showRowBar() }
+        grid.onRefuse = { [weak self] in self?.refuse($0) }
         exportButton.isEnabled = false
         exportButton.setContentHuggingPriority(.required, for: .horizontal)
         grid.onExport = { [weak self] in self?.showExportWizard() }
@@ -1927,7 +2328,7 @@ final class QueryPane: NSObject, Pane {
 
         // Above the grid: what can be done with the results shown.
         let toolbar = ToolbarStrip(
-            RowView(leading: [viewSwitch], flexible: NSView(), trailing: [exportButton], spacing: 6), padding: NSSize(width: 8, height: 2),
+            RowView(leading: [viewSwitch], flexible: rowNote, trailing: rowButtons + [exportButton], spacing: 6), padding: NSSize(width: 8, height: 2),
             // The same without the button, so that the switch stays where it is.
             rowHeight: exportButton.fittingSize.height)
         toolbar.fill = grid.borderFill
@@ -2319,9 +2720,32 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     /// The lines between cells, as one solid color.
     private(set) var borderFill = NSColor.separatorColor
     private var hasRows: Bool { !(result?.rows.isEmpty ?? true) }
-    private var popover: NSPopover?
+    /// The rows as the user changed them, or nil where they cannot be.
+    private(set) var edits: RowEdits?
+    /// Whether the rows can be changed is not known. Called when the user goes
+    /// to change one, with what to do once it is.
+    var askFirst: ((@escaping () -> Void) -> Void)?
+    /// Nothing can be changed for now. What is being typed is kept first.
+    var isHeld = false { willSet { if newValue { commitTyping() } } }
+    /// The user changed something in a row.
+    var onEdit: ((RowEdits) -> Void)?
+    /// Other rows are selected.
+    var onSelect: (() -> Void)?
+    /// Something cannot be done, and why.
+    var onRefuse: ((String) -> Void)?
+    /// The value being typed, in the cell or in the popover.
+    private var typing: Typing?
+    private struct Typing {
+        var row: Int
+        var column: Int
+        var before: RowEdits.Value
+        /// In the cell; nil in the popover.
+        var field: NSTextField?
+        var text: String?
+    }
+    private(set) var popover: NSPopover?
     private let table = ResultTableView()
-    private var result: QueryResult?
+    private(set) var result: QueryResult?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var textColor = NSColor.textColor
     private var rowColor = NSColor.clear
@@ -2341,11 +2765,15 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.style = .plain
         table.rows = { [weak self] indexes in
-            guard let rows = self?.result?.rows else { return [] }
-            return indexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+            guard let self, let result else { return [] }
+            return indexes.filter { $0 < self.rowCount }.map { row in
+                result.columns.indices.map { self.text(row: row, column: $0) }
+            }
         }
+        table.onReturnKey = { [weak self] in self?.editSelectedRow() ?? false }
+        table.onDeleteKey = { [weak self] in self?.deleteSelectedRows() ?? false }
         table.target = self
-        table.doubleAction = #selector(viewClickedValue)
+        table.doubleAction = #selector(openClickedValue)
         table.menu = NSMenu()
         table.menu?.delegate = self
         scrollView.documentView = table
@@ -2365,12 +2793,18 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         stripeColor = background.blended(withFraction: 0.06, of: text) ?? background
         scrollView.backgroundColor = background
         table.rowHeight = GridCell.rowHeight(for: font)
-        show(result)
+        commitTyping()
+        show(result, edits: edits)
     }
 
-    /// Shows a result's rows, or an empty grid for nil.
-    func show(_ result: QueryResult?) {
+    /// Shows a result's rows, or an empty grid for nil, with what was
+    /// changed in them.
+    func show(_ result: QueryResult?, edits: RowEdits? = nil) {
+        dropTyping()
+        // The same result drawn again is still to be asked about.
+        if edits != nil || result != self.result { askFirst = nil }
         self.result = result
+        self.edits = edits
         for column in table.tableColumns { table.removeTableColumn(column) }
         let sample = result?.rows.prefix(200) ?? []
         let headerFont = GridHeaderCell.font(for: font)
@@ -2393,7 +2827,241 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         onResultChange?(hasRows)
     }
 
+    // MARK: Editing
+
+    private var rowCount: Int { edits?.rowCount ?? result?.rows.count ?? 0 }
+
+    private func value(row: Int, column: Int) -> RowEdits.Value {
+        if let edits { return edits.value(row: row, column: column) }
+        return RowEdits.Value(result?.rows[row][column])
+    }
+
+    private func text(row: Int, column: Int) -> String? {
+        if case .text(let text) = value(row: row, column: column) { text } else { nil }
+    }
+
+    private func has(row: Int, column: Int) -> Bool {
+        (0..<rowCount).contains(row) && result?.columns.indices.contains(column) == true
+    }
+
+    var selectedRows: IndexSet { table.selectedRowIndexes }
+    /// Whether the keyboard is in the grid, or in a value of it.
+    var hasKeyboard: Bool {
+        guard let responder = table.window?.firstResponder else { return false }
+        return responder === table || typing.map { $0.field?.currentEditor() === responder } == true
+    }
+
+    /// From here on the rows can be changed, or no longer: the same rows stay where they are.
+    func allow(_ edits: RowEdits?) {
+        dropTyping()
+        askFirst = nil
+        self.edits = edits
+        redraw()
+    }
+
+    private func redraw() {
+        let selected = table.selectedRowIndexes
+        table.reloadData()
+        table.selectRowIndexes(selected.filteredIndexSet { $0 < rowCount }, byExtendingSelection: false)
+        onSelect?()
+    }
+
+    private func change(_ body: (inout RowEdits) -> Void) {
+        guard var edits, !isHeld else { return NSSound.beep() }
+        body(&edits)
+        guard edits != self.edits else { return }
+        self.edits = edits
+        redraw()
+        onEdit?(edits)
+    }
+
+    func select(_ rows: IndexSet) {
+        table.selectRowIndexes(rows.filteredIndexSet { $0 < rowCount }, byExtendingSelection: false)
+        if let first = rows.first, first < rowCount { table.scrollRowToVisible(first) }
+    }
+
+    func setValue(_ value: RowEdits.Value, row: Int, column: Int) {
+        commitTyping()
+        guard has(row: row, column: column) else { return }
+        change { $0.set(value, row: row, column: column) }
+    }
+
+    @objc func addRow() {
+        if let askFirst { return askFirst { [weak self] in self?.goOn { $0.addRow() } } }
+        commitTyping()
+        if let refusal = edits?.refusalToAdd {
+            onRefuse?(refusal)
+            return NSSound.beep()
+        }
+        var added: Int?
+        change { added = $0.add() }
+        guard let row = added else { return }
+        select([row])
+        // One the server numbers is seldom typed.
+        let open = table.tableColumns.indices.filter { edits?.refusal(row: row, column: $0) == nil }
+        if let column = open.first(where: { edits?.table.columns[$0]?.isNumbered == false }) ?? open.first {
+            edit(row: row, column: column)
+        }
+    }
+
+    /// After asking: only where the rows can be changed, as the bar says why not.
+    private func goOn(_ body: (ResultGrid) -> Void) {
+        if edits != nil { body(self) } else { NSSound.beep() }
+    }
+
+    /// Marks the selected rows to be deleted, or puts them back when all of
+    /// them are marked. False when they cannot be.
+    @discardableResult
+    func deleteSelectedRows() -> Bool {
+        if let askFirst, !table.selectedRowIndexes.isEmpty {
+            askFirst { [weak self] in self?.goOn { $0.deleteSelectedRows() } }
+            return true
+        }
+        commitTyping()
+        let rows = table.selectedRowIndexes
+        guard let edits, edits.lock == nil, !isHeld, !rows.isEmpty else { return false }
+        let areDeleted = rows.allSatisfy { edits.state(of: $0) == .deleted }
+        change { areDeleted ? $0.keep(rows) : $0.delete(rows) }
+        return true
+    }
+
+    @objc func deleteRows() { if !deleteSelectedRows() { NSSound.beep() } }
+
+    private func editSelectedRow() -> Bool {
+        if let askFirst, !table.selectedRowIndexes.isEmpty {
+            askFirst { [weak self] in self?.goOn { _ = $0.editSelectedRow() } }
+            return true
+        }
+        guard let edits, let row = table.selectedRowIndexes.first,
+            let column = table.tableColumns.indices.first(where: { edits.refusal(row: row, column: $0) == nil })
+        else { return false }
+        edit(row: row, column: column)
+        return true
+    }
+
+    /// Puts the keyboard in a value: in its cell, or in a popover when it is
+    /// too long for one or has several lines.
+    func edit(row: Int, column: Int) {
+        commitTyping()
+        guard let edits, has(row: row, column: column) else { return }
+        if isHeld { return NSSound.beep() }
+        if let refusal = edits.refusal(row: row, column: column) { onRefuse?("Read-only: \(refusal)"); return NSSound.beep() }
+        table.scrollRowToVisible(row)
+        table.scrollColumnToVisible(column)
+        let before = edits.value(row: row, column: column)
+        let text = text(row: row, column: column) ?? ""
+        if text.utf16.count > 200 || text.contains(where: \.isNewline) {
+            return showValue(row: row, column: column, isEditing: true)
+        }
+        let field = ValueField(string: text)
+        field.editor.onLines = { [weak self] in self?.typeLines($0) }
+        field.font = font
+        field.textColor = textColor
+        field.backgroundColor = table.backgroundColor
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = true
+        field.cell?.isScrollable = true
+        field.cell?.usesSingleLineMode = true
+        field.isAutomaticTextCompletionEnabled = false
+        field.placeholderString = before == .null ? "NULL" : before == .standard ? "DEFAULT" : nil
+        field.setAccessibilityLabel(result?.columns[column].name)
+        field.delegate = self
+        let cell = table.frameOfCell(atColumn: column, row: row)
+        let height = GridCell.lineHeight(for: font) + 4
+        // The text field insets its text by 2 of its own.
+        field.frame = NSRect(
+            x: cell.minX + GridCell.padding.width - 2, y: (cell.midY - height / 2).rounded(),
+            width: max(cell.width - GridCell.padding.width * 2 + 4, 20), height: height)
+        typing = Typing(row: row, column: column, before: before, field: field)
+        table.addSubview(field)
+        table.typingField = field
+        table.window?.makeFirstResponder(field)
+        (field.currentEditor() as? NSTextView)?.typesPlainly()
+    }
+
+    /// Goes on in the popover with text of several lines, which a cell would
+    /// take the line breaks out of.
+    private func typeLines(_ text: String) {
+        guard let old = typing else { return }
+        dropTyping()
+        showValue(row: old.row, column: old.column, isEditing: true, typed: text)
+    }
+
+    /// Ends the typing there is and keeps what was typed.
+    func commitTyping() {
+        guard let typing else { return }
+        dropTyping()
+        guard let text = typing.text else { return }
+        // Emptied again, one that had no text is as it was.
+        change { $0.set(text.isEmpty && !typing.before.isText ? typing.before : .text(text), row: typing.row, column: typing.column) }
+    }
+
+    /// Ends the typing there is and forgets what was typed.
+    private func dropTyping() {
+        guard let old = typing else { return }
+        // First: taking the field away ends its editing, which would come back here.
+        typing = nil
+        if let field = old.field {
+            let hadKeyboard = field.currentEditor() != nil
+            field.delegate = nil
+            field.removeFromSuperview()
+            if hadKeyboard { table.window?.makeFirstResponder(table) }
+        } else {
+            popover?.close()
+        }
+    }
+
+    /// On to the next value that can be changed, in this row or another.
+    private func moveTyping(by step: Int) {
+        guard let typing else { return }
+        commitTyping()
+        guard let edits, let count = result?.columns.count else { return }
+        var place = typing.row * count + typing.column + step
+        while place >= 0, place < rowCount * count {
+            if edits.refusal(row: place / count, column: place % count) == nil {
+                select([place / count])
+                return edit(row: place / count, column: place % count)
+            }
+            place += step
+        }
+    }
+
     // MARK: Viewing a value
+
+    /// A double click: edits what can be edited, and shows the rest.
+    @objc private func openClickedValue() {
+        let (row, column) = (table.clickedRow, table.clickedColumn)
+        open(row: row, column: column)
+    }
+
+    func open(row: Int, column: Int) {
+        guard has(row: row, column: column) else { return }
+        if isHeld { return viewValue(row: row, column: column) }
+        if let askFirst { return askFirst { [weak self] in self?.open(row: row, column: column) } }
+        if edits?.refusal(row: row, column: column) == nil, edits != nil { return edit(row: row, column: column) }
+        viewValue(row: row, column: column)
+    }
+
+    @objc private func editClickedValue() { edit(row: table.clickedRow, column: table.clickedColumn) }
+    @objc private func clearClickedValue() { setValue(.null, row: table.clickedRow, column: table.clickedColumn) }
+    @objc private func emptyClickedValue() { setValue(.text(""), row: table.clickedRow, column: table.clickedColumn) }
+    @objc private func resetClickedValue() { setValue(.standard, row: table.clickedRow, column: table.clickedColumn) }
+
+    /// The rows a menu is about: the selected ones, or the one clicked when it is not among them.
+    private var clickedRows: IndexSet {
+        table.selectedRowIndexes.contains(table.clickedRow) ? table.selectedRowIndexes : [table.clickedRow]
+    }
+    @objc private func deleteClickedRows() {
+        commitTyping()
+        let rows = clickedRows
+        change { $0.delete(rows) }
+    }
+    @objc private func restoreClickedRows() {
+        commitTyping()
+        let rows = clickedRows
+        change { $0.restore(rows) }
+    }
 
     @objc private func viewClickedValue() {
         viewValue(row: table.clickedRow, column: table.clickedColumn)
@@ -2401,16 +3069,27 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     /// Shows a cell's whole value, JSON laid out, in a popover by the cell.
     func viewValue(row: Int, column: Int) {
-        guard let result, result.rows.indices.contains(row), result.columns.indices.contains(column),
-            result.rows[row].indices.contains(column)
-        else { return }
+        commitTyping()
+        showValue(row: row, column: column, isEditing: false)
+    }
+
+    /// To be edited, it is shown as it is, and closing the popover keeps
+    /// what was typed; Escape does not.
+    private func showValue(row: Int, column: Int, isEditing: Bool, typed: String? = nil) {
+        guard let result, has(row: row, column: column) else { return }
         let info = result.columns[column]
-        let value = result.rows[row][column]
-        var text = value ?? "NULL"
-        if value != nil, CatalogIcon.valueKind(info.typeName) == .document { text = QueryText.prettyJSON(text) }
+        let shown = self.value(row: row, column: column)
+        let value = self.text(row: row, column: column)
+        var text = typed ?? value ?? (shown == .standard ? "DEFAULT" : "NULL")
+        if !isEditing, value != nil, CatalogIcon.valueKind(info.typeName) == .document { text = QueryText.prettyJSON(text) }
 
         let textView = NSTextView()
-        textView.isEditable = false
+        textView.isEditable = isEditing
+        if isEditing {
+            textView.typesPlainly()
+            textView.allowsUndo = true
+            textView.delegate = self
+        }
         textView.isSelectable = true
         textView.isRichText = false
         textView.usesFindBar = true
@@ -2431,8 +3110,10 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
-        let characters = value.map { "\($0.count) characters" } ?? "NULL"
-        let heading = NSTextField(labelWithString: "\(info.name) · \(info.typeName) · \(characters)")
+        let characters = value.map { "\($0.count) characters" } ?? text
+        let refusal = isEditing ? nil : edits?.refusal(row: row, column: column).map { "Read-only: \($0)" }
+        let heading = NSTextField(
+            labelWithString: [info.name, info.typeName, characters, refusal].compactMap { $0 }.joined(separator: " · "))
         heading.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
         heading.textColor = .secondaryLabelColor
         heading.lineBreakMode = .byTruncatingMiddle
@@ -2448,7 +3129,9 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = controller
+        popover.delegate = self
         self.popover = popover
+        if isEditing { typing = Typing(row: row, column: column, before: shown, text: typed) }
         table.scrollColumnToVisible(column)
         popover.show(relativeTo: table.frameOfCell(atColumn: column, row: row), of: table, preferredEdge: .maxY)
         box.window?.makeFirstResponder(textView)
@@ -2460,6 +3143,32 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         if row >= 0, column >= 0 {
             menu.addItem(item("View Value", #selector(viewClickedValue)))
             menu.addItem(item("Copy Value", #selector(copyClickedValue)))
+            menu.addItem(.separator())
+        }
+        if let edits, edits.lock == nil, !isHeld {
+            if has(row: row, column: column) {
+                if edits.refusal(row: row, column: column) == nil {
+                    menu.addItem(item("Edit Value", #selector(editClickedValue)))
+                    if edits.isNullable(column) { menu.addItem(item("Set to NULL", #selector(clearClickedValue))) }
+                    menu.addItem(item("Set to Empty String", #selector(emptyClickedValue)))
+                    if edits.state(of: row) == .added { menu.addItem(item("Set to Default", #selector(resetClickedValue))) }
+                    menu.addItem(.separator())
+                }
+                let states = clickedRows.map { edits.state(of: $0) }
+                let rows = states.count == 1 ? "Row" : "\(states.count.formatted()) Rows"
+                if states.contains(where: { $0 == .changed || $0 == .deleted }) {
+                    menu.addItem(item("Undo Changes to \(rows)", #selector(restoreClickedRows)))
+                }
+                if states.contains(where: { $0 != .deleted }) {
+                    menu.addItem(item("Delete \(rows)", #selector(deleteClickedRows)))
+                }
+            }
+            if edits.refusalToAdd == nil { menu.addItem(item("Add Row", #selector(addRow))) }
+            menu.addItem(.separator())
+        }
+        if askFirst != nil, !isHeld {
+            if has(row: row, column: column) { menu.addItem(item("Edit Value", #selector(openClickedValue))) }
+            menu.addItem(item("Add Row", #selector(addRow)))
             menu.addItem(.separator())
         }
         if hasRows {
@@ -2475,9 +3184,9 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc private func copyClickedValue() {
         let row = table.clickedRow, column = table.clickedColumn
-        guard let rows = result?.rows, rows.indices.contains(row), rows[row].indices.contains(column) else { return }
+        guard has(row: row, column: column) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(rows[row][column] ?? "", forType: .string)
+        NSPasteboard.general.setString(text(row: row, column: column) ?? "", forType: .string)
     }
 
     // MARK: Export
@@ -2488,19 +3197,26 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         onExport()
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { result?.rows.count ?? 0 }
+    func numberOfRows(in tableView: NSTableView) -> Int { rowCount }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { onSelect?() }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn, let column = Int(tableColumn.identifier.rawValue), let rows = result?.rows,
-            rows.indices.contains(row), rows[row].indices.contains(column)
-        else { return nil }
+        guard let tableColumn, let column = Int(tableColumn.identifier.rawValue), has(row: row, column: column) else { return nil }
         let cell = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? GridCell ?? GridCell()
         cell.identifier = Self.cellID
-        if let value = rows[row][column] {
-            cell.show(QueryText.cell(value), font: font, color: textColor)
-        } else {
-            cell.show("NULL", font: font, color: textColor.withAlphaComponent(0.4))
+        let state = edits?.state(of: row) ?? .same
+        let isGone = state == .deleted
+        switch value(row: row, column: column) {
+        case .text(let value):
+            cell.show(QueryText.cell(value), font: font, color: textColor.withAlphaComponent(isGone ? 0.5 : 1), isGone: isGone)
+        case .null: cell.show("NULL", font: font, color: textColor.withAlphaComponent(0.4), isGone: isGone)
+        case .standard: cell.show("DEFAULT", font: font, color: textColor.withAlphaComponent(0.4))
         }
+        let isChanged = state == .changed && edits?.isChanged(row: row, column: column) == true
+        cell.fill = isChanged ? NSColor.part(.modified, on: .center).withAlphaComponent(0.22) : nil
+        let note = isGone ? "to be deleted" : isChanged ? "changed" : state == .added ? "new" : nil
+        cell.setAccessibilityHelp(note)
         return cell
     }
 
@@ -2508,9 +3224,112 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let view = tableView.makeView(withIdentifier: Self.rowID, owner: nil) as? GridRowView ?? GridRowView()
         view.identifier = Self.rowID
         view.fill = row % 2 == 1 ? stripeColor : rowColor
+        switch edits?.state(of: row) {
+        case .deleted: view.tint = NSColor.part(.deleted, on: .center).withAlphaComponent(0.16)
+        case .added: view.tint = NSColor.part(.added, on: .center).withAlphaComponent(0.16)
+        case .same, .changed, nil: view.tint = nil
+        }
         view.border = borderColor
         view.needsDisplay = true
         return view
+    }
+}
+
+extension ResultGrid: NSTextFieldDelegate, NSTextViewDelegate, NSPopoverDelegate {
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === typing?.field else { return }
+        typing?.text = field.stringValue
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === typing?.field else { return }
+        commitTyping()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        switch command {
+        case #selector(NSResponder.insertTab(_:)): moveTyping(by: 1)
+        case #selector(NSResponder.insertBacktab(_:)): moveTyping(by: -1)
+        case #selector(NSResponder.insertNewline(_:)): commitTyping()
+        case #selector(NSResponder.cancelOperation(_:)): dropTyping()
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            let whole = textView.string as NSString
+            typeLines(whole.replacingCharacters(in: textView.selectedRange(), with: "\n"))
+        default: return false
+        }
+        return true
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard typing != nil, typing?.field == nil, let view = notification.object as? NSTextView else { return }
+        typing?.text = view.string
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard command == #selector(NSResponder.cancelOperation(_:)), typing?.field == nil else { return false }
+        dropTyping()
+        return true
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        guard notification.object as? NSPopover === popover, typing != nil, typing?.field == nil else { return }
+        commitTyping()
+    }
+}
+
+/// The field over a cell. Its editor is its own, to see what is pasted before
+/// the field takes the line breaks out.
+final class ValueField: NSTextField {
+    final class Editor: NSTextView {
+        /// Text with line breaks was pasted or dropped: the whole value with it.
+        var onLines: ((String) -> Void)?
+
+        override func paste(_ sender: Any?) { if !takesLines(of: .general) { super.paste(sender) } }
+        override func pasteAsPlainText(_ sender: Any?) { if !takesLines(of: .general) { super.pasteAsPlainText(sender) } }
+        override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+            takesLines(of: board) || super.readSelection(from: board, type: type)
+        }
+
+        private func takesLines(of board: NSPasteboard) -> Bool {
+            guard let onLines, let text = board.string(forType: .string), text.contains(where: \.isNewline) else { return false }
+            onLines((string as NSString).replacingCharacters(in: selectedRange(), with: text))
+            return true
+        }
+    }
+
+    /// Keeps nothing itself: AppKit copies cells without retaining what Swift stores in them.
+    private final class Cell: NSTextFieldCell {
+        override func fieldEditor(for view: NSView) -> NSTextView? { (view as? ValueField)?.editor }
+    }
+
+    let editor: Editor = {
+        let editor = Editor()
+        editor.isFieldEditor = true
+        editor.allowsUndo = true
+        return editor
+    }()
+
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set {}
+    }
+}
+
+extension RowEdits.Value {
+    fileprivate var isText: Bool { if case .text = self { true } else { false } }
+}
+
+extension NSTextView {
+    /// What is typed is what is saved: macOS changes no quotes, dashes or words of it.
+    fileprivate func typesPlainly() {
+        isAutomaticQuoteSubstitutionEnabled = false
+        // It adds a space beside a word that is pasted.
+        smartInsertDeleteEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
     }
 }
 
@@ -2549,6 +3368,8 @@ final class ToolbarStrip: NSView {
 
     override func layout() {
         super.layout()
+        // What is in it may have been hidden or shown, with its own size as it was.
+        row.needsLayout = true
         row.frame = bounds.insetBy(dx: padding.width, dy: padding.height)
         row.frame.size.height -= lineHeight
         // A shorter row goes in the middle.
@@ -2585,6 +3406,8 @@ final class GridCell: NSView {
     static let padding = NSSize(width: 6, height: 12)
     private var text = NSAttributedString()
     private var lineHeight: CGFloat = 0
+    /// Behind a value that was changed.
+    var fill: NSColor? { didSet { if fill != oldValue { needsDisplay = true } } }
 
     /// A line of the font, the padding above and below it, and the border under the row.
     static func rowHeight(for font: NSFont) -> CGFloat {
@@ -2611,17 +3434,24 @@ final class GridCell: NSView {
 
     override var isFlipped: Bool { true }
 
-    func show(_ string: String, font: NSFont, color: NSColor, alignment: NSTextAlignment = .left) {
+    func show(_ string: String, font: NSFont, color: NSColor, alignment: NSTextAlignment = .left, isGone: Bool = false) {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
         style.lineBreakMode = .byTruncatingTail
-        text = NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
+        if isGone { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        text = NSAttributedString(string: string, attributes: attributes)
         lineHeight = Self.lineHeight(for: font)
         setAccessibilityLabel(string)
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if let fill {
+            fill.setFill()
+            // Not over the lines between cells.
+            NSRect(x: 0, y: 0, width: bounds.width - 1, height: bounds.height - 1).fill(using: .sourceOver)
+        }
         let rect = NSRect(x: Self.padding.width, y: Self.padding.height,
                           width: max(bounds.width - Self.padding.width * 2, 0), height: lineHeight)
         text.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
@@ -2663,10 +3493,16 @@ final class GridHeaderCell: NSTableHeaderCell {
 final class GridRowView: NSTableRowView {
     var fill = NSColor.clear
     var border = NSColor.separatorColor
+    /// Over the fill, for a row that is new or to be deleted.
+    var tint: NSColor?
 
     override func drawBackground(in dirtyRect: NSRect) {
         fill.setFill()
         bounds.fill()
+        if let tint {
+            tint.setFill()
+            bounds.fill(using: .sourceOver)
+        }
         border.setFill()
         NSRect(x: 0, y: isFlipped ? bounds.maxY - 1 : 0, width: bounds.width, height: 1).fill()
         guard let table = superview as? NSTableView else { return }
@@ -2680,6 +3516,41 @@ final class GridRowView: NSTableRowView {
 /// Command-C copies the selected rows, whole, as tab-separated text.
 class ResultTableView: NSTableView {
     var rows: ((IndexSet) -> [[String?]])?
+    /// Return, and Delete with Command or without. False when there is nothing to do.
+    var onReturnKey: (() -> Bool)?
+    var onDeleteKey: (() -> Bool)?
+
+    /// Over the cell that is being typed in.
+    weak var typingField: NSTextField?
+
+    /// A row comes into being when it is first drawn, or scrolled to again,
+    /// and would cover the field. Sorted and not added again, the field keeps
+    /// the keyboard.
+    override func didAdd(_ rowView: NSTableRowView, forRow row: Int) {
+        super.didAdd(rowView, forRow: row)
+        guard let typingField, typingField.superview === self, subviews.last !== typingField else { return }
+        sortSubviews(
+            { one, other, _ in
+                one is NSTextField ? .orderedDescending : other is NSTextField ? .orderedAscending : .orderedSame
+            }, context: nil)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
+            if [36, 76].contains(event.keyCode), onReturnKey?() == true { return }
+            if [51, 117].contains(event.keyCode), onDeleteKey?() == true { return }
+        }
+        super.keyDown(with: event)
+    }
+
+    /// Before the menu bar, where Command-Delete deletes a line.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, event.keyCode == 51,
+            event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command, onDeleteKey?() == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     @objc func copy(_ sender: Any?) {
         guard let rows = rows?(selectedRowIndexes), !rows.isEmpty else { return NSSound.beep() }

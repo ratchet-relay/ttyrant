@@ -600,6 +600,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }
+        if !asNew, pane.savesRows { return pane.reviewRows() }
         if pane.viewTab != nil { return asNew ? NSSound.beep() : pane.saveView() }
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
@@ -620,7 +621,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         for id in ids {
             let (query, edited) = (panes[id] as? QueryPane, panes[id] as? any ReviewedPane)
             let macro = panes[id] as? MacroPane
-            guard query?.isEdited == true || edited?.hasUnappliedEdits == true || macro?.model.isEdited == true else { continue }
+            guard query?.isEdited == true || query?.tablesWithUnsavedRows.isEmpty == false || edited?.hasUnappliedEdits == true || macro?.model.isEdited == true else { continue }
             show(id)
             if let macro, !queryPrompts.discardMacro(macro.model.title) { return false }
             if let query, !query.offerToSave(queryPrompts) { return false }
@@ -673,10 +674,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let database { connectionsModel.closeDatabase(id, database) } else { connectionsModel.disconnect(id) }
     }
 
-    /// The tables and functions with changes nobody applied, which quitting would lose.
+    /// The tables and functions with changes nobody applied, or with changed
+    /// rows nobody saved, which quitting would lose.
     var unappliedDesigns: [String] {
-        layout.panes.compactMap { panes[$0] as? any ReviewedPane }.filter { $0.hasUnappliedEdits }.map { $0.editedName }
+        layout.panes.flatMap { id -> [String] in
+            if let query = panes[id] as? QueryPane { return query.tablesWithUnsavedRows.filter { !query.tablesMaybeSaved.contains($0) } }
+            guard let edited = panes[id] as? any ReviewedPane, edited.hasUnappliedEdits else { return [] }
+            return [edited.editedName]
+        }
     }
+
+    /// The tables with changed rows that may be saved or not.
+    var uncertainRows: [String] { layout.panes.flatMap { (panes[$0] as? QueryPane)?.tablesMaybeSaved ?? [] } }
 
     // MARK: Views
 
