@@ -33,6 +33,8 @@ final class ViewSaveModel {
     private(set) var showsProblems = false
     /// From what the view is to what it will be.
     private(set) var changes = GitDiff()
+    /// That names can mean something else in the view than in the tab.
+    private(set) var schemaWarning: String?
     /// The view is not what the tab took it for.
     private(set) var isOutdated = false
 
@@ -99,7 +101,18 @@ final class ViewSaveModel {
             name: tab.name ?? name.trimmingCharacters(in: .whitespaces))
     }
 
+    /// For a new one, whose view is not read. The form can be filled in meanwhile.
+    private func lookUpSchema() {
+        guard isNew, let schema, !driver.capabilities.canSetSchema else { return }
+        Task { [weak self, store, connection, database] in
+            let session = try? await store.withConnection(connection, database: database) { await $0.currentSchema() }
+            guard let self, let session else { return }
+            schemaWarning = ViewTab.schemaWarning(schema, session: session, driver)
+        }
+    }
+
     func readIfNeeded() {
+        lookUpSchema()
         guard phase == .reading, task == nil else { return }
         task = Task { await read() }
     }
@@ -107,7 +120,13 @@ final class ViewSaveModel {
     private func read() async {
         let view = view
         do {
-            let read = try await store.withConnection(connection, database: database) { try await $0.viewDefinition(of: view) }
+            let read = try await store.withConnection(connection, database: database) {
+                let read = try await $0.viewDefinition(of: view)
+                if !self.driver.capabilities.canSetSchema {
+                    self.schemaWarning = ViewTab.schemaWarning(self.schema, session: await $0.currentSchema(), self.driver)
+                }
+                return read
+            }
             current = read
             isOutdated = read != tab.definition
             // The user's own text, as last saved, reads better than what the
@@ -202,6 +221,11 @@ struct ViewSaveSheet: View {
             action: model.action, canAct: model.canSave, canCancel: model.phase != .stopping, act: { save() },
             cancel: { model.cancel() }
         ) {
+            if let warning = model.schemaWarning {
+                Label(warning + ".", icon: .warning)
+                    .foregroundStyle(Color.part(.warning))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if model.isNew { fields } else { changes }
         }
         .onAppear { nameHasFocus = true }

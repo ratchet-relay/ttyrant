@@ -35,7 +35,7 @@ extension SQLServerConnection {
             select c.object_id, c.name, \(type)
             from sys.all_columns c join sys.all_objects o on o.object_id = c.object_id \(types)
             where \(listed(relations)) order by c.object_id, c.column_id;
-            select c.object_id, c.parameter_id, c.name, c.is_output, c.is_readonly, \(type)
+            select c.object_id, c.parameter_id, c.name, c.is_output, c.is_readonly, \(type), c.is_cursor_ref
             from sys.all_parameters c join sys.all_objects o on o.object_id = c.object_id \(types)
             where \(listed(routines)) order by c.object_id, c.parameter_id;
             """)
@@ -60,8 +60,9 @@ extension SQLServerConnection {
                 // A scalar function gives back its parameter 0.
                 let returned = all.first { $0[1] == "0" }.map { declared($0[5...]) }
                 let taken = all.filter { $0[1] != "0" }.map { row in
+                    // A cursor is an int to the catalog.
                     RoutineParameter(
-                        name: row[2], type: declared(row[5...]) + (row[4] == "1" ? " READONLY" : ""), mode: row[3] == "1" ? "OUTPUT" : nil)
+                        name: row[2], type: row[11] == "1" ? "cursor" : declared(row[5...]) + (row[4] == "1" ? " READONLY" : ""), mode: row[3] == "1" ? "OUTPUT" : nil)
                 }
                 node = CatalogNode(
                     name: name, kind: kind.rawValue, detail: kind == .procedure ? nil : returned ?? "table",
@@ -170,7 +171,9 @@ extension SQLServerConnection {
                 select o.name, rtrim(o.type) type, s.name schema_name, convert(nvarchar(128), databasepropertyex(db_name(), 'Collation')) collation,
                        has_perms_by_name(quotename(s.name) + N'.' + quotename(o.name), 'OBJECT', 'VIEW DEFINITION') sees_all,
                        (select count(*) from sys.fulltext_indexes where object_id = @id) fulltext_indexes,
-                       (select count(*) from sys.objects where parent_object_id = @id and type = 'EC') edge_constraints, \(Self.comment(1, "@id"))
+                       (select count(*) from sys.objects where parent_object_id = @id and type = 'EC') edge_constraints,
+                       (select count(*) from sys.stats where object_id = @id and user_created = 1)
+                       + (select count(*) from sys.extended_properties where class = 7 and major_id = @id and name <> N'MS_Description') index_extras, \(Self.comment(1, "@id"))
                 from sys.all_objects o join sys.schemas s on s.schema_id = o.schema_id where o.object_id = @id;
 
                 select t.*, h.name history_name, hs.name history_schema, l.name lob_space, l.is_default lob_is_default, l.type lob_space_type,

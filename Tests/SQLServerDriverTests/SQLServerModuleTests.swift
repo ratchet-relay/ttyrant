@@ -14,6 +14,9 @@ import Testing
         #expect(replacing("create     view v as select 1") == "create or alter view v as select 1")
         #expect(replacing("-- create it\nCREATE\nVIEW v as select 1") == "-- create it\nCREATE OR ALTER\nVIEW v as select 1")
         #expect(replacing("select 1") == nil)
+        for text in ["create or alter proc p as select 1", "/* a */ CREATE /* b */ OR ALTER proc p as select 1"] { #expect(replacing(text) == text) }
+        // Not one in the body.
+        #expect(replacing("alter proc p as create table #t (a int)") == nil)
     }
 
     @Test func aViewComesApart() throws {
@@ -230,6 +233,34 @@ struct SQLServerModuleTests {
             let definition = try await connection.viewDefinition(of: object(.view, "indexed"))
             _ = try await connection.run(definition.statement(with: definition.query), rowLimit: 1)
             #expect(try await value(connection, "select count(*) from sys.indexes where object_id = object_id('sales.indexed') and is_disabled = 1") == "2")
+        }
+    }
+
+    @Test(arguments: Servers.all) func statisticsOfAViewAreNotLost(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run("create statistics mine on sales.indexed (n)", rowLimit: 1)
+            await #expect { try await connection.viewDefinition(of: object(.view, "indexed")) } throws: {
+                ($0 as? DatabaseError)?.message.contains("statistics") == true
+            }
+        }
+    }
+
+    @Test(arguments: Servers.all) func aCursorIsCalledAsOne(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                "create proc sales.opened @c cursor varying output, @n int output as begin set @c = cursor for select 1; open @c; set @n = 3 end", rowLimit: 1)
+            let node = try #require(try await connection.catalog().first { $0.name == "sales" }?.children.first { $0.name == "opened" })
+            #expect(node.parameters?.map(\.type) == ["cursor", "int"])
+            #expect(try await value(connection, try #require(driver.call(node, named: "sales.opened"))) == "3")
+        }
+    }
+
+    @Test(arguments: Servers.all) func aPlainCreateChangesTheOneThereIs(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            try await save(connection, object(.procedure, "p")) { _ in "create procedure sales.p with encryption as select 8 a" }
+            let again = driver.script(changing: object(.procedure, "p"), to: "create procedure sales.p with encryption as select 9 a")
+            _ = try await connection.run(again.sql, rowLimit: 1)
+            #expect(try await value(connection, "exec sales.p") == "9")
         }
     }
 

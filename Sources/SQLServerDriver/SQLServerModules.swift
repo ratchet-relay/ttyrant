@@ -38,6 +38,11 @@ extension SQLServerDriver {
         TableScript(statements: [definition.withoutLastSemicolon], isAtomic: true, start: "")
     }
 
+    /// The statement can be a plain `CREATE`, as whoever made it wrote it.
+    public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+        script(creatingRoutine: SQLServerModule.replacing(definition) ?? definition)
+    }
+
     /// The parameters that give something back are variables, which are shown after the call.
     public func call(_ routine: CatalogNode, named name: String) -> String? {
         let parameters = routine.parameters ?? []
@@ -86,9 +91,14 @@ enum SQLServerModule {
         return found.location == NSNotFound ? nil : found
     }
 
-    /// `CREATE` as `CREATE OR ALTER`. The server keeps the text with spaces in the place of the two words, so those go.
+    /// `CREATE` as `CREATE OR ALTER`; nil for a text that does not start with it. The server keeps the text with spaces in the place of the two words, so those go.
     static func replacing(_ definition: String) -> String? {
-        guard let create = range(of: #"\bcreate\b"#, in: bare(definition)) else { return nil }
+        let bare = bare(definition)
+        guard let create = range(of: #"\bcreate\b"#, in: bare),
+            bare.substring(to: create.location).allSatisfy(\.isWhitespace)
+        else { return nil }
+        if let or = range(of: #"\bor\b"#, in: bare, from: NSMaxRange(create)),
+            bare.substring(with: NSRange(location: NSMaxRange(create), length: or.location - NSMaxRange(create))).allSatisfy(\.isWhitespace) { return definition }
         let text = definition as NSString
         var end = NSMaxRange(create)
         while end < text.length, text.character(at: end) == 0x20 { end += 1 }

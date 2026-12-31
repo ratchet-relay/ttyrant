@@ -23,6 +23,9 @@ private struct ViewServer: DatabaseDriver {
         var failure: DatabaseError?
         var waits = false
         var canSetSchema = true
+        var sessionSchema: String?
+        /// The database a `USE` went to.
+        var movesTo: String?
     }
     let id = "views"
     let name = "Views"
@@ -59,6 +62,8 @@ private struct ViewServer: DatabaseDriver {
             server.state.withLock { ($0.waits, $0.failure) = (false, DatabaseError(kind: .canceled, message: "stopped")) }
         }
         func databases() async throws -> [String] { ["app", "other"] }
+        func currentSchema() async -> String? { server.state.withLock(\.sessionSchema) }
+        func currentDatabase() async -> String? { server.state.withLock(\.movesTo) ?? database }
         func setSchema(_ name: String) async throws { server.state.withLock { $0.schemas.append(name) } }
         func catalog() async throws -> [CatalogNode] { [] }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
@@ -283,6 +288,34 @@ private struct ViewServer: DatabaseDriver {
         pane.choose(database: "other")
         await waitFor { pane.database == "other" }
         #expect(pane.viewTab != nil && pane.viewTab?.schema == nil)
+    }
+
+    /// The session cannot be put in the view's schema, so the names of a query can mean something else there.
+    @Test func aSchemaTheTabDoesNotLookInIsWarnedAbout() async throws {
+        server.state.withLock { ($0.canSetSchema, $0.sessionSchema) = (false, "dbo") }
+        for tab in [ViewTab(database: "app", schema: "shop"), editing()] {
+            let model = try model(tab, text: "select 1")
+            model.readIfNeeded()
+            await waitFor { model.schemaWarning?.contains("“shop”") == true && model.schemaWarning?.contains("“dbo”") == true }
+        }
+        #expect(ViewTab.schemaWarning("dbo", session: "dbo", server) == nil && ViewTab.schemaWarning("shop", session: nil, server) == nil)
+        server.state.withLock { $0.canSetSchema = true }
+        #expect(ViewTab.schemaWarning("shop", session: "dbo", server) == nil)
+    }
+
+    @Test func aRunThatMovesTheSessionMovesANewView() async throws {
+        defer { controller.window?.close() }
+        server.state.withLock { ($0.canSetSchema, $0.sessionSchema) = (false, "dbo") }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        pane.run()
+        await waitFor { pane.footer.stringValue.contains("“shop”") }
+        #expect(pane.viewTab?.schema == "shop")
+        server.state.withLock { $0.movesTo = "other" }
+        pane.run()
+        await waitFor { pane.database == "other" }
+        #expect(pane.viewTab?.schema == nil)
     }
 
     // MARK: The tab

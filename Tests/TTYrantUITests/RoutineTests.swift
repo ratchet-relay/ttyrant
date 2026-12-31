@@ -154,6 +154,30 @@ private final class FieldWindow: NSWindow {
         model.confirm = { question, _ in asked.append(question); return false }
         model.reload()
         #expect(asked.count == 1 && model.phase == .ready)
+
+        // It can be read again, and is not what was sent: somebody else changed it.
+        driver.state.withLock { ($0.isEncrypted, $0.routines) = (false, ["a int": "CREATE FUNCTION shop.sum(a int) theirs"]) }
+        model.text = "CREATE FUNCTION shop.sum(a int) mine"
+        let count = driver.state.withLock { $0.ran.count }
+        let second = try self.review(model)
+        second.run()
+        await waitFor { second.failure?.contains("was changed after") == true }
+        #expect(driver.state.withLock { $0.ran.count } == count)
+        // What was sent itself is no change.
+        driver.state.withLock { $0.routines = ["a int": "CREATE FUNCTION shop.sum(a int) hidden"] }
+        second.run()
+        await waitFor { driver.state.withLock { $0.ran.count } == count + 1 }
+    }
+
+    /// Without overloads it is the same one, and the panel knows it by its new arguments.
+    @Test func newArgumentsAreTheTabsToo() async throws {
+        let driver = ServerDriver(isAtomic: false)
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION shop.sum(b text) two"
+        driver.state.withLock { $0.next = ["b text": "CREATE FUNCTION shop.sum(b text) two"] }
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.phase == .ready && model.place.routine.signature == "b text" && !model.isEdited)
     }
 
     @Test func aBatchSeparatorIsRefused() async throws {

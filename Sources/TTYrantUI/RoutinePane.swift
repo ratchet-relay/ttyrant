@@ -58,6 +58,8 @@ final class RoutineModel {
     private(set) var isHalfApplied = false
     /// It was saved and could not be read back, as one the server encrypts: the text here may be all there is of it.
     private(set) var isUnreadable = false
+    /// The definition that was last saved, as it was sent.
+    @ObservationIgnored private var sent = ""
     /// Why the review could not be shown, until something is edited.
     private(set) var problem: String?
 
@@ -239,11 +241,22 @@ final class RoutineModel {
         guard phase != .loading else { return }
         phase = .loading
         let (place, store) = (place, store)
+        // With overloads, whoever saved it has looked for that.
+        let looksForSignature = notice != nil && driver?.capabilities.hasOverloads == false
+        let ignoresCase = driver?.dialect.bareNamesKeepCase == true
         Task { [weak self] in
             do {
                 guard let store else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
                 let read = try await store.withConnection(place.connection, database: place.database) {
-                    try await $0.routine(place.routine)
+                    var routine = place.routine
+                    if looksForSignature {
+                        let signatures = try? await Self.signatures(of: place.routine, on: $0, ignoringCase: ignoresCase)
+                        if let signature = signatures?.first {
+                            routine.signature = signature
+                            self?.place.routine.signature = signature
+                        }
+                    }
+                    return try await $0.routine(routine)
                 }
                 guard let self else { return }
                 var notice = notice
@@ -336,7 +349,7 @@ final class RoutineModel {
     }
 
     private func create(_ made: CatalogObject, _ driver: any DatabaseDriver, _ store: ConnectionStore) {
-        let place = place
+        let (place, text) = (place, text)
         var routine = made
         if !driver.hasSchemas { routine.schema = nil }
         let review = TableDesignReview(
@@ -352,8 +365,9 @@ final class RoutineModel {
                     before = try await Self.signatures(of: routine, on: connection)
                 })
         }
-        review.onFailed = { [weak self, text] in self?.show($0, of: review.script, in: text) }
+        review.onFailed = { [weak self] in self?.show($0, of: review.script, in: text) }
         review.onApplied = { [weak self] in
+            self?.sent = driver.script(changing: routine, to: text).statements.last ?? ""
             // Not to be made a second time while it is looked up.
             self?.phase = .loading
             Task { await self?.becomeEditor(of: routine, before: before) }
@@ -377,6 +391,7 @@ final class RoutineModel {
 
     private func change(_ driver: any DatabaseDriver, _ store: ConnectionStore) {
         let (place, original, text, wasGone) = (place, original, text, isHalfApplied || isUnreadable)
+        let lastSent = isUnreadable ? sent : nil
         let review = TableDesignReview(
             name: name, place: whereItIs, isNew: false, script: driver.script(changing: place.routine, to: text),
             warnings: wasGone ? [] : original.warnings, noun: kind)
@@ -387,6 +402,12 @@ final class RoutineModel {
             try await store.change(
                 place.connection, database: place.database, sql: review.script.sql, willSend: willSend,
                 check: { connection in
+                    // It may be readable by now. As it is written there, it can differ from what was sent in more than what somebody
+                    // changed: then the user has to look.
+                    if let lastSent, let now = try? await connection.routine(place.routine).sql,
+                        driver.script(changing: place.routine, to: now).statements.last != lastSent {
+                        throw TableDesignReview.Outdated()
+                    }
                     if !wasGone, try await connection.routine(place.routine).sql != original.sql {
                         throw TableDesignReview.Outdated()
                     }
@@ -407,6 +428,7 @@ final class RoutineModel {
         }
         review.onApplied = { [weak self] in
             guard let self else { return }
+            sent = review.script.statements.last ?? ""
             guard hasOverloads else { return load(saying: saved) }
             Task { await self.follow(from: before) }
         }
@@ -420,8 +442,12 @@ final class RoutineModel {
 
     /// Marks where the database points, if that is in the definition.
     private func show(_ error: DatabaseError, of script: TableScript, in text: String) {
-        guard let place = error.position.flatMap(script.statement), script.statements[place.index] == text.withoutLastSemicolon,
-            let range = QueryText.mark(place.position, of: script.statements[place.index], in: text)
+        // The definition is the last. A driver can send it with other words at its start.
+        let sent = text.withoutLastSemicolon
+        guard let place = error.position.flatMap(script.statement), place.index == script.statements.count - 1,
+            let position = DatabaseError(kind: .query, message: "", position: place.position)
+                .moved(from: script.statements[place.index], to: sent).position,
+            let range = QueryText.mark(position, of: sent, in: text)
         else { return }
         mark = .init(text: text, range: range, message: error.message)
     }
@@ -449,13 +475,16 @@ final class RoutineModel {
     }
 
     private static func signatures(
-        of routine: CatalogObject, on connection: any DatabaseConnection
+        of routine: CatalogObject, on connection: any DatabaseConnection, ignoringCase: Bool = false
     ) async throws -> Set<String> {
+        /// Those of the very name, and where there are none those in another case.
+        func named(_ name: String, _ nodes: [CatalogNode]) -> [CatalogNode] {
+            let exact = nodes.filter { $0.name == name }
+            return exact.isEmpty && ignoringCase ? nodes.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame } : exact
+        }
         let all = try await connection.catalog()
-        let nodes = routine.schema.map { schema in
-            all.first { $0.kind == "schema" && $0.name == schema }?.children ?? []
-        } ?? all
-        return Set(nodes.filter { $0.kind == routine.kind.rawValue && $0.name == routine.name }.compactMap(\.signature))
+        let nodes = routine.schema.map { named($0, all.filter { $0.kind == "schema" }).first?.children ?? [] } ?? all
+        return Set(named(routine.name, nodes.filter { $0.kind == routine.kind.rawValue }).compactMap(\.signature))
     }
 }
 

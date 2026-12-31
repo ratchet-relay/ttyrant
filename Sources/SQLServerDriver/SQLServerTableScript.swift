@@ -401,6 +401,11 @@ struct SQLServerTableWriter {
             throw DatabaseError(
                 kind: .query, message: "\(name) has an index that cannot be made again here, and changing the view would drop it.")
         }
+        guard plainIndexes.isEmpty || parts.about["index_extras"] == "0" else {
+            throw DatabaseError(
+                kind: .query, message: "\(name) has statistics of its own, or extended properties on its indexes. Changing the view would drop "
+                    + "them, and they cannot be made again here.")
+        }
         var script = SQLServerScript()
         plainIndexes.compactMap(statement).forEach { script.add($0) }
         // Only now: none can be made once the clustered one is disabled.

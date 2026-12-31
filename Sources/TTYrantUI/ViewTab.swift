@@ -25,6 +25,13 @@ struct ViewTab: Codable, Equatable {
         return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
     }
 
+    /// Said where a name without a schema can be another table in a view than in the tab, whose session cannot be put in the view's
+    /// schema. Nil where both look in the same one.
+    static func schemaWarning(_ schema: String?, session: String?, _ driver: any DatabaseDriver) -> String? {
+        guard !driver.capabilities.canSetSchema, let schema, let session, schema != session else { return nil }
+        return "Names without a schema: the view looks in “\(schema)” first, this tab in “\(session)”"
+    }
+
     /// What saving puts before the text, on one line: all but a new one's name,
     /// which is asked for then.
     var head: String {

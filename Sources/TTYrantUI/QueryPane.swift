@@ -928,6 +928,8 @@ final class QueryPane: NSObject, Pane {
     /// the tab runs on from then on. Nil is not known, and changes nothing.
     private func follow(database now: String?, schema current: String?, _ driver: any DatabaseDriver) {
         if driver.databaseField != nil, let now, now != sessionDatabase {
+            // As `clearChoices` has it.
+            if let before = sessionDatabase ?? database, before != now, viewTab?.name == nil { viewTab?.schema = nil }
             sessionDatabase = now
             database = now
             forgetNames()
@@ -947,6 +949,7 @@ final class QueryPane: NSObject, Pane {
             sessionSchema = current
             // Kept only where another session can be put in it.
             schema = driver.capabilities.canSetSchema ? current : nil
+            if !viewSchemaNotice.isEmpty, waiting == nil, lastRun != nil { sayResults() }
         }
         showTarget()
     }
@@ -1131,9 +1134,19 @@ final class QueryPane: NSObject, Pane {
 
     /// Says what the run came to: its error, or the result that is shown.
     private func sayResults() {
-        if let runLine { return show(runLine, leadsToMessages: true) }
-        guard let result = pickedResult else { return say("Nothing came back · \(QueryText.time(elapsed))") }
-        show(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
+        if let runLine { return show(viewSchemaNotice + runLine, leadsToMessages: true) }
+        guard let result = pickedResult else {
+            return show(viewSchemaNotice + [.init(text: "Nothing came back · \(QueryText.time(elapsed))")], leadsToMessages: false)
+        }
+        show(viewSchemaNotice + QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
+    }
+
+    /// Where the view would find other tables than the run did.
+    private var viewSchemaNotice: [QueryText.Part] {
+        guard let viewTab, let driver,
+            let warning = ViewTab.schemaWarning(viewTab.schema, session: sessionSchema, driver)
+        else { return [] }
+        return [.init(kind: .notice, text: warning)]
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
