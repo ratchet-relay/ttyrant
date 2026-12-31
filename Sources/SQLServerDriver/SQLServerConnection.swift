@@ -169,6 +169,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private static let shortGrace = Duration.milliseconds(250), graceUnsignaled = Duration.seconds(2), graceSignaled = Duration.seconds(5)
 
     let summary: String
+    let place: ServerPlace?
     let database: String?
     /// Azure SQL Database, where each database is much like a server of its own. Not Managed Instance.
     private let isAzureDatabase: Bool
@@ -244,7 +245,10 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         isAzureDatabase = row[1] == "5"
         isBefore2016 = Self.isBefore2016(version: row[0] ?? "", edition: row[1] ?? "")
         let user = endpoint.signIn == .entra ? row[5] ?? "Entra ID" : endpoint.user
-        summary = "\(user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
+        let place = ServerPlace(
+            login: "\(user)@\(endpoint.host):\(endpoint.port)", product: Self.product(version: row[0] ?? "", edition: row[1] ?? ""))
+        self.place = place
+        summary = "\(place.login)/\(row[2] ?? ""), \(place.product)"
         putsOffStops = (row[0]?.split(separator: ".").first.flatMap { Int($0) } ?? 0) >= 17
     }
 

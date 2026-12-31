@@ -457,6 +457,9 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     private(set) var settingsVersion = 0
     /// The database the session is on, which `USE` changes.
     private var sessionDatabase: String?
+    /// Whether a statement has failed since the server was last asked if a transaction is open:
+    /// it can have ended it, and the error does not say.
+    private var hasFailed = false
     /// The result an export is reading, between `startFetch` and `endFetch`.
     private var fetching: UnsafeMutablePointer<MYSQL_RES>?
     private var fetchingBinary: [Bool] = []
@@ -472,6 +475,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     var stopRequest: StopRequest?
 
     let summary: String
+    let place: ServerPlace?
     let database: String?
     /// Set only as it opens, but by the tests, which have no MariaDB.
     var isMariaDB: Bool
@@ -501,8 +505,10 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         let isTunneled = endpoint.tunnel != nil
         let port = endpoint.port != 0 ? endpoint.port : isTunneled ? 3306 : mysql.pointee.port
         let host = isTunneled ? endpoint.host ?? "localhost" : Self.text(mysql.pointee.host)
-        let place = endpoint.usesSocket ? "local" : "\(host):\(port)"
-        summary = "\(Self.text(mysql.pointee.user))@\(place)/\(endpoint.database ?? ""), \(product) \(version)"
+        let address = endpoint.usesSocket ? "local" : "\(host):\(port)"
+        let place = ServerPlace(login: "\(Self.text(mysql.pointee.user))@\(address)", product: "\(product) \(version)")
+        self.place = place
+        summary = "\(place.login)/\(endpoint.database ?? ""), \(place.product)"
     }
 
     deinit {
@@ -609,6 +615,11 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     private func isInTransactionBlocking() -> Bool {
         guard let mysql else { return false }
+        if hasFailed, fetching == nil {
+            // Any answer says it. This one leaves the warnings the user may ask for.
+            try? execute("SHOW WARNINGS LIMIT 0", mysql)
+            hasFailed = false
+        }
         return mysql.pointee.server_status & UInt32(SERVER_STATUS_IN_TRANS) != 0
     }
 
@@ -946,6 +957,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// What went wrong with the statement that ran last.
     private func failure(_ mysql: UnsafeMutablePointer<MYSQL>, _ sql: String, _ before: [QueryResult]) -> DatabaseError {
         var error = Self.error(mysql, kind: .query)
+        // Nobody is left to ask on a connection that is lost.
+        if error.kind != .connection { hasFailed = true }
         if mysql_errno(mysql) == Self.queryInterrupted, lock.withLock({ userCanceled }) {
             error = DatabaseError(kind: .canceled, message: "The query was stopped.")
         } else {

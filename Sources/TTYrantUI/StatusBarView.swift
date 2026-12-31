@@ -2,9 +2,18 @@ import AppKit
 import UniformTypeIdentifiers
 import TTYrantKit
 
+/// Where a query tab is connected, as the status bar says it.
+struct QueryStatus: Equatable {
+    /// `master · sa@127.0.0.1:1433 · SQL Server 2025`, or why it is not connected.
+    var place: String
+    var isConnected = false
+    var isInTransaction = false
+}
+
 /// The strip along the bottom of a window. It shows the directory of the
 /// pane that has the keyboard, and the git branch there; a click on the
-/// directory opens it in Finder, one on the branch shows the Git panel. At
+/// directory opens it in Finder, one on the branch shows the Git panel. For a
+/// query it shows where that is connected instead, and an open transaction. At
 /// the right end: the pane's command, while it runs or when it failed, and
 /// its agent.
 @MainActor
@@ -26,6 +35,7 @@ final class StatusBarView: NSView {
             setTitle(pathButton.title, of: pathButton)
             setTitle(branchButton.title, of: branchButton)
             paintCommand()
+            paintQuery()
         }
     }
     private let pathButton = NSButton(title: "", target: nil, action: nil)
@@ -34,6 +44,9 @@ final class StatusBarView: NSView {
     private let commandLabel = NSTextField(labelWithString: "")
     private let commandSpinner = NSProgressIndicator()
     private var command: CommandStatus.Summary?
+    private let placeLabel = NSTextField(labelWithString: "")
+    private let transactionLabel = NSTextField(labelWithString: "")
+    private var query: QueryStatus?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -58,6 +71,11 @@ final class StatusBarView: NSView {
             button.target = self
             button.isHidden = true
             addSubview(button)
+        }
+        placeLabel.lineBreakMode = .byTruncatingTail
+        for label in [placeLabel, transactionLabel] {
+            label.isHidden = true
+            addSubview(label)
         }
     }
 
@@ -99,6 +117,48 @@ final class StatusBarView: NSView {
         needsLayout = true
     }
 
+    /// Shows where the active pane's query is connected, and whether it has a
+    /// transaction open. Nothing for nil, a pane that is no query.
+    func show(query status: QueryStatus?) {
+        guard status != query else { return }
+        query = status
+        placeLabel.isHidden = status == nil
+        transactionLabel.isHidden = status?.isInTransaction != true
+        paintQuery()
+        needsLayout = true
+    }
+
+    private func paintQuery() {
+        guard let query else { return }
+        placeLabel.attributedStringValue = label(
+            query.place, icon: .databaseFilled, color: query.isConnected ? Self.folderColor : Self.textColor)
+        placeLabel.toolTip = query.place
+        placeLabel.setAccessibilityLabel("Connection: \(query.place)")
+        transactionLabel.attributedStringValue = label(
+            "Transaction open", icon: .warning, color: .part(.warning, on: .border))
+        transactionLabel.setAccessibilityLabel("Transaction open")
+        needsLayout = true
+    }
+
+    private func label(_ text: String, icon: Icon, color: NSColor) -> NSAttributedString {
+        let line = NSMutableAttributedString(attributedString: image(icon, color: color))
+        line.append(NSAttributedString(string: " " + text, attributes: [.font: font, .foregroundColor: Self.textColor]))
+        // Attributed text goes by its own style, not the label's, and would wrap.
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
+        return line
+    }
+
+    /// An icon in a line of text, in the middle of its capitals.
+    private func image(_ icon: Icon, color: NSColor) -> NSAttributedString {
+        let size = font.pointSize + 3
+        let attachment = NSTextAttachment()
+        attachment.image = icon.image(size: size, color: color)
+        attachment.bounds = NSRect(x: 0, y: (font.capHeight - size) / 2, width: size, height: size)
+        return NSAttributedString(attachment: attachment)
+    }
+
     private func paintCommand() {
         guard let command else { return }
         let text = NSMutableAttributedString()
@@ -109,11 +169,7 @@ final class StatusBarView: NSView {
             case .succeeded: (.checkmarkCircle, .part(.success, on: .border))
             }
         if let icon {
-            let size = font.pointSize + 3
-            let attachment = NSTextAttachment()
-            attachment.image = icon.icon.image(size: size, color: icon.color)
-            attachment.bounds = NSRect(x: 0, y: (font.capHeight - size) / 2, width: size, height: size)
-            text.append(NSAttributedString(attachment: attachment))
+            text.append(image(icon.icon, color: icon.color))
             text.append(NSAttributedString(string: " "))
         }
         let color = command.kind == .failed ? .part(.failure, on: .border) : Self.textColor
@@ -158,6 +214,7 @@ final class StatusBarView: NSView {
         branchButton.contentTintColor = Self.textColor
         agentLabel.textColor = Self.textColor
         paintCommand()
+        paintQuery()
         for button in [pathButton, branchButton] where !button.title.isEmpty {
             setTitle(button.title, of: button)
         }
@@ -174,6 +231,9 @@ final class StatusBarView: NSView {
     var shownPath: String? { pathButton.isHidden ? nil : pathButton.title }
     /// The branch on show.
     var shownBranch: String? { branchButton.isHidden ? nil : branchButton.title }
+    /// Where the query on show is connected, for the tests.
+    var shownQuery: QueryStatus? { placeLabel.isHidden ? nil : query }
+    var queryFrames: (place: NSRect, transaction: NSRect) { (placeLabel.frame, transactionLabel.frame) }
     /// Where the path starts, for the tests.
     var pathFrame: NSRect { pathButton.frame }
 
@@ -196,6 +256,18 @@ final class StatusBarView: NSView {
         commandEnd = end
         if command != nil {
             end -= layoutCommand() + Self.spacing
+        }
+        if query != nil {
+            // An open transaction is not to be missed: it keeps its room.
+            let mark = transactionLabel.isHidden ? .zero : transactionLabel.fittingSize
+            let markWidth = min(mark.width, max(0, end - x))
+            let place = placeLabel.fittingSize
+            let width = min(place.width, max(0, end - x - (markWidth > 0 ? markWidth + Self.spacing : 0)))
+            placeLabel.frame = NSRect(
+                x: x, y: ((bounds.height - place.height) / 2).rounded(), width: width, height: place.height)
+            transactionLabel.frame = NSRect(
+                x: width > 0 ? x + width + Self.spacing : x, y: ((bounds.height - mark.height) / 2).rounded(),
+                width: markWidth, height: mark.height)
         }
         // The branch is short and keeps its room; the path gets the rest.
         let branchSize = branchButton.isHidden ? .zero : branchButton.fittingSize

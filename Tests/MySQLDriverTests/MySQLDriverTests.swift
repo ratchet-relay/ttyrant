@@ -211,6 +211,7 @@ struct MySQLDriverTests {
         let port = try #require(TestServer.shared).port
         let connection = try await connect()
         #expect(connection.summary.hasPrefix("tester@127.0.0.1:\(port)/ttyrant_test, MySQL 8."))
+        #expect(connection.place?.login == "tester@127.0.0.1:\(port)" && connection.place?.product.hasPrefix("MySQL 8.") == true)
         #expect(connection.database == "ttyrant_test")
         #expect(try await value("select current_user()", on: connection) == "tester@%")
         await connection.close()
@@ -2877,6 +2878,38 @@ struct MySQLRowEditingTests {
         #expect(error.error.code == "1213" && error.endedTransaction)
         _ = try await waiting.value
         await other.close()
+        await connection.close()
+    }
+
+    /// The server says nothing of it with the error, so it is asked.
+    @Test func aFailedStatementThatEndsTheTransactionIsNoticed() async throws {
+        let connection = try await connect(
+            "create table ended (id int primary key, a int); insert into ended values (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)")
+        _ = try await connection.run("start transaction", rowLimit: 1)
+        await #expect(throws: DatabaseError.self) { try await connection.run("select nothing from ended", rowLimit: 1) }
+        #expect(await connection.isInTransaction())
+        // Being asked leaves what the user may ask for next.
+        #expect(try await query("show warnings", on: connection).rows.first?[1] == "1054")
+        // It commits first, and then fails.
+        await #expect(throws: DatabaseError.self) { try await connection.run("create table ended (id int)", rowLimit: 1) }
+        #expect(await !connection.isInTransaction())
+        #expect(await connection.reasonToStayOpen() == nil)
+        #expect(try await query("show warnings", on: connection).rows.first?[1] == "1050")
+
+        let other = try await connect()
+        _ = try await connection.run("start transaction; update ended set a = 1 where id = 1", rowLimit: 1)
+        // It has written more, so it is not the one picked.
+        _ = try await other.run("start transaction; update ended set a = 2 where id > 1", rowLimit: 1)
+        let waiting = Task { try await other.run("update ended set a = 2 where id = 1", rowLimit: 1) }
+        try await Task.sleep(for: .milliseconds(300))
+        let error = await #expect(throws: DatabaseError.self) {
+            try await connection.run("update ended set a = 1 where id = 2", rowLimit: 1)
+        }
+        #expect(error?.code == "1213")
+        _ = try await waiting.value
+        _ = try await other.run("rollback", rowLimit: 1)
+        await other.close()
+        #expect(await !connection.isInTransaction())
         await connection.close()
     }
 

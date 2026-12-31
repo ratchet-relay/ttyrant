@@ -314,6 +314,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     private var isInScript = false
 
     let summary: String
+    let place: ServerPlace?
     let database: String?
     /// As libpq numbers it: 180004 for 18.4.
     let serverVersion: Int32
@@ -370,9 +371,10 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         let port = settings.tunnel == nil ? Self.text(PQport(opened)) : settings["port"] ?? "5432"
         database = Self.text(PQdb(opened))
         serverVersion = PQserverVersion(opened)
-        summary =
-            "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(port)"
-            + "/\(Self.text(PQdb(opened))), PostgreSQL \(server)"
+        let login = "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(port)"
+        // Without what a packager adds: `18.1 (Debian 18.1-1.pgdg13+2)`.
+        place = ServerPlace(login: login, product: "PostgreSQL \(server.prefix { $0 != " " })")
+        summary = "\(login)/\(Self.text(PQdb(opened))), PostgreSQL \(server)"
     }
 
     deinit {
