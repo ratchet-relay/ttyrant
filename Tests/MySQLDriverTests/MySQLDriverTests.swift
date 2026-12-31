@@ -446,6 +446,14 @@ struct MySQLDriverTests {
         #expect(error?.message.isEmpty == false)
     }
 
+    /// What tells a tab that its database is gone.
+    @Test func aMissingDatabaseIsToldFromOtherFailures() async throws {
+        let missing = await #expect(throws: DatabaseError.self) { try await connect { $0["database"] = "not_here" } }
+        #expect(missing?.refusesOnlyDatabase == true)
+        let refused = await #expect(throws: DatabaseError.self) { try await connect { $0["password"] = "nope" } }
+        #expect(refused?.refusesOnlyDatabase == false)
+    }
+
     @Test func aWrongPasswordIsAConnectionError() async throws {
         let error = await #expect(throws: DatabaseError.self) { try await connect { $0["password"] = "nope" } }
         #expect(error?.kind == .connection)

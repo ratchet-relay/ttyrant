@@ -427,7 +427,10 @@ struct Endpoint: Sendable {
         // Refuses a server without TLS before signing in: see the patch in Vendor/mariadb.
         if tls == .required { flags |= UInt(1 << 11) /* CLIENT_SSL */ }
         guard mysql_real_connect(mysql, host, user, password, database, port, socket, flags) != nil else {
-            let error = MySQLConnection.error(mysql, kind: .connection)
+            var error = MySQLConnection.error(mysql, kind: .connection)
+            // Unknown database. Not 1044, access denied: the list leaves that
+            // one out too, and it would be taken for one that is gone.
+            error.refusesOnlyDatabase = error.code == "1049"
             mysql_close(mysql)
             throw error
         }

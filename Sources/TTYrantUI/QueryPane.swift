@@ -49,6 +49,12 @@ final class QueryPane: NSObject, Pane {
     /// Goes up when what the menus list is for somewhere else, so names that
     /// arrive late are dropped.
     private var listing = 0
+    /// What the tab was saved on and the server no longer has.
+    private enum Missing { case database, schema }
+    private var missing: Missing?
+    /// Whether to look, once the tab shows, if the server still has them.
+    private var needsPlaceCheck = false
+    private var checkingPlace: Task<Void, Never>?
     private var showsSystemSchemas = false
     private weak var connections: ConnectionStore?
     /// The database the store was told this tab is connected to, while it is.
@@ -280,8 +286,11 @@ final class QueryPane: NSObject, Pane {
 
     /// A tab from saved settings, or a blank one from none. With a
     /// `connection` it runs on that saved connection, which `connections`
-    /// has; its driver is the saved connection's.
-    init(settings: [String: String], appearance: Appearance, connections: ConnectionStore? = nil) {
+    /// has; its driver is the saved connection's. `checksPlace` is for
+    /// settings from an earlier time: their database or schema may be gone.
+    init(
+        settings: [String: String], appearance: Appearance, connections: ConnectionStore? = nil, checksPlace: Bool = false
+    ) {
         savedConnectionID = settings["connection"]
         usesURL = savedConnectionID == nil && settings["url"]?.isEmpty == false
         database = settings["database"]
@@ -316,6 +325,8 @@ final class QueryPane: NSObject, Pane {
         }
         followConnectionLine()
         sql.dialect = driver?.dialect
+        // A view's tab stays where the view is: there is nothing to choose.
+        needsPlaceCheck = checksPlace && savedConnectionID != nil && viewTab?.name == nil && (database ?? schema) != nil
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
@@ -342,6 +353,8 @@ final class QueryPane: NSObject, Pane {
     // MARK: Pane
 
     func viewDidAttach() {
+        // Before the guard: at launch the view has no height yet.
+        checkPlace()
         guard !hasPlacedDivider, split.bounds.height > 0 else { return }
         hasPlacedDivider = true
         split.setPosition((split.bounds.height * 0.4).rounded(), ofDividerAt: 0)
@@ -376,6 +389,7 @@ final class QueryPane: NSObject, Pane {
         running?.cancel()
         readingView?.cancel()
         readingNames?.task.cancel()
+        checkingPlace?.cancel()
         connection?.cancel()
         dropConnection()
     }
@@ -797,7 +811,7 @@ final class QueryPane: NSObject, Pane {
     /// place it runs on. A run tries again. Only on a saved connection: a URL
     /// may be half typed.
     private func readNamesToType() {
-        guard sql.assistance.usesNames, running == nil, let driver, driver.capabilities.hasCatalog,
+        guard sql.assistance.usesNames, running == nil, missing != .database, let driver, driver.capabilities.hasCatalog,
             let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
         else { return }
         let place = namesTarget
@@ -984,6 +998,8 @@ final class QueryPane: NSObject, Pane {
             sessionSchema = await opened.currentSchema()
             connection = opened
             connectedTo = key
+            stopPlaceCheck()
+            missing = nil
             showTarget()
             if let savedConnectionID {
                 reportedDatabase = .some(opened.database)
@@ -1122,7 +1138,7 @@ final class QueryPane: NSObject, Pane {
         explainButton.isEnabled = !isRunning
         explainButton.isHidden = !canExplain
         connectionField.isEnabled = !isRunning
-        for picker in pickers { picker.isEnabled = !isRunning }
+        enablePickers(!isRunning)
         showViewBar()
         ticker?.cancel()
         ticker = nil
@@ -1202,6 +1218,12 @@ final class QueryPane: NSObject, Pane {
         schemaProblem = nil
     }
 
+    private func enablePickers(_ areEnabled: Bool) {
+        for picker in pickers { picker.isEnabled = areEnabled }
+        // Without its database there are no schemas to choose from.
+        if missing == .database { schemaPicker.isEnabled = false }
+    }
+
     /// Puts what the tab runs on in the bar, with what its menus offer.
     private func showTarget() {
         let saved = connections?.saved.connections ?? []
@@ -1228,7 +1250,7 @@ final class QueryPane: NSObject, Pane {
         }
         databasePicker.show(
             knownDatabase, placeholder: "Default database", choices: (databases ?? []).map(databasePicker.choice),
-            note: databaseProblem ?? (databases == nil ? "Reading…" : nil))
+            note: databaseProblem ?? (databases == nil ? "Reading…" : nil), isMissing: missing == .database)
 
         var schemas = schemaNames
         if schemas == nil, let savedConnectionID, driver?.hasSchemas == true,
@@ -1239,7 +1261,8 @@ final class QueryPane: NSObject, Pane {
         let listed = schemas?.filter { showsSystemSchemas || driver?.isSystemSchema($0) != true }
         schemaPicker.show(
             schema ?? sessionSchema, placeholder: "Default schema", choices: (listed ?? []).map(schemaPicker.choice),
-            note: schemaProblem ?? (schemas == nil ? "Reading…" : nil))
+            note: schemaProblem ?? (schemas == nil ? "Reading…" : nil), isMissing: missing == .schema)
+        enablePickers(running == nil)
 
         bar?.needsLayout = true
         bar?.superview?.needsLayout = true
@@ -1263,6 +1286,7 @@ final class QueryPane: NSObject, Pane {
                 guard let self, self.listing == listing else { return }
                 databaseNames = names
                 databaseProblem = nil
+                if missing == .database, let database, names.contains(database) { forgetMissing() }
             } catch {
                 guard let self, self.listing == listing else { return }
                 databaseProblem = ConnectionStore.describe(error)
@@ -1289,6 +1313,7 @@ final class QueryPane: NSObject, Pane {
                     guard let self, self.listing == listing else { return }
                     schemaNames = names
                     schemaProblem = nil
+                    if missing == .schema, let schema, names.contains(schema) { forgetMissing() }
                     if connection == nil, schema == nil { sessionSchema = current }
                 } catch {
                     await opened.close()
@@ -1301,6 +1326,112 @@ final class QueryPane: NSObject, Pane {
             self?.showTarget()
         }
     }
+
+    // MARK: Whether where it runs is still there
+
+    private enum PlaceCheck {
+        /// Both are there; the schemas, for a driver with any.
+        case there([String]?)
+        case noDatabase(others: [String])
+        case noSchema(others: [String])
+        /// The server did not say. Asking again may help, unless the user turned down a password.
+        case unknown(asksAgain: Bool)
+    }
+
+    /// Looks whether the server still has the database and schema the tab was
+    /// saved on. It moves the tab nowhere: its text could then run where it
+    /// was not meant to.
+    private func checkPlace() {
+        guard needsPlaceCheck, checkingPlace == nil, running == nil, connection == nil, let driver else { return }
+        let target = target
+        checkingPlace = Task { [weak self] in
+            guard let found = await self?.look(for: target, driver), !Task.isCancelled, let self else { return }
+            checkingPlace = nil
+            // A run says for itself how it went.
+            guard running == nil, connection == nil, self.target == target else { return }
+            show(found, driver)
+        }
+    }
+
+    private func show(_ found: PlaceCheck, _ driver: any DatabaseDriver) {
+        needsPlaceCheck = false
+        switch found {
+        case .there(let schemas):
+            if let schemas { schemaNames = schemas }
+        case .noDatabase(let others):
+            missing = .database
+            databaseNames = others
+            sayMissing("The database “\(database ?? "")” no longer exists. Choose another one above.")
+        case .noSchema(let others):
+            missing = .schema
+            schemaNames = others
+            sayMissing("There is no schema “\(schema ?? "")” here that you may use. Choose another one above.")
+        case .unknown(let asksAgain):
+            needsPlaceCheck = asksAgain
+        }
+        showTarget()
+    }
+
+    private func sayMissing(_ text: String) { show([.init(kind: .error, text: text)], leadsToMessages: false) }
+
+    private func look(for target: QueryTarget, _ driver: any DatabaseDriver) async -> PlaceCheck {
+        do {
+            let settings = try await connectionSettings(driver, target)
+            // The tab may have been closed while macOS asked for the password.
+            try Task.checkCancellation()
+            let opened: any DatabaseConnection
+            do {
+                opened = try await driver.open(settings)
+            } catch let error as DatabaseError where error.refusesOnlyDatabase {
+                guard let database = target.database else { return .unknown(asksAgain: true) }
+                // Refused can also mean not allowed: only the server's list tells.
+                var own = target
+                own.database = nil
+                let browsing = try await ConnectionStore.connectToBrowse(driver, connectionSettings(driver, own))
+                let names = await Result { try await browsing.databases() }
+                await browsing.close()
+                return try names.get().contains(database) ? .unknown(asksAgain: true) : .noDatabase(others: names.get())
+            }
+            let found = await Result { try await Self.look(for: target.schema, driver, opened) }
+            await opened.close()
+            return try found.get()
+        } catch {
+            return .unknown(asksAgain: error is DatabaseError)
+        }
+    }
+
+    private static func look(
+        for schema: String?, _ driver: any DatabaseDriver, _ opened: any DatabaseConnection
+    ) async throws -> PlaceCheck {
+        guard driver.hasSchemas else { return .there(nil) }
+        let names = try await opened.schemas()
+        guard let schema, !names.contains(schema) else { return .there(names) }
+        do {
+            // The list leaves some out, such as that of temporary tables.
+            try await opened.setSchema(schema)
+            return .there(names)
+        } catch let error as DatabaseError where error.kind == .query {
+            return .noSchema(others: names)
+        }
+    }
+
+    private func stopPlaceCheck() {
+        checkingPlace?.cancel()
+        checkingPlace = nil
+        needsPlaceCheck = false
+    }
+
+    /// The tab runs somewhere else now, or what was missing is back.
+    private func forgetMissing() {
+        stopPlaceCheck()
+        guard missing != nil else { return }
+        missing = nil
+        if let driver { sayHint(driver) }
+    }
+
+    var isCheckingPlace: Bool { checkingPlace != nil }
+    /// Whether the server no longer has where it runs.
+    var isPlaceMissing: Bool { missing != nil }
 
     /// Whether the open session may be closed: it has nothing to lose, or the
     /// user says so.
@@ -1336,7 +1467,7 @@ final class QueryPane: NSObject, Pane {
         change { pane in
             guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
-            let isFirst = !pane.hasPlace
+            let saysHint = !pane.hasPlace || pane.isPlaceMissing
             pane.clearErrorMark()
             pane.savedConnectionID = id
             pane.usesURL = false
@@ -1346,7 +1477,7 @@ final class QueryPane: NSObject, Pane {
             pane.driver = pane.connections?.driver(of: saved)
             pane.connections?.register(pane)
             pane.nameSource()
-            if isFirst, let driver = pane.driver { pane.sayHint(driver) }
+            if saysHint, let driver = pane.driver { pane.sayHint(driver) }
             pane.sql.dialect = pane.driver?.dialect
             pane.sayStatus(pane.driver == nil ? "Unavailable" : "Not connected")
             pane.onTitleChange?()
@@ -1383,6 +1514,7 @@ final class QueryPane: NSObject, Pane {
                 }
             }
             pane.clearErrorMark()
+            pane.forgetMissing()
             pane.schema = name
             pane.sessionSchema = name
         }
@@ -1396,6 +1528,7 @@ final class QueryPane: NSObject, Pane {
         sessionSchema = nil
         lastRun = nil
         forgetNames()
+        forgetMissing()
     }
 
     // MARK: Disconnecting
@@ -1822,10 +1955,12 @@ final class TargetPicker: NSPopUpButton, NSMenuDelegate {
 
     /// Shows a choice by its id, listed or not, or the placeholder for none.
     /// The note is a line that cannot be chosen, such as why there are no more.
-    func show(_ id: String?, placeholder: String, choices: [Choice], note: String? = nil) {
-        let current =
+    /// One that `isMissing` on the server says so, and cannot be chosen either.
+    func show(_ id: String?, placeholder: String, choices: [Choice], note: String? = nil, isMissing: Bool = false) {
+        var current =
             id.map { id in choices.first { $0.id == id } ?? choice(id) }
             ?? Choice(id: "", title: placeholder, icon: icon, color: color)
+        if isMissing { current.title += " (missing)" }
         if let shown, shown.current == current, shown.choices == choices, shown.note == note {
             // A choice just made may have been turned down.
             select(itemArray.first { $0.representedObject as? String == current.id })
@@ -1843,7 +1978,7 @@ final class TargetPicker: NSPopUpButton, NSMenuDelegate {
         }
         if !choices.contains(current) {
             add(current)
-            if id == nil { lastItem?.isEnabled = false }
+            if id == nil || isMissing { lastItem?.isEnabled = false }
         }
         choices.forEach(add)
         if let note {
