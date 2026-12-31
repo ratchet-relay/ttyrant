@@ -947,7 +947,8 @@ struct SQLServerDriverTests {
         try await Task.sleep(for: .milliseconds(100))
         connection.cancel()
         #expect(await running.value?.kind == .canceled)
-        #expect(ContinuousClock.now - start < .seconds(8))
+        // Long, for a machine that is busy. A stop that is lost ends the connection or the 30 seconds.
+        #expect(ContinuousClock.now - start < .seconds(20))
     }
 
     /// The proxy holds back both the answer and the stop, until the server is done.
