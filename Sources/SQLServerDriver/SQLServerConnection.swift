@@ -411,16 +411,6 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    private static func notYet(_ what: String) -> DatabaseError {
-        DatabaseError(kind: .query, message: "\(what) not available for SQL Server yet.")
-    }
-    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
-        throw Self.notYet("Exporting a table's structure with its rows is")
-    }
-    func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
-        throw Self.notYet("Duplicating a table is")
-    }
-
     /// Runs one batch of the driver's own, which only reads, and gives its results that have columns. It runs in a scope of its own, so
     /// that what it sets ends with it.
     func read(_ sql: String) async throws -> [QueryResult] {

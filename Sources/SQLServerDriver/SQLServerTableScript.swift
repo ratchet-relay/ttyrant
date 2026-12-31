@@ -40,6 +40,9 @@ struct SQLServerScript {
         add("EXEC sys.sp_addextendedproperty N'MS_Description', \(text(comment)), " + levels.map { "'\($0.kind)', \(text($0.name))" }.joined(separator: ", "))
     }
 
+    /// Has the next statement start a batch.
+    mutating func endBatch() { isOpen = false }
+
     mutating func add(note: String) {
         let line = "-- " + note + "\n"
         if batches.isEmpty { batches.append(line) } else { batches[batches.count - 1] += "\n" + line }
@@ -70,7 +73,7 @@ struct SQLServerScript {
 
 /// Writes a table, or what belongs to a view, from the catalog.
 struct SQLServerTableWriter {
-    private let parts: SQLServerConnection.Parts
+    let parts: SQLServerConnection.Parts
     private let name: String
 
     init(_ parts: SQLServerConnection.Parts) {
@@ -82,7 +85,17 @@ struct SQLServerTableWriter {
     private static func quoted(_ name: String?) -> String { SQLServerConnection.bracketed(name ?? "") }
     private static func isOn(_ record: Record, _ key: String) -> Bool { record[key] == "1" }
 
-    private var isInMemory: Bool { Self.isOn(parts.table, "is_memory_optimized") }
+    var isInMemory: Bool { Self.isOn(parts.table, "is_memory_optimized") }
+    var isExternal: Bool { Self.isOn(parts.table, "is_external") }
+    var isEdge: Bool { Self.isOn(parts.table, "is_edge") }
+
+    /// Those that a copy's rows are given values for, as SQL. A set of sparse columns has the values of the others.
+    var columnsToCopy: [String] {
+        (isEdge ? ["$from_id", "$to_id"] : []) + parts.ownColumns.filter {
+            $0["computed_definition"] == nil && $0["type_name"] != "timestamp" && ["0", nil].contains($0["generated_always_type"])
+                && !Self.isOn($0, "is_column_set")
+        }.map { Self.quoted($0["name"]) }
+    }
 
     /// Without the parentheses the server puts around every expression: `((0))` is `0`.
     static func bare(_ expression: String) -> String {
@@ -372,7 +385,9 @@ struct SQLServerTableWriter {
     }
 
     /// What the table has that is not written, for the reader of its DDL to know.
-    var leftOut: [String] {
+    var leftOut: [String] { leftOut(withCompression: true) }
+
+    func leftOut(withCompression: Bool) -> [String] {
         var notes: [String] = []
         if parts.about["sees_all"] == "0" { notes.append("This login may not see all of this definition. Parts of it can be missing.") }
         for column in parts.ownColumns where Self.isOn(column, "type_is_hidden") {
@@ -381,7 +396,7 @@ struct SQLServerTableWriter {
         for index in plainIndexes where !isWritten(index) {
             notes.append("Not written: the \((index["type_desc"] ?? "").lowercased()) index \(index["name"] ?? "").")
         }
-        for index in parts.indexes where index["compression"] != index["most_compression"] {
+        for index in parts.indexes where withCompression && index["compression"] != index["most_compression"] {
             notes.append("Not written: the compression of \(index["name"].map { "the index \($0)" } ?? "the table"), which differs between its partitions.")
         }
         for key in parts.foreignKeys where reference(key) == nil {
@@ -426,10 +441,15 @@ struct SQLServerTableWriter {
 
     var script: String {
         var script = SQLServerScript()
-        script.add(tableStatement)
-        if let escalation = parts.table["lock_escalation_desc"], escalation != "TABLE" { script.add("ALTER TABLE \(name) SET (LOCK_ESCALATION = \(escalation))") }
+        addTable(to: &script)
         addRest(to: &script)
         return script.text
+    }
+
+    /// The table with its columns and keys.
+    func addTable(to script: inout SQLServerScript) {
+        script.add(tableStatement)
+        if let escalation = parts.table["lock_escalation_desc"], escalation != "TABLE" { script.add("ALTER TABLE \(name) SET (LOCK_ESCALATION = \(escalation))") }
     }
 
     /// The indexes, the constraints that are added later, the comments and the triggers: for a view as well, which has some of them.

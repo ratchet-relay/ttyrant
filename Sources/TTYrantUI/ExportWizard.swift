@@ -269,11 +269,14 @@ final class ExportWizardModel {
             table: insertTable.trimmingCharacters(in: .whitespacesAndNewlines), rowsPerStatement: rowsPerStatement,
             driver: driver)
         var rows: String?
+        var around = TableScriptAroundRows(before: "")
         if let table {
+            around = try await table.includesStructure
+                ? connection.ddlAroundRows(of: table.object) : connection.scriptAroundRows(of: table.object, into: style.table)
             let name = QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
             let refused = try await connection.columnsRefusingValues(in: name) ?? []
             let columns = try await connection.describe(table.object).columns.filter {
-                if case .expression? = $0.generation { false } else { !refused.contains($0.name) }
+                if case .expression? = $0.generation { false } else { !refused.contains($0.name) && !around.omitted.contains($0.name) }
             }
             guard !columns.isEmpty else {
                 throw ExportFailure(message: "“\(table.object.name)” has no column an INSERT can give a value.")
@@ -281,27 +284,28 @@ final class ExportWizardModel {
             style.overridesIdentity = columns.contains { $0.generation == .identity(always: true) }
             let selected = columns.map { column in
                 let name = driver.dialect.identifier(column.name)
+                if let value = driver.writtenValue(of: name, type: column.type) {
+                    style.written.insert(column.name)
+                    return "\(value) AS \(name)"
+                }
                 let value = driver.wholeValue(of: name, type: column.type)
                 return value == name ? name : "\(value) AS \(name)"
             }
-            rows = "SELECT \(selected.joined(separator: ", ")) FROM \(name)"
+            rows = "SELECT \(selected.joined(separator: ", ")) FROM \(name)\(around.hint)"
         }
         // A table's own query, above, has left them out already.
         if table == nil { style.refused = try await connection.columnsRefusingValues(in: style.table).map { Set($0.map { $0.lowercased() }) } }
         writer?.inserts = style
         try writer?.write(script: session.opening)
-        if let table, table.includesStructure {
-            let script = try await connection.ddlAroundRows(of: table.object)
-            try writer?.write(script: script.before)
-            afterRows = script.after
-        }
+        try writer?.write(script: around.before)
+        afterRows = around.after
         return rows
     }
 
     private func endScript(on connection: any DatabaseConnection) async throws {
         try writer?.write(script: driver.insertSession(copyingTable: table != nil).closing)
-        guard let table, table.includesStructure else { return }
         try writer?.write(script: afterRows)
+        guard let table, table.includesStructure else { return }
         try writer?.write(script: try await connection.counters(of: table.object))
     }
 

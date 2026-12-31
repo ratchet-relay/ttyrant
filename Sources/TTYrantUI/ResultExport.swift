@@ -158,6 +158,8 @@ struct InsertStyle {
     var driver: any DatabaseDriver
     /// The table's columns that take no value, in lower case; nil when they are not known.
     var refused: Set<String>?
+    /// The columns whose values the server has written as SQL already.
+    var written: Set<String> = []
 
     /// Whether an INSERT gives this one a value. The result knows only of the table it came from, which can be another.
     func writes(_ column: QueryResult.Column) -> Bool {
@@ -179,7 +181,9 @@ struct InsertStyle {
     }
 
     func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
-        "(" + zip(row, columns).filter { writes($1) }.map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
+        "(" + zip(row, columns).filter { writes($1) }.map { value, column in
+            written.contains(column.name) ? value ?? "NULL" : driver.literal(value, type: column.typeName)
+        }.joined(separator: ", ") + ")"
     }
 }
 

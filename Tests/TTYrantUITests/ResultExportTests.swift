@@ -222,6 +222,15 @@ import Testing
         #expect(style.head(columns) == "INSERT INTO t (r) VALUES\n" && style.values(["1", "0x01"], columns: columns) == "(0x01)")
     }
 
+    /// What the server wrote as SQL is not put in quotes again.
+    @Test func aValueWrittenByTheServerStaysAsItIs() {
+        let columns: [QueryResult.Column] = [.init(name: "v", typeName: "nvarchar(max)"), .init(name: "n", typeName: "nvarchar(9)")]
+        var style = InsertStyle(table: "t", driver: SQLServerDriver())
+        style.written = ["v"]
+        #expect(style.values(["CAST(1 AS int)", "a"], columns: columns) == "(CAST(1 AS int), N'a')")
+        #expect(style.values([nil, nil], columns: columns) == "(NULL, NULL)")
+    }
+
     @Test func aNameOrAStringAtTheEndIsAPartOfTheQuery() {
         for (dialect, sql) in [
             (SQLDialect.sqlServer, "select * from [dbo].[Orders]"), (.sqlServer, "select * from t where region = 'EU'"),
