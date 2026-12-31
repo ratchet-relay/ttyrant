@@ -12,8 +12,6 @@ name: Cache
 on:
   push:
     branches: [main]
-  # Temporary: to try it before it is on main.
-  pull_request:
   workflow_dispatch:
 
 permissions:
