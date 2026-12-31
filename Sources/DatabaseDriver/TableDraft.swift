@@ -87,18 +87,22 @@ public struct TableScript: Equatable, Sendable {
     public var isAtomic: Bool
     /// What starts the transaction of an atomic one: the dialect's `transactionStart`.
     public var start: String
+    /// What ends each statement. A server that takes a script in batches and goes on after an error needs each to
+    /// be one of its own, so that nothing after a failed one is sent, the `COMMIT` least of all.
+    public var end: String
 
-    public init(statements: [String], isAtomic: Bool, start: String = "BEGIN") {
+    public init(statements: [String], isAtomic: Bool, start: String = "BEGIN", end: String = ";\n") {
         self.statements = statements
         self.isAtomic = isAtomic
         self.start = start
+        self.end = end
     }
 
     /// The whole of it, to read and to run: in a transaction where it is
     /// atomic. When that fails, the transaction is still to be rolled back.
     public var sql: String {
         guard !statements.isEmpty else { return "" }
-        return (isAtomic ? [start] + statements + ["COMMIT"] : statements).map { $0 + ";\n" }.joined()
+        return (isAtomic ? [start] + statements + ["COMMIT"] : statements).map { $0 + end }.joined()
     }
 }
 
@@ -117,7 +121,11 @@ extension TableDescription.Column: TablePart {
     public mutating func renameColumns(_ names: [String: String], in table: CatalogObject) {
         name = names[name] ?? name
     }
-    public var compared: Self { self }
+    public var compared: Self {
+        var part = self
+        part.defaultName = nil
+        return part
+    }
 }
 
 extension TableDescription.Key: TablePart {
@@ -187,6 +195,11 @@ public struct TableChanges: Sendable {
         /// For a column, its own name is the old one.
         public var old: Part
         public var new: Part
+
+        package init(old: Part, new: Part) {
+            self.old = old
+            self.new = new
+        }
 
         public var isRenamed: Bool { old.name != new.name }
         /// Whether these differ in more than what `ignoring` makes the same.

@@ -6,8 +6,14 @@ public struct TableMaintenance: Equatable, Sendable {
     /// Which kind of it this is, where there are several: those that share a
     /// name are offered together.
     public var variant: String?
+    /// What of the table it is done to, as the menu says it: `Table`, or `Indexes`.
+    public var object: String
     /// The statement up to the table's name.
     public var statement: String
+    /// What comes after the name.
+    public var end: String
+    /// Whether the statement takes the name as a string.
+    public var quotesName: Bool
     /// What to tell the user before it runs, for one that keeps others from
     /// the table meanwhile; nil for one that runs without asking.
     public var warning: String?
@@ -15,17 +21,23 @@ public struct TableMaintenance: Equatable, Sendable {
     public var takesForeignTables: Bool
 
     public init(
-        _ name: String, variant: String? = nil, statement: String, warning: String? = nil, takesForeignTables: Bool = false
+        _ name: String, variant: String? = nil, object: String = "Table", statement: String, end: String = "",
+        quotesName: Bool = false, warning: String? = nil, takesForeignTables: Bool = false
     ) {
         self.name = name
         self.variant = variant
+        self.object = object
         self.statement = statement
+        self.end = end
+        self.quotesName = quotesName
         self.warning = warning
         self.takesForeignTables = takesForeignTables
     }
 
     /// The whole statement, for a table named as the database reads it.
-    public func sql(_ table: String) -> String { "\(statement) \(table)" }
+    public func sql(_ table: String) -> String {
+        statement + (statement.hasSuffix("(") ? "" : " ") + (quotesName ? "N'" + table.escaping(["'": "''"]) + "'" : table) + end
+    }
 }
 
 /// Something a server said while it ran a statement.

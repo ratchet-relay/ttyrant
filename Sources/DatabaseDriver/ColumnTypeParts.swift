@@ -14,9 +14,14 @@ public struct ColumnTypeParts: Equatable, Sendable {
         self.decimals = decimals
     }
 
+    /// Whether it is as long as can be, as SQL Server's `nvarchar(max)`. That is a part of the name, and a length takes its place.
+    public var isMax: Bool { name.lowercased().hasSuffix(Self.max) }
+    private static let max = "(max)"
+
     /// The type as SQL.
     public var type: String {
         guard let length else { return name }
+        let name = isMax ? String(name.dropLast(Self.max.count)) : name
         let numbers = "(\(length)" + (decimals.map { ",\($0)" } ?? "") + ")"
         // `bit(5)[]`, `decimal(5) unsigned`, `time(5) with time zone`; otherwise they come last.
         let isMarked = [" unsigned", " zerofill", " time zone"].contains { name.contains($0) }
@@ -73,7 +78,7 @@ extension DriverCapabilities {
     /// the same for both. Numbers in what was typed are taken as they are.
     public func parts(_ parts: ColumnTypeParts, renamed text: String) -> ColumnTypeParts {
         var new = self.parts(of: text)
-        guard new.length == nil else { return new }
+        guard new.length == nil, !new.isMax else { return new }
         let isAlike = new.base == parts.base || typesWithLength.contains { $0.contains(new.base) && $0.contains(parts.base) }
         guard isAlike, let length = parts.length else {
             new.length = neededLengths[new.name.lowercased()]

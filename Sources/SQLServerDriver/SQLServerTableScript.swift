@@ -15,12 +15,17 @@ struct SQLServerScript {
     }
 
     /// A module keeps the two settings it was made with, so it is made again with them where they are not the usual ones.
+    static func settings(_ module: [String: String]) -> [TableDescription.Trigger.Setting] {
+        [("ANSI_NULLS", "uses_ansi_nulls"), ("QUOTED_IDENTIFIER", "uses_quoted_identifier")].filter { module[$0.1] == "0" }
+            .map { .init(before: "SET \($0.0) OFF", after: "SET \($0.0) ON") }
+    }
+
     mutating func add(module definition: String, _ settings: [String: String]) {
-        let unusual = [("ANSI_NULLS", "uses_ansi_nulls"), ("QUOTED_IDENTIFIER", "uses_quoted_identifier")].filter { settings[$0.1] == "0" }.map(\.0)
-        if !unusual.isEmpty { batches.append(unusual.map { "SET \($0) OFF;\n" }.joined()) }
+        let unusual = Self.settings(settings)
+        if !unusual.isEmpty { batches.append(unusual.map { $0.before + ";\n" }.joined()) }
         // Its own last line can be a comment, and the server keeps the line ends it came with.
         batches.append(definition.trimmingCharacters(in: .whitespacesAndNewlines) + "\n")
-        if !unusual.isEmpty { batches.append(unusual.map { "SET \($0) ON;\n" }.joined()) }
+        if !unusual.isEmpty { batches.append(unusual.map { $0.after + ";\n" }.joined()) }
         isOpen = !unusual.isEmpty
     }
 
@@ -463,11 +468,12 @@ struct SQLServerTableWriter {
             return .init(
                 name: key["name"] ?? "", columns: columns.compactMap { $0["name"] }, referencedSchema: key["schema_name"],
                 referencedTable: key["table_name"] ?? "", referencedColumns: columns.compactMap { $0["referenced"] }, onDelete: action("on_delete"),
-                onUpdate: action("on_update"), definition: definition, comment: key["comment"])
+                onUpdate: action("on_update"), isEnforced: !Self.isOn(key, "is_disabled"), definition: definition, comment: key["comment"])
         }
         description.indexes = ownIndexes.map { index in
             let isColumnstore = [.columnstore, .clusteredColumnstore].contains(kind(index))
             let ordered = isColumnstore ? [] : keys(of: index)
+            let end = (options(index) + space(index)).trimmingCharacters(in: .whitespaces)
             return .init(
                 name: index["name"] ?? "",
                 parts: (ordered.isEmpty ? columns(of: index).filter { !Self.isOn($0, "is_included_column") || isColumnstore } : ordered).map {
@@ -476,10 +482,12 @@ struct SQLServerTableWriter {
                 includedColumns: isColumnstore ? [] : included(in: index).compactMap { $0["name"] }, isUnique: Self.isOn(index, "is_unique"),
                 method: (index["type_desc"] ?? "").lowercased(), predicate: index["filter_definition"].map(Self.bare),
                 constraint: index["constraint_name"], comment: index["comment"], definition: isInMemory ? inline(index) : statement(index),
+                attributes: end.isEmpty ? nil : end,
                 isInUse: !Self.isOn(index, "is_disabled"))
         }
         description.triggers = parts.triggers.map {
-            .init(name: $0["name"] ?? "", definition: named(trigger: $0).text ?? "", isEnabled: !Self.isOn($0, "is_disabled"), comment: $0["comment"])
+            .init(name: $0["name"] ?? "", definition: named(trigger: $0).text ?? "", isEnabled: !Self.isOn($0, "is_disabled"),
+                settings: SQLServerScript.settings($0), comment: $0["comment"])
         }
         description.comment = parts.about["comment"]
         if let first = parts.indexes.first(where: { ["0", "1"].contains($0["index_id"]) }), let space = first["space_name"] {
@@ -497,6 +505,6 @@ struct SQLServerTableWriter {
         return .init(
             name: column["name"] ?? "", type: type(column), isNullable: Self.isOn(column, "is_nullable"),
             defaultValue: column["default_definition"].map(Self.bare), generation: generation, collation: collation(column), comment: column["comment"],
-            attributes: attributes.isEmpty ? nil : attributes)
+            attributes: attributes.isEmpty ? nil : attributes, defaultName: column["default_name"])
     }
 }

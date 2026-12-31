@@ -44,9 +44,42 @@ public struct SQLServerDriver: DatabaseDriver {
     public var dialect: SQLDialect { .sqlServer }
     public var capabilities: DriverCapabilities {
         DriverCapabilities(
-            hasTransactionalDDL: true, canDisableTriggers: true, hasTriggerComments: true,
+            hasTransactionalDDL: true, canDesignTables: true,
+            identityTypes: ["tinyint", "smallint", "int", "bigint", "decimal", "numeric"],
+            collatedTypes: ["char", "varchar", "nchar", "nvarchar", "text", "ntext"],
+            columnTypes: [
+                "int", "bigint", "nvarchar(255)", "nvarchar(max)", "bit", "datetime2", "date", "decimal(18,2)", "uniqueidentifier",
+                "varchar(255)", "varchar(max)", "smallint", "tinyint", "float", "real", "datetimeoffset", "time", "money", "varbinary(max)",
+                "datetime",
+            ],
+            otherColumnTypes: [
+                "numeric", "char", "nchar", "varbinary", "binary", "smalldatetime", "smallmoney", "rowversion", "xml", "geography", "geometry",
+                "hierarchyid", "sql_variant", "text", "ntext", "image",
+            ],
+            neededLengths: ["varchar": 255, "nvarchar": 255, "varbinary": 255, "char": 1, "nchar": 1, "binary": 1],
+            typesNeedingLength: ["varchar", "nvarchar", "varbinary", "char", "nchar", "binary", "decimal", "numeric"],
+            typeAliases: ["integer": "int", "dec": "decimal", "timestamp": "rowversion"],
+            typesWithLength: [
+                ["char", "varchar", "nchar", "nvarchar"], ["binary", "varbinary"], ["decimal", "numeric"], ["datetime2", "datetimeoffset", "time"], ["vector"],
+            ],
+            typesWithDecimals: ["decimal", "numeric"], foreignKeyActions: ["NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"],
+            indexMethods: ["nonclustered", "clustered", "nonclustered columnstore"], orderedIndexMethods: ["nonclustered", "clustered"],
+            // It refuses a value too, but for a session that asks to give one.
+            hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, maintenance: Self.maintenance,
             databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
     }
+
+    private static let maintenance: [TableMaintenance] = [
+        .init(
+            "Rebuild", object: "Indexes", statement: "ALTER INDEX ALL ON", end: " REBUILD",
+            warning: """
+                Nothing can write to the table until it is done, and most queries that read it have to wait too. Each index is written anew, \
+                which needs room on the server's disk for a second copy. One that is disabled is enabled by it.
+                """),
+        .init("Reorganize", object: "Indexes", statement: "ALTER INDEX ALL ON", end: " REORGANIZE"),
+        .init("Update", object: "Statistics", statement: "UPDATE STATISTICS"),
+        .init("Check", statement: "DBCC CHECKTABLE (", end: ")", quotesName: true),
+    ]
     public var urlSchemes: [String] { ["sqlserver", "mssql"] }
     public var defaultPort: Int? { 1433 }
     public var databaseField: String? { "database" }

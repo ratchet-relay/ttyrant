@@ -519,9 +519,8 @@ final class TableDesignModel {
 
     // MARK: Indexes
 
-    /// Whether an index of a method keeps its columns in order: only such a
-    /// one can be unique, or have a column descending.
-    static func isOrdered(_ method: String) -> Bool { method == "btree" }
+    /// Whether an index of a method keeps its columns in order.
+    func isOrdered(_ method: String) -> Bool { capabilities.orderedIndexMethods.contains(method) }
 
     func addIndex() {
         guard phase == .ready, !isHalfApplied else { return }
@@ -597,7 +596,7 @@ final class TableDesignModel {
                 DesignChoice(title: method, isPicked: method == value.method) {
                     guard var value = self.design[index: id], value.method != method else { return }
                     value.method = method
-                    if !Self.isOrdered(method) {
+                    if !self.isOrdered(method) {
                         value.isUnique = false
                         for place in value.parts.indices { value.parts[place].isDescending = false }
                     }
@@ -619,7 +618,7 @@ final class TableDesignModel {
                 let isIn = rest.count != value.parts.count
                 return DesignChoice(title: title(part), isPicked: isIn, pick: set(isIn ? rest : value.parts + [part]))
             }
-            guard Self.isOrdered(value.method) else { return all }
+            guard isOrdered(value.method) else { return all }
             return all + value.parts.indices.map { place in
                 var parts = value.parts
                 parts[place].isDescending.toggle()
@@ -645,8 +644,7 @@ final class TableDesignModel {
         let schema = driver?.hasSchemas == true ? place.schema.map { quote($0) + "." } ?? "" : ""
         let table = schema + quote(design.table.name.isEmpty ? "table_name" : design.table.name)
         guard capabilities.triggersRunFunctions else {
-            return .init(
-                name: name, definition: "CREATE TRIGGER \(quote(name)) BEFORE INSERT ON \(table) FOR EACH ROW\nBEGIN\nEND")
+            return .init(name: name, definition: driver?.template(creatingTrigger: schema + quote(name), on: table) ?? "")
         }
         let function = schema + quote(name)
         return .init(
@@ -962,7 +960,8 @@ final class TableDesignModel {
             return switch source {
             case .plain, .stored: true
             case .virtual: choices.computesOnRead
-            case .identityAlways, .identityByDefault: capabilities.identityTypes.contains(base)
+            case .identityAlways: capabilities.hasIdentityAlways && capabilities.identityTypes.contains(base)
+            case .identityByDefault: capabilities.identityTypes.contains(base)
             case .autoIncrement: capabilities.autoIncrementTypes.contains(base)
             }
         }
@@ -1015,7 +1014,7 @@ final class TableDesignModel {
         let draft = try design.draft()
         for row in design.rows where !row.isDropped {
             let parts = capabilities.parts(of: row.column.type)
-            guard parts.length == nil, capabilities.typesNeedingLength.contains(parts.base) else { continue }
+            guard parts.length == nil, !parts.isMax, capabilities.typesNeedingLength.contains(parts.base) else { continue }
             throw DatabaseError(kind: .query, message: "The column \(row.column.name) needs a length: it is \(parts.name).")
         }
         return draft

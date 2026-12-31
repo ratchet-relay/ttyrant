@@ -51,6 +51,9 @@ public protocol DatabaseDriver: Sendable {
     /// Nil for a kind there is none for.
     func template(creating kind: CatalogObject.Kind, named name: String) -> String?
 
+    /// A `CREATE TRIGGER` statement for the user to fill in, where a trigger has a body of its own. Both names are SQL.
+    func template(creatingTrigger name: String, on table: String) -> String
+
     /// The statements that make a new table, or turn one there is into what
     /// the draft says. Throws for what cannot be done, or not without losing
     /// something: what the database itself refuses is for it to say.
@@ -115,6 +118,9 @@ extension DatabaseDriver {
     public func isSystemDatabase(_ name: String) -> Bool { false }
     public var capabilities: DriverCapabilities { DriverCapabilities() }
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? { nil }
+    public func template(creatingTrigger name: String, on table: String) -> String {
+        "CREATE TRIGGER \(name) BEFORE INSERT ON \(table) FOR EACH ROW\nBEGIN\nEND"
+    }
     public func script(for draft: TableDraft) throws -> TableScript {
         throw DatabaseError(kind: .query, message: "\(name) tables cannot be designed here.")
     }

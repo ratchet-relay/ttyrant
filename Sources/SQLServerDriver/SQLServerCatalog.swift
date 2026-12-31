@@ -88,6 +88,15 @@ extension SQLServerConnection {
         return ["collation": names.compactMap { $0[0].map { .init($0) } }]
     }
 
+    /// A database with one filegroup leaves nothing to choose.
+    func columnChoices() async throws -> ColumnChoices {
+        let collations = try await databaseChoices()["collation"] ?? []
+        let groups = try await read("select name from sys.filegroups where type = 'FG' order by name").first?.rows.compactMap { $0[0] } ?? []
+        return ColumnChoices(
+            collations: collations.map { .init(name: $0.name, sql: $0.name) },
+            tableOptions: groups.count < 2 ? [] : [.init(id: "filegroup", label: "Filegroup", values: groups.map { .init($0) })])
+    }
+
     // MARK: Asking
 
     /// The type of a column or a parameter `c`: a user's own type is there only for a login with a right on it. For another, `b` has the

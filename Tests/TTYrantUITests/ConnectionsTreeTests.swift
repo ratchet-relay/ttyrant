@@ -525,11 +525,12 @@ private func waitFor(_ condition: () -> Bool) async {
             .init("Vacuum", variant: "Plain", statement: "VACUUM"),
             .init("Vacuum", variant: "Full", statement: "VACUUM FULL", warning: "It waits."),
             .init("Reindex", statement: "REINDEX TABLE", warning: "It waits."),
+            .init("Update", object: "Statistics", statement: "UPDATE STATISTICS"),
         ]))
         let model = await openModel(driver)
         let id = "a/app/shop/Tables/orders"
         #expect(try menu(id, in: model).contains {
-            $0.hasSuffix("Maintenance [Analyze Table, Vacuum Table [Plain, Full…], Reindex Table…]")
+            $0.hasSuffix("Maintenance [Analyze Table, Vacuum Table [Plain, Full…], Reindex Table…, Update Statistics]")
         })
         var done: [String] = []
         model.onMaintainTable = { done.append("\($1 ?? "") \($2.schema ?? "") \($2.name) \($3.statement)") }
@@ -546,6 +547,7 @@ private func waitFor(_ condition: () -> Bool) async {
         run(maintain)
         #expect(done == [
             "app shop orders ANALYZE", "app shop orders VACUUM", "app shop orders VACUUM FULL", "app shop orders REINDEX TABLE",
+            "app shop orders UPDATE STATISTICS",
         ])
         #expect(model.maintenance(of: CatalogObject(kind: .foreignTable, name: "far"), on: "a").map(\.name) == ["Analyze"])
     }
