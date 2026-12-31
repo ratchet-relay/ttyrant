@@ -239,6 +239,8 @@ public struct ShellIntegration: Sendable {
         environment["CLAUDECODE"] = nil
         // The same, for one in the background.
         environment["CLAUDE_JOB_DIR"] = nil
+        // The Task Manager would take what the panes run for that session's.
+        environment["CLAUDE_CODE_SESSION_ID"] = nil
         guard isInstalled else { return environment }
 
         environment["TTYRANT_SHELL_DIR"] = root.path

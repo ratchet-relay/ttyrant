@@ -3,6 +3,7 @@ import os
 import PluginKit
 import Testing
 @testable import PluginHost
+import TTYrantKit
 
 /// The test plugin under a supervisor, with folders of its own.
 private final class Watched: Sendable {
