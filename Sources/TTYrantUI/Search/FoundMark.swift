@@ -50,10 +50,9 @@ final class FoundMark: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let accent = NSColor.part(.accent)
         let line = NSBezierPath(roundedRect: bounds.insetBy(dx: 2.5, dy: 2.5), xRadius: 6, yRadius: 6)
         line.lineWidth = 3
-        accent.setStroke()
+        NSColor.part(.accent, on: .center).setStroke()
         line.stroke()
 
         let style = NSMutableParagraphStyle()
@@ -74,7 +73,7 @@ final class FoundMark: NSView {
         let shape = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
         NSColor.part(.tabBar).setFill()
         shape.fill()
-        accent.setStroke()
+        NSColor.part(.accent).setStroke()
         shape.stroke()
         text.draw(with: box.insetBy(dx: 14, dy: 8), options: [.usesLineFragmentOrigin])
     }

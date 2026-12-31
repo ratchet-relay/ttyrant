@@ -408,7 +408,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func showBadge() {
         let attention = app?.agents.roster.attention ?? [:]
         area.setBadge(
-            attention.count, color: (attention.values.max() ?? .unread).color, panel: Self.agentsPanel)
+            attention.count, color: .part((attention.values.max() ?? .unread).part, on: .border), panel: Self.agentsPanel)
     }
 
     /// What closing the window would cut short.

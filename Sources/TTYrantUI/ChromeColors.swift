@@ -46,7 +46,7 @@ final class ChromeColors {
         isLight = colors.background(of: .panel).isLight
         var parts: [ThemeSurface: [ThemePart: PartColor]] = [:]
         for surface in ThemeSurface.allCases {
-            for part in ThemePart.allCases { parts[surface, default: [:]][part] = colors.color(of: part, on: surface) }
+            for part in ThemePart.allCases { parts[surface, default: [:]][part] = colors.drawnColor(of: part, on: surface) }
         }
         self.parts = parts
         rows = [:]
@@ -73,20 +73,6 @@ final class ChromeColors {
     func isLight(on surface: ThemeSurface) -> Bool {
         guard case .row(let fill) = surface, let colors else { return isLight }
         return colors.takesDarkText(onRow: fill)
-    }
-
-    /// The theme's accent color, moved when it could not be told from the
-    /// panels. Nil when it is the system's.
-    var accentToSee: NSColor? { colorToSee(.accent) }
-
-    /// The color of a part, moved toward white or black when it could not be
-    /// told from the panels, as one made for another background may be. Nil
-    /// when it is the system's accent color.
-    func colorToSee(_ part: ThemePart) -> NSColor? {
-        guard let color = color(part).rgb, let colors else { return nil }
-        let text = isLight ? RGB(red: 0, green: 0, blue: 0) : RGB(red: 255, green: 255, blue: 255)
-        let panel = colors.background(of: .panel)
-        return NSColor(hex: (color.contrast(with: panel) >= 3 ? color : color.readable(on: panel, toward: text)).hex)
     }
 
     func color(_ part: ThemePart, on surface: ThemeSurface = .panel) -> PartColor {
@@ -140,11 +126,6 @@ extension Color {
         return color.rgb == nil ? .accentColor.opacity(color.opacity) : Color(nsColor: color.nsColor)
     }
 
-    /// The color of a part in a dialog, where it is text that must be read.
-    @MainActor static func dialogPart(_ part: ThemePart) -> Color {
-        ChromeColors.shared.colorToSee(part).map { Color(nsColor: $0) } ?? .part(part)
-    }
-
     /// Text or an icon on a fill in a part's color.
     @MainActor static func over(_ part: ThemePart, on surface: ThemeSurface = .panel) -> Color {
         Color(nsColor: .over(part, on: surface))
@@ -173,7 +154,7 @@ extension View {
     /// color on the whole view would also reach links, the labels of buttons,
     /// faint fills and what is disabled.
     func accentFills() -> some View {
-        let accent = ChromeColors.shared.accentToSee
+        let accent = ChromeColors.shared.color(.accent).rgb.flatMap { NSColor(hex: $0.hex) }
         return environment(\.fillAccent, accent.map { Color(nsColor: $0) } ?? .accentColor)
             .environment(\.textOverAccent, accent.map { Color(nsColor: $0.textOver) } ?? .white)
             .toggleStyle(AccentToggleStyle())
