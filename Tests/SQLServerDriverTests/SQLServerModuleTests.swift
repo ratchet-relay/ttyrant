@@ -327,7 +327,7 @@ struct SQLServerModuleTests {
             try await save(connection, object(.procedure, "quoted")) { $0.replacingOccurrences(of: "text", with: "other") }
             #expect(try await value(connection, "exec sales.quoted") == "other")
             #expect(try await value(connection, "select a from sales.quoted_view") == "other")
-            #expect(try await value(connection, "select count(*) from sys.sql_modules where uses_quoted_identifier = 0") == "2")
+            #expect(try await value(connection, "select count(*) from sys.sql_modules where uses_quoted_identifier = 0 and object_schema_name(object_id) = 'sales'") == "2")
         }
     }
 
