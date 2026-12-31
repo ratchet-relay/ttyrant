@@ -1,6 +1,6 @@
 --- a/include/freetds/tds.h
 +++ b/include/freetds/tds.h
-@@ -57,6 +57,14 @@
+@@ -57,6 +57,14 @@ typedef struct tds_bcpinfo TDSBCPINFO;
  typedef struct tds_result_info TDSRESULTINFO;
  
  #include <freetds/version.h>
@@ -15,7 +15,23 @@
  #include <freetds/sysdep_private.h>
  #include <freetds/thread.h>
  #include <freetds/bool.h>
-@@ -1185,6 +1193,7 @@
+@@ -524,6 +532,7 @@ typedef struct tds_login
+ 	DSTR user_name;	    	/**< account for login */
+ 	DSTR password;	    	/**< password of account login */
+ 	DSTR new_password;	    	/**< new password to set (TDS 7.2+) */
++	DSTR access_token;	/* Added for TTYrant, 2026-12-30: an Entra ID access token, instead of user and password */
+ 
+ 	DSTR library;	/* Ct-Library, DB-Library,  TDS-Library or ODBC */
+ 	TDS_TINYINT encryption_level;
+@@ -561,6 +570,7 @@ typedef struct tds_login
+ 	uint8_t enable_tls_v1_1:1;
+ 	uint8_t enable_tls_v1_1_specified:1;
+ 	uint8_t server_is_valid:1;
++	uint8_t fedauth_echo:1;	/* Added for TTYrant, 2026-12-30: what the server answered to FEDAUTHREQUIRED, which the login repeats */
+ } TDSLOGIN;
+ 
+ typedef struct tds_headers
+@@ -1185,6 +1195,7 @@ struct tds_connection
  	 */
  	uint8_t unicharsize;
  
@@ -23,7 +39,7 @@
  	void *tls_session;
  #if defined(HAVE_GNUTLS)
  	void *tls_credentials;
-@@ -1292,6 +1301,7 @@
+@@ -1292,6 +1303,7 @@ struct tds_socket
  	TDS_STATE state;
  
  	TDS_INT query_timeout;
@@ -33,7 +49,7 @@
  	TDSDYNAMIC *cur_dyn;		/**< dynamic structure in use */
 --- a/include/freetds/utils/path.h
 +++ b/include/freetds/utils/path.h
-@@ -45,7 +45,10 @@
+@@ -45,7 +45,10 @@ tds_dir_char *tds_dir_from_cstr(const char *path);
  #define TDS_SDIR_SEPARATOR "/"
  typedef char tds_dir_char;
  
@@ -47,13 +63,14 @@
  #define tds_dir_len strlen
 --- a/include/sybdb.h
 +++ b/include/sybdb.h
-@@ -1248,6 +1248,12 @@
+@@ -1248,6 +1248,13 @@ RETCODE dbsetlbool(LOGINREC * login, int value, int which);
  RETCODE dbsetlshort(LOGINREC * login, int value, int which);
  RETCODE dbsetllong(LOGINREC * login, long value, int which);
  RETCODE dbsetlversion (LOGINREC * login, BYTE version);
 +/* Added for TTYrant, 2026-12-29; see dblib.c. */
 +RETCODE dbsetlcafile(LOGINREC * login, const char *path);
 +RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
++RETCODE dbsetlaccesstoken(LOGINREC * login, const char *token);
 +RETCODE dbrequestcancel(DBPROCESS * dbproc);
 +DBINT dbdonecommand(DBPROCESS * dbproc);
 +DBBOOL dbcolhidden(DBPROCESS * dbproc, int column);
@@ -62,7 +79,7 @@
  #define DBSETLHOST(x,y)		dbsetlname((x), (y), DBSETHOST)
 --- a/src/dblib/dblib.c
 +++ b/src/dblib/dblib.c
-@@ -1843,6 +1843,10 @@
+@@ -1843,6 +1843,10 @@ _dbresults(DBPROCESS * dbproc)
  				case _DB_RES_RESULTSET_EMPTY:
  				case _DB_RES_RESULTSET_ROWS:
  					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
@@ -73,7 +90,7 @@
  					return SUCCEED;
  					break;
  				default:
-@@ -1860,10 +1864,18 @@
+@@ -1860,10 +1864,18 @@ _dbresults(DBPROCESS * dbproc)
  				case _DB_RES_INIT:  
  				case _DB_RES_NEXT_RESULT: 
  					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
@@ -92,7 +109,7 @@
  					return SUCCEED;
  					break;
  				case _DB_RES_NO_MORE_RESULTS:
-@@ -2182,14 +2194,18 @@
+@@ -2182,14 +2194,18 @@ dbnextrow(DBPROCESS * dbproc)
  
  	} else {
  		const int mask = TDS_STOPAT_ROWFMT|TDS_RETURN_DONE|TDS_RETURN_ROW|TDS_RETURN_COMPUTE;
@@ -115,7 +132,7 @@
  			if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
  				if (res_type == TDS_COMPUTE_RESULT)
  					computeid = tds->current_results->computeid;
-@@ -2203,25 +2219,18 @@
+@@ -2203,25 +2219,18 @@ again:
  #endif
  				break;
  			}
@@ -144,7 +161,7 @@
  	}
  
  	if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
-@@ -3462,6 +3471,10 @@
+@@ -3462,6 +3471,10 @@ dbcancel(DBPROCESS * dbproc)
  
  	tds_send_cancel(tds);
  	tds_process_cancel(tds);
@@ -155,7 +172,7 @@
  
  	return SUCCEED;
  }
-@@ -4969,6 +4982,11 @@
+@@ -4969,6 +4982,11 @@ dbsqlok(DBPROCESS * dbproc)
  				return SUCCEED;
  				break;
  			case TDS_DONEINPROC_RESULT:
@@ -167,12 +184,10 @@
  				break;
  			case TDS_DONE_RESULT:
  			case TDS_DONEPROC_RESULT:
-@@ -8414,5 +8432,85 @@
- 	}
- 	exit(EXIT_FAILURE);
+@@ -8416,3 +8434,99 @@ _dblib_report_error(DBPROCESS *dbproc, DBINT msgno, long errnum, int severity, c
  	return rc; /* not reached */
-+}
-+
+ }
+ 
 +/* What follows was added for TTYrant, 2026-12-29. */
 +
 +/**
@@ -189,8 +204,8 @@
 +		return FAIL;
 +	}
 +	return tds_dstr_copy(&login->tds_login->cafile, path ? path : "") ? SUCCEED : FAIL;
- }
- 
++}
++
 +/**
 + * The name the server's certificate has to be for, when the connection goes to
 + * another address than the server's own, as through an SSH tunnel to 127.0.0.1.
@@ -204,6 +219,22 @@
 +		return FAIL;
 +	}
 +	return tds_dstr_copy(&login->tds_login->certificate_host_name, host ? host : "") ? SUCCEED : FAIL;
++}
++
++/**
++ * Signs in with an Entra ID access token instead of a user and a password. It
++ * needs TDS 7.4, "require" or "strict", and a CA file: the connection fails before
++ * the token is sent otherwise.
++ */
++RETCODE
++dbsetlaccesstoken(LOGINREC * login, const char *token)
++{
++	if (login == NULL) {
++		dbperror(NULL, SYBEASNL, 0);
++		return FAIL;
++	}
++	tds_dstr_zero(&login->tds_login->access_token);
++	return tds_dstr_copy(&login->tds_login->access_token, token ? token : "") ? SUCCEED : FAIL;
 +}
 +
 +/**
@@ -255,7 +286,7 @@
 +}
 --- a/src/tds/config.c
 +++ b/src/tds/config.c
-@@ -854,6 +854,17 @@
+@@ -854,6 +854,19 @@ tds_config_login(TDSLOGIN * connection, TDSLOGIN * login)
  	if (res)
  		res = tds_dstr_dup(&connection->new_password, &login->new_password);
  
@@ -269,13 +300,15 @@
 +	}
 +	if (res && !tds_dstr_isempty(&login->certificate_host_name))
 +		res = tds_dstr_dup(&connection->certificate_host_name, &login->certificate_host_name);
++	if (res)
++		res = tds_dstr_dup(&connection->access_token, &login->access_token);
 +
  	return res != NULL;
  }
  
 --- a/src/tds/login.c
 +++ b/src/tds/login.c
-@@ -717,7 +717,9 @@
+@@ -717,7 +717,9 @@ reroute:
  	if (TDS_FAILED(erc) || TDS_FAILED(tds_process_login_tokens(tds))) {
  		tdsdump_log(TDS_DBG_ERROR, "login packet %s\n", TDS_SUCCEED(erc)? "accepted":"rejected");
  		tds_close_socket(tds);
@@ -286,7 +319,7 @@
  		return -TDSEFCON;
  	}
  
-@@ -746,6 +748,13 @@
+@@ -746,6 +748,13 @@ reroute:
  		login->port = login->routing_port;
  		ret = tds_lookup_host_set(tds_dstr_cstr(&login->routing_address), &login->ip_addrs);
  		login->routing_port = 0;
@@ -300,12 +333,10 @@
  		tds_dstr_free(&login->routing_address);
  		if (TDS_FAILED(ret)) {
  			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
-@@ -885,6 +894,15 @@
- {
- 	const size_t buf_len = buf ? strlen(buf) : 0;
+@@ -887,6 +896,15 @@ tds_put_login_string(TDSSOCKET * tds, const char *buf, size_t n)
  	tds_put_buf(tds, (const unsigned char *) buf, n, buf_len);
-+}
-+
+ }
+ 
 +/* Added for TTYrant, 2026-12-29: no login goes out in the clear when encryption is required.
 + * tds71_do_login sees to that, but the older protocols do not come by it, and without a set
 + * version a server that hangs up is tried again with one of them. */
@@ -313,20 +344,32 @@
 +login_needs_tls(const TDSSOCKET * tds, const TDSLOGIN * login)
 +{
 +	return login->encryption_level >= TDS_ENCRYPTION_REQUIRE && !tds->conn->tls_session;
- }
- 
++}
++
  #define tds_put_login_string(tds, buf, n) do { \
-@@ -924,6 +942,9 @@
- 
+ 	TDS_COMPILE_CHECK(range, (n) > 0 && (n) < 256); \
+ 	tds_put_login_string(tds, buf, (n)); \
+@@ -925,6 +943,9 @@ tds_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
  	/* override lservname field for ASA servers */	
  	const char *lservname = getenv("ASA_DATABASE")? getenv("ASA_DATABASE") : tds_dstr_cstr(&login->server_name);
-+
+ 
 +	if (login_needs_tls(tds, login))	/* Added for TTYrant, 2026-12-29 */
 +		return TDS_FAIL;
- 
++
  	if (strchr(tds_dstr_cstr(&login->user_name), '\\') != NULL) {
  		tdsdump_log(TDS_DBG_ERROR, "NT login not supported using TDS 4.x or 5.0\n");
-@@ -1144,6 +1165,9 @@
+ 		return TDS_FAIL;
+@@ -1123,6 +1144,9 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+ 		"\x0a\x01\x00\x00\x00\x01"	/* Enable UTF-8 */
+ 		"\xff";
+ 	size_t ext_len = IS_TDS74_PLUS(tds->conn) ? sizeof(ext_data) - 1 : 0;
++	/* Added for TTYrant, 2026-12-30: it goes as UTF-16, and is ASCII. */
++	const char *token = tds_dstr_cstr(&login->access_token);
++	const size_t token_len = tds_dstr_len(&login->access_token);
+ 
+ 	/* fields */
+ 	enum {
+@@ -1144,10 +1168,20 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
  		size_t pos, len, limit;
  	} data_fields[NUM_DATA_FIELDS], *field;
  
@@ -336,9 +379,110 @@
  	tds->out_flag = TDS7_LOGIN;
  
  	current_pos = packet_size = IS_TDS72_PLUS(tds->conn) ? 86 + 8 : 86;	/* ? */
+ 
++	/* Added for TTYrant, 2026-12-30: with a token there is no other way to sign in. */
++	if (token_len) {
++		if (!ext_len)
++			return TDS_FAIL;
++		/* feature, length, options, length of the token, token */
++		ext_len += 1 + 4 + 1 + 4 + token_len * 2;
++	} else
+ 	/* check ntlm */
+ #ifdef HAVE_SSPI
+ 	if (strchr(user_name, '\\') != NULL || user_name_len == 0) {
+@@ -1194,7 +1228,7 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+ 	/* setup data fields */
+ 	memset(data_fields, 0, sizeof(data_fields));
+ 	SET_FIELD_DSTR(HOST_NAME, login->client_host_name, 128);
+-	if (!tds->conn->authentication) {
++	if (!tds->conn->authentication && !token_len) {	/* Changed for TTYrant, 2026-12-30: the token */
+ 		SET_FIELD_DSTR(USER_NAME, login->user_name, 128);
+ 		SET_FIELD_DSTR(PASSWORD, login->password, 128);
+ 	}
+@@ -1372,8 +1406,18 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+ 	if (tds->conn->authentication)
+ 		tds_put_n(tds, tds->conn->authentication->packet, auth_len);
+ 
++	if (token_len) {	/* Added for TTYrant, 2026-12-30 */
++		size_t i;
++
++		tds_put_byte(tds, 0x02);	/* FEDAUTH */
++		tds_put_int(tds, (TDS_INT) (1 + 4 + token_len * 2));
++		tds_put_byte(tds, (0x01 << 1) | login->fedauth_echo);	/* a security token */
++		tds_put_int(tds, (TDS_INT) (token_len * 2));
++		for (i = 0; i < token_len; ++i)
++			tds_put_smallint(tds, (unsigned char) token[i]);
++	}
+ 	if (ext_len)
+-		tds_put_n(tds, ext_data, ext_len);
++		tds_put_n(tds, ext_data, sizeof(ext_data) - 1);
+ 
+ 	rc = tds_flush_packet(tds);
+ 
+@@ -1433,6 +1477,7 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+ 	unsigned int start_pos = 21;
+ 	TDSRET ret;
+ 	bool mars_replied = false;
++	const bool has_token = !tds_dstr_isempty(&login->access_token);	/* Added for TTYrant, 2026-12-30 */
+ 
+ #define START_POS 21
+ #define UI16BE(n) ((n) >> 8), ((n) & 0xffu)
+@@ -1448,8 +1493,8 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+ 		3, UI16BE(0), UI16BE(4),
+ 		/* MARS enables */
+ 		4, UI16BE(0), UI16BE(1),
+-		/* end */
+-		0xff
++		/* end; changed for TTYrant, 2026-12-30: or FEDAUTHREQUIRED and end */
++		0xff, 0, 0, 0, 0, 0xff
+ 	};
+ 	static const TDS_UCHAR netlib8[] = { 8, 0, 1, 0x55, 0, 0 };
+ 	static const TDS_UCHAR netlib9[] = { 9, 0, 0,    0, 0, 0 };
+@@ -1474,6 +1519,23 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+ 		SET_UI16BE(21, START_POS + 6 + 1 + instance_name_len + 4);
+ 	}
+ 
++	/* Added for TTYrant, 2026-12-30: the token signs in as the user, so it goes out only when all is
++	 * encrypted, not just its first packet, and the server's certificate was checked. */
++	if (has_token) {
++		if (!IS_TDS74_PLUS(tds->conn)
++		    || (encryption_level != TDS_ENCRYPTION_REQUIRE && encryption_level != TDS_ENCRYPTION_STRICT)
++		    || tds_dstr_isempty(&login->cafile) || !login->check_ssl_hostname)
++			return TDS_FAIL;
++		/* one option more moves the data of the others by its 5 bytes */
++		for (i = 0; i < 5; ++i)
++			SET_UI16BE(i * 5 + 1, TDS_GET_UA2BE(&buf[i * 5 + 1]) + 5);
++		buf[25] = 6;
++		SET_UI16BE(26, START_POS + 5 + 6 + 1 + instance_name_len + 4 + 1);
++		SET_UI16BE(28, 1);
++		start_pos += 5;
++	}
++	login->fedauth_echo = 0;
++
+ 	assert(start_pos >= 21 && start_pos <= sizeof(buf));
+ 	assert(buf[start_pos-1] == 0xff);
+ 
+@@ -1516,6 +1578,8 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+ #else
+ 		tds_put_byte(tds, 0);
+ #endif
++	if (has_token)	/* Added for TTYrant, 2026-12-30: FEDAUTHREQUIRED */
++		tds_put_byte(tds, 1);
+ 	TDS_PROPAGATE(tds_flush_packet(tds));
+ 
+ 	/* now process reply from server */
+@@ -1548,6 +1612,8 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+ 		if (type == 1 && len >= 1) {
+ 			crypt_flag = p[off];
+ 		}
++		if (type == 6 && len >= 1)	/* Added for TTYrant, 2026-12-30 */
++			login->fedauth_echo = p[off] == 1;
+ 		if (IS_TDS72_PLUS(tds->conn) && type == 4 && len >= 1) {
+ 			mars_replied = true;
+ #if ENABLE_ODBC_MARS
 --- a/src/tds/mem.c
 +++ b/src/tds/mem.c
-@@ -888,10 +888,8 @@
+@@ -888,10 +888,8 @@ tds_init_login(TDSLOGIN *login, TDSLOCALE * locale)
  			if (!tds_dstr_copy(&login->server_charset, locale->server_charset))
  				return NULL;
  	}
@@ -351,9 +495,26 @@
  	memset(hostname, '\0', sizeof(hostname));
  	gethostname(hostname, sizeof(hostname));
  	hostname[sizeof(hostname) - 1] = '\0';	/* make sure it's terminated */
+@@ -1018,6 +1016,7 @@ tds_alloc_login(bool use_environment)
+ 	tds_dstr_init(&login->password);
+ 	tds_dstr_init(&login->library);
+ 	tds_dstr_init(&login->new_password);
++	tds_dstr_init(&login->access_token);	/* Added for TTYrant, 2026-12-30 */
+ 
+ 	login->ip_addrs = NULL;
+ 
+@@ -1068,6 +1067,8 @@ tds_free_login(TDSLOGIN * login)
+ 	tds_dstr_free(&login->password);
+ 	tds_dstr_zero(&login->new_password);
+ 	tds_dstr_free(&login->new_password);
++	tds_dstr_zero(&login->access_token);	/* Added for TTYrant, 2026-12-30 */
++	tds_dstr_free(&login->access_token);
+ 	tds_dstr_free(&login->server_name);
+ 	tds_dstr_free(&login->language);
+ 	tds_dstr_free(&login->server_charset);
 --- a/src/tds/net.c
 +++ b/src/tds/net.c
-@@ -656,7 +656,9 @@
+@@ -656,7 +656,9 @@ tds_select(TDSSOCKET * tds, unsigned tds_sel, int timeout_seconds)
  		fds[0].fd = tds_get_s(tds);
  		fds[0].events = tds_sel;
  		fds[0].revents = 0;
@@ -366,7 +527,7 @@
  		rc = poll(fds, 2, timeout);
 --- a/src/tds/tls.c
 +++ b/src/tds/tls.c
-@@ -1200,7 +1200,9 @@
+@@ -1200,7 +1200,9 @@ tds_ssl_init(TDSSOCKET *tds, bool full)
  	if (!tds_dstr_isempty(&tds->login->cafile)) {
  		tls_msg = "loading CA file";
  		if (strcasecmp(tds_dstr_cstr(&tds->login->cafile), "system") == 0)
@@ -377,7 +538,7 @@
  		else
  			ret = SSL_CTX_load_verify_locations(ctx, tds_dstr_cstr(&tds->login->cafile), NULL);
  		if (ret != 1)
-@@ -1277,6 +1279,9 @@
+@@ -1277,6 +1279,9 @@ tds_ssl_init(TDSSOCKET *tds, bool full)
  	if (ret != 0) {
  		tdsdump_log(TDS_DBG_ERROR, "handshake failed with %d %d %d\n",
  			    connect_ret, SSL_get_state(con), SSL_get_error(con, connect_ret));
@@ -387,7 +548,7 @@
  		goto cleanup;
  	}
  
-@@ -1291,10 +1296,15 @@
+@@ -1291,10 +1296,15 @@ tds_ssl_init(TDSSOCKET *tds, bool full)
  
  		cert = SSL_get_peer_certificate(con);
  		tls_msg = "checking hostname";
@@ -407,7 +568,7 @@
  	tdsdump_log(TDS_DBG_INFO1, "handshake succeeded!!\n");
 --- a/src/tds/token.c
 +++ b/src/tds/token.c
-@@ -1631,6 +1631,8 @@
+@@ -1631,6 +1631,8 @@ tds7_get_data_info(TDSSOCKET * tds, TDSCOLUMN * curcol)
  	curcol->column_writeable = (curcol->column_flags & 0x08) > 0;
  	curcol->column_identity = (curcol->column_flags & 0x10) > 0;
  	curcol->column_computed = (curcol->column_flags & 0x20) > 0;
@@ -416,7 +577,7 @@
  
  	TDS_GET_COLUMN_TYPE(curcol);	/* sets "cardinal" type */
  
-@@ -2218,7 +2220,8 @@
+@@ -2218,7 +2220,8 @@ tds_process_end(TDSSOCKET * tds, int marker TDS_UNUSED, int *flags_parm)
  
  	status = tds_get_usmallint(tds);
  

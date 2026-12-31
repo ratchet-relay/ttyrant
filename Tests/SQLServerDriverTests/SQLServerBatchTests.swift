@@ -247,6 +247,56 @@ import Testing
         #expect(plain.port == 1433 && plain.user == "you" && plain.encryption == .verify && plain.database == nil)
     }
 
+    @Test func entraNeedsNoUserAndACheckedServer() throws {
+        let form = try SQLServerEndpoint(ConnectionSettings([
+            "host": "h", "auth": "entra", "tenant": "example.test", "user": "left", "password": "over",
+        ]))
+        #expect(form.signIn == .entra && form.tenant == "example.test" && form.user.isEmpty && form.password == nil)
+        let url = "sqlserver://h/shop?auth=entra&tenant=example.test"
+        #expect(try SQLServerEndpoint(ConnectionSettings(["url": url])).signIn == .entra)
+        #expect(driver.savable(ConnectionSettings(["url": url]))["url"] == url)
+        #expect(try SQLServerEndpoint(ConnectionSettings(["host": "h", "user": "u", "tenant": "left"])).tenant == nil)
+        #expect(problem(["host": "h", "auth": "entra", "encrypt": "trust"])?.contains("verified") == true)
+        #expect(problem(["host": "h", "auth": "windows"])?.contains("windows") == true)
+    }
+
+    @Test func theFormAsksForWhatTheSignInNeeds() {
+        func asked(_ values: [String: String]) -> [String] {
+            let settings = ConnectionSettings(values)
+            return driver.connectionFields.filter { $0.section == .details && settings.meets($0.condition) }.map(\.id)
+        }
+        #expect(asked([:]) == ["host", "port", "database", "auth", "user", "password"])
+        #expect(asked(["auth": "entra"]) == ["host", "port", "database", "auth", "tenant"])
+        #expect(driver.connectionFields.allSatisfy { $0.problem(in: ConnectionSettings(["host": "h", "auth": "entra"])) == nil })
+    }
+
+    @Test func aPausedDatabaseIsWaitedFor() async throws {
+        /// Without a code, no answer in time.
+        func connect(refusals: Int, code: Int32?, host: String = "db.database.windows.net", patience: Duration) async throws -> (tries: Int, error: String?) {
+            let said = Said()
+            if let code {
+                said.hear(severity: 14) { .init(number: code, severity: 14, text: "no", procedure: "", line: 1) }
+            } else {
+                said.hearLibrary(Int32(SYBETIME), "timed out", reason: 0)
+            }
+            let failure = try SQLServerEndpoint(ConnectionSettings(["host": host, "user": "me"])).failure(said)
+            var tries = 0
+            do {
+                try await SQLServerDriver.waitingForPaused(patience: patience, pause: .milliseconds(10)) {
+                    tries += 1
+                    if tries <= refusals { throw failure }
+                }
+                return (tries, nil)
+            } catch { return (tries, (error as? DatabaseError).map { ($0.code ?? "none") + ($0.wasWaitedFor ? " waited" : "") }) }
+        }
+        #expect(try await connect(refusals: 3, code: 40613, patience: .seconds(30)) == (4, nil))
+        #expect(try await connect(refusals: 3, code: nil, patience: .seconds(30)) == (4, nil))
+        #expect(try await connect(refusals: 3, code: nil, host: "db.example.test", patience: .seconds(30)) == (1, "none"))
+        #expect(try await connect(refusals: 3, code: 18456, patience: .seconds(30)) == (1, "18456"))
+        let given = try await connect(refusals: .max, code: 40613, patience: .milliseconds(100))
+        #expect(given.tries > 1 && given.error == "40613 waited")
+    }
+
     @Test func whatIsWrongIsSaid() {
         #expect(problem(["host": "h"])?.contains("user") == true)
         #expect(problem(["user": "u"])?.contains("host") == true)

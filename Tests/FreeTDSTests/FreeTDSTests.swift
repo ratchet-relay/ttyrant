@@ -108,6 +108,26 @@ import Testing
         #expect(!packets.contains(Self.login7) && !packets.contains(Self.login5), "sent \(packets)")
     }
 
+    /// A token signs in as the user on any server, so without a certificate to check nothing is sent at all,
+    /// and without encryption not the login.
+    @Test(arguments: [
+        (version: DBVERSION_74, encryption: "require", authorities: false, sent: []),
+        // Strict takes the system's authorities by itself, and starts with TLS: 0x16 is its first byte.
+        (version: DBVERSION_74, encryption: "strict", authorities: false, sent: [0x16]),
+        (version: DBVERSION_74, encryption: "request", authorities: false, sent: []),
+        (version: DBVERSION_73, encryption: "require", authorities: true, sent: []),
+        (version: DBVERSION_74, encryption: "request", authorities: true, sent: [preLogin]),
+    ] as [(version: Int32, encryption: String, authorities: Bool, sent: [UInt8])])
+    func noTokenGoesOutUnprotected(version: Int32, encryption: String, authorities: Bool, sent: [UInt8]) throws {
+        let packets = try packetsSent(hangingUp: false) { login in
+            dbsetlversion(login, BYTE(version))
+            dbsetlname(login, encryption, DBSETENCRYPTION)
+            if authorities { dbsetlcafile(login, "/etc/ssl/cert.pem") }
+            #expect(dbsetlaccesstoken(login, "a.b.c") == SUCCEED)
+        }
+        #expect(packets == sent)
+    }
+
     /// The listener of the test above does see a login where nothing forbids it.
     @Test func aLoginInTheClearIsSeen() throws {
         #expect(try packetsSent(hangingUp: false) { dbsetlversion($0, BYTE(DBVERSION_74)) } == [Self.preLogin, Self.login7])

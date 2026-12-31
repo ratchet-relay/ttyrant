@@ -35,7 +35,7 @@ so write it for users.
 ## Release a minor version
 
 CI has no SQL Server. First run the SQL Server driver's tests on what is to be tagged, as
-[CONTRIBUTING.md](CONTRIBUTING.md) says, against 2022 and 2025.
+[CONTRIBUTING.md](CONTRIBUTING.md) says, against 2022 and 2025, and `AzureSQLTests` against an Azure SQL database.
 
 ```sh
 git fetch origin

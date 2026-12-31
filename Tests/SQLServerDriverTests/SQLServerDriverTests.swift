@@ -1,3 +1,4 @@
+import CFreeTDS
 import Darwin
 import Foundation
 import Synchronization
@@ -16,6 +17,8 @@ private enum Servers {
     /// One whose certificate is for `localhost` and `sql.example.test`, and the file of its authority.
     static let certified = environment["TTYRANT_TEST_SQLSERVER_TLS"]
     static let authority = environment["TTYRANT_TEST_SQLSERVER_CA"]
+    /// An Azure SQL database that knows the account `az` is signed in as: `name.database.windows.net/database`.
+    static let azure = environment["TTYRANT_TEST_AZURE_SQL"]
     static var isRequired: Bool { environment["TTYRANT_TEST_SQLSERVER_REQUIRED"] != nil }
 
     static func settings(_ server: String) -> ConnectionSettings {
@@ -981,6 +984,28 @@ struct SQLServerCertificateTests {
         #expect(await problem(try settings("localhost", mode: mode, authority: nil))?.contains("not trusted") == true)
     }
 
+    /// With Entra ID, not verifying is no way out.
+    @Test func aRefusedCertificateHasAHintThatHelps() throws {
+        for auth in ["login", "entra"] {
+            var settings = try settings("localhost", mode: nil, authority: nil)
+            settings["auth"] = auth
+            let endpoint = try SQLServerEndpoint(settings)
+            let error = #expect(throws: DatabaseError.self) { dbclose(try endpoint.open(token: auth == "entra" ? "junk" : nil)) }
+            #expect(error?.hint?.contains("Give the certificate") == true && error?.hint?.contains("not to verify") == (auth == "login"), "\(String(describing: error))")
+        }
+    }
+
+    /// It has no Entra ID set up, so it reads the token, whichever way it is encrypted, and says no.
+    @Test(arguments: [nil, "strict"]) func aTokenIsRefusedByTheServerItself(_ mode: String?) async throws {
+        let endpoint = try SQLServerEndpoint(try settings("localhost", mode: mode, authority: Servers.authority))
+        do {
+            dbclose(try endpoint.open(token: String(repeating: "junk.", count: 500)))
+            Issue.record("it was let in")
+        } catch let error as DatabaseError {
+            #expect(error.code != nil, "\(error.message)")
+        }
+    }
+
     @Test func anUncheckedCertificateIsTaken() async throws {
         #expect(await problem(try settings("127.0.0.1", mode: "trust", authority: nil)) == nil)
     }
@@ -998,5 +1023,21 @@ struct SQLServerCertificateTests {
         }
         #expect(await problem(try tunneled("sql.example.test")) == nil)
         #expect(await problem(try tunneled("other.example.test"))?.contains("another host than other.example.test") == true)
+    }
+}
+
+/// Signs in with the token of the real `az`.
+@Suite(.enabled(if: Servers.azure != nil, "Azure SQL was not tested: TTYRANT_TEST_AZURE_SQL names no database"))
+struct AzureSQLTests {
+    @Test(arguments: [nil, "strict"]) func entraSignsIn(_ mode: String?) async throws {
+        let parts = try #require(Servers.azure).split(separator: "/").map(String.init)
+        var settings = ConnectionSettings(["host": parts[0], "database": parts.count > 1 ? parts[1] : "master", "auth": "entra"])
+        settings["encrypt"] = mode
+        let connection = try await SQLServerDriver().connect(settings)
+        #expect(connection.summary.contains("@\(parts[0])") && connection.summary.hasSuffix("Azure SQL"), "\(connection.summary)")
+        #expect(try await connection.run("select 1 + 1", rowLimit: 10).first?.rows == [["2"]])
+        // All of them, from `master`, which takes a token of its own.
+        #expect(Set(try await connection.databases()).isSuperset(of: ["master", parts.count > 1 ? parts[1] : "master"]))
+        await connection.close()
     }
 }

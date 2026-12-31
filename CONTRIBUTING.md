@@ -47,6 +47,10 @@ CI does neither.
 So the driver and its tests have to build on Linux too: no `import os`, but `Mutex` for a lock.
 What Glibc declares in another way than macOS goes in `Tests/Linux/Darwin`.
 
+The sign-in with Entra ID is tested against a stand-in, which needs nothing. To try the
+real one, after `az login`, name an Azure SQL database that lets your account and your
+address in: `TTYRANT_TEST_AZURE_SQL=name.database.windows.net/database swift test --filter AzureSQLTests`.
+
 CI runs the same steps on a pull request, and skips them when only docs changed.
 The merge queue runs them again and also builds the app with `xcodebuild`. All
 checks must pass before a merge. When they fail in the queue, a comment on the pull

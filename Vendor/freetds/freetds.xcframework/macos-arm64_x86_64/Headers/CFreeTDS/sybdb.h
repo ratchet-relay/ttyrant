@@ -1251,6 +1251,7 @@ RETCODE dbsetlversion (LOGINREC * login, BYTE version);
 /* Added for TTYrant, 2026-12-29; see dblib.c. */
 RETCODE dbsetlcafile(LOGINREC * login, const char *path);
 RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
+RETCODE dbsetlaccesstoken(LOGINREC * login, const char *token);
 RETCODE dbrequestcancel(DBPROCESS * dbproc);
 DBINT dbdonecommand(DBPROCESS * dbproc);
 DBBOOL dbcolhidden(DBPROCESS * dbproc, int column);
