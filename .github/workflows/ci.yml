@@ -162,6 +162,7 @@ jobs:
           docker run --rm --network host -v "$PWD:/ttyrant" -w /ttyrant \
             -e TTYRANT_TEST_SQLSERVER=127.0.0.1:12022,127.0.0.1:12025 \
             -e TTYRANT_TEST_SQLSERVER_PASSWORD -e TTYRANT_TEST_SQLSERVER_REQUIRED=1 \
+            -e TTYRANT_TEST_SQLSERVER_CANCELS=1000 \
             swift:6.4.4-noble Tools/test-sqlserver-linux.sh
 
       - name: Show the servers' logs
