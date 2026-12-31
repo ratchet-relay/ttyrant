@@ -1,9 +1,9 @@
-import os
+import Synchronization
 
 /// Whether one reading, of several statements, was asked to stop. A stop
 /// can come while none of them runs, or before the first.
 package final class StopRequest: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: false)
+    private let state = Mutex(false)
 
     package init() {}
 

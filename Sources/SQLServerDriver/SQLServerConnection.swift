@@ -1,4 +1,5 @@
 import CFreeTDS
+import Darwin
 import DatabaseDriver
 import Foundation
 

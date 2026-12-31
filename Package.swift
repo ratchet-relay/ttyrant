@@ -120,10 +120,28 @@ let package = Package(
     swiftLanguageModes: [.v6]
 )
 
+// On Linux there is only the SQL Server driver with its tests: CI runs them there, next to a
+// real server, which does not run on macOS (Tools/test-sqlserver-linux.sh). FreeTDS is the same
+// source with the same patch, built by that script, and Tests/Linux stands in for what the
+// driver uses of macOS.
+#if os(Linux)
+package.products = []
+package.dependencies = []
+package.targets = [
+    .target(name: "Darwin", path: "Tests/Linux/Darwin"),
+    .target(name: "SettingFields"),
+    .target(name: "DatabaseDriver", dependencies: ["SettingFields", "Darwin"]),
+    .systemLibrary(name: "CFreeTDS", path: ".build/freetds/CFreeTDS"),
+    .target(name: "SQLServerDriver", dependencies: ["DatabaseDriver", "CFreeTDS", "Darwin"]),
+    .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "SQLServerDriver", "Darwin"]),
+    .testTarget(name: "SQLServerDriverTests", dependencies: ["SQLServerDriver", "Darwin"]),
+]
+#endif
+
 // A warning fails the build, so that none pile up unseen. What a new SDK deprecates stays a
 // warning, or raising the Xcode version would mean fixing all of it first. The packages in
 // Vendor have manifests of their own and are left out.
-for target in package.targets where target.type != .binary {
+for target in package.targets where target.type != .binary && target.type != .system {
     target.swiftSettings = (target.swiftSettings ?? []) + [
         .treatAllWarnings(as: .error),
         .treatWarning("DeprecatedDeclaration", as: .warning),
