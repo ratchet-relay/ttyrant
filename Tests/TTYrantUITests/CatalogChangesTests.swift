@@ -66,6 +66,12 @@ import TTYrantKit
             "select 'create table t' -- drop table t", "select [drop], created from t", "update t set a = 1",
         ] { #expect(changes(sql, driver).isEmpty, "\(sql)") }
         expect("create table t (id int)", on: nil, driver, [])
+        // A hint is no USE.
+        expect("select * from t option (use hint ('FORCE_ORDER')) create table x (id int)", driver, ["app"])
+        expect("drop table Archive.dbo.t", driver, ["app", "archive"])
+        expect("select * into [Old Shop]..copy from t", driver, ["app", "Old Shop"])
+        expect("exec Archive.dbo.sp_rename 't', 'u'", driver, ["app", "archive"])
+        #expect(changes("select * from Archive.dbo.t", driver).isEmpty)
     }
 
     /// Every schema is in the tab's own database, so names before a dot say

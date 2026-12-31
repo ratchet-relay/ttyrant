@@ -219,6 +219,8 @@ private func texts(
         #expect(texts("select * from ship|", .sqlServer, names: known) == ["ship_lines()"])
         #expect(texts("select 1 where ship|", .sqlServer, names: known) == ["dbo.ship_cost()"])
         #expect(texts("select 1 where dbo.ship|", .sqlServer, names: known) == ["ship_cost()"])
+        for apply in ["cross", "outer"] { #expect(texts("select * from t \(apply) apply dbo.ship|", .sqlServer, names: known) == ["ship_lines()"]) }
+        #expect(texts("drop function dbo.ship|", .sqlServer, names: known) == ["ship_cost()", "ship_lines()"])
     }
 
     @Test func aReservedWordIsQuotedAsANameButNotAsAFunction() {

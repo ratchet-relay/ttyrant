@@ -53,12 +53,16 @@ import Testing
 
     /// The server keeps the text it was made with when it is renamed.
     @Test func aRenamedModuleIsMadeUnderItsNameOfNow() {
-        func renamed(_ text: String, _ kinds: Set<String> = ["VIEW"]) -> String { SQLServerScript.renamed(text, to: ("dbo", "v"), kinds: kinds) }
+        func renamed(_ text: String, _ kinds: Set<String> = ["VIEW"]) -> String? { SQLServerScript.renamed(text, to: ("dbo", "v"), kinds: kinds) }
         #expect(renamed("create view dbo.v as select 1") == "create view dbo.v as select 1")
         #expect(renamed("-- a view old\ncreate  view [dbo].[old] as select 1") == "-- a view old\ncreate  view [dbo].[v] as select 1")
         #expect(renamed("create view old as select 1") == "create view [dbo].[v] as select 1")
         #expect(renamed("create proc sales.old @a int as select 1", ["PROC", "PROCEDURE"]) == "create proc [dbo].[v] @a int as select 1")
-        #expect(renamed("create view dbo . old as select 1") == "create view dbo . old as select 1")
+        #expect(renamed("create view dbo . old as select 1") == "create view [dbo].[v] as select 1")
+        #expect(renamed("create view /* a /* b */ view x */ dbo.old -- v\nas select 1") == "create view /* a /* b */ view x */ [dbo].[v] -- v\nas select 1")
+        // Not the end of the name.
+        #expect(SQLServerScript.renamed("create proc dbo.load@night#1 as select 1", to: ("dbo", "load@night#1"), kinds: ["PROC"]) == "create proc dbo.load@night#1 as select 1")
+        #expect(renamed("alter table t add x int") == nil)
         #expect(
             SQLServerScript.renamed(trigger: "create trigger tr on old after insert as print 'on old'", to: ("dbo", "tr2"), on: "t")
                 == "create trigger [dbo].[tr2] on [dbo].[t] after insert as print 'on old'")
@@ -98,6 +102,10 @@ struct SQLServerCatalogTests {
     /// What tables need to be there first.
     private static let ground = """
         create schema sales
+        GO
+        create default dbo.zero as 0
+        GO
+        create rule dbo.positive as @x > 0
         GO
         create type sales.Phone from varchar(20) not null
         create partition function by_year (int) as range right for values (2024, 2025)
@@ -166,11 +174,42 @@ struct SQLServerCatalogTests {
               since datetime2 generated always as row start hidden not null, until datetime2 generated always as row end hidden not null, period for system_time (since, until))
             with (system_versioning = on (history_table = sales.prices_before, history_retention_period = 6 months))
             """),
-        ("people", "create table sales.people (id int, name nvarchar(20)) as node"),
+        ("people", """
+            create table sales.people (id int, name nvarchar(20)) as node
+            create index ix_node on sales.people ($node_id desc, id)
+            """),
+        ("likes", """
+            create table sales.likes (since date) as edge
+            create index ix_edge on sales.likes ($from_id, $to_id desc) include (since)
+            create unique index ix_id on sales.likes ($edge_id)
+            """),
+        // An index without a word about its place goes where the table is.
+        ("placed", """
+            create table sales.placed (year int not null, a int not null, body nvarchar(max), constraint pk_placed primary key nonclustered (a) on [primary]) on years(year)
+            create index ix_aligned on sales.placed (a)
+            create index ix_default on sales.placed (a) on [primary]
+            """),
+        ("elsewhere", """
+            create table sales.elsewhere (a int not null constraint pk_elsewhere primary key nonclustered, body nvarchar(max)) on elsewhere textimage_on [primary]
+            create clustered index ix_clustered on sales.elsewhere (a) on elsewhere
+            create index ix_default on sales.elsewhere (a) on [primary]
+            create index ix_table on sales.elsewhere (a)
+            """),
+        ("bound", """
+            create table sales.bound (amount int, other int)
+            exec sp_bindefault 'dbo.zero', 'sales.bound.amount'
+            exec sp_bindrule 'dbo.positive', 'sales.bound.amount'
+            """),
     ]
 
     @Test(arguments: Servers.all) func aTableMadeFromItsDDLDescribesTheSame(_ server: String) async throws {
-        try await withDatabases(server, 2) { databases, _ in
+        try await withDatabases(server, 2) { databases, master in
+            let folder = try await master.run("select cast(serverproperty('InstanceDefaultDataPath') as nvarchar(200))", rowLimit: 1).first?.rows.first?[0] ?? ""
+            for name in databases {
+                _ = try await master.run(
+                    "alter database [\(name)] add filegroup elsewhere\nGO\n"
+                        + "alter database [\(name)] add file (name = '\(name)_e', size = 8MB, filename = '\(folder)\(name)_e.ndf') to filegroup elsewhere", rowLimit: 1)
+            }
             let (first, second) = (try await connect(server, database: databases[0]), try await connect(server, database: databases[1]))
             for connection in [first, second] { _ = try await connection.run(Self.ground, rowLimit: 1) }
             for (name, script) in Self.tables {
@@ -186,6 +225,35 @@ struct SQLServerCatalogTests {
             }
             await first.close()
             await second.close()
+        }
+    }
+
+    /// Its DDL runs all the same, and says what is not in it.
+    @Test(arguments: Servers.all) func whatIsNotWrittenIsNotUsedEither(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.odd (id int not null constraint pk_odd primary key, place geography, body xml)
+                create spatial index ix_place on dbo.odd (place)
+                create selective xml index ix_paths on dbo.odd (body) for (a = '/a/b')
+                exec sp_addextendedproperty 'MS_Description', N'where', 'SCHEMA', 'dbo', 'TABLE', 'odd', 'INDEX', 'ix_place'
+                alter index ix_place on dbo.odd disable
+                """, rowLimit: 1)
+            let ddl = try await connection.ddl(for: table("odd"))
+            #expect(ddl.contains("-- Not written: the spatial index ix_place.") && ddl.contains("-- Not written: the xml index ix_paths."), "\(ddl)")
+            _ = try await connection.run("drop table dbo.odd\nGO\n" + ddl, rowLimit: 1)
+            #expect(try await connection.describe(table("odd")).indexes.map(\.name) == ["pk_odd"])
+            await connection.close()
+        }
+    }
+
+    /// An export of the table leaves them out for that.
+    @Test(arguments: Servers.all) func thePeriodOfATableTakesNoValues(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("create schema sales\nGO\n" + (Self.tables.first { $0.name == "prices" }?.script ?? ""), rowLimit: 1)
+            #expect(try await connection.columnsRefusingValues(in: "sales.prices") == ["since", "until"])
+            await connection.close()
         }
     }
 
@@ -318,9 +386,11 @@ struct SQLServerCatalogTests {
             _ = try await owner.run("""
                 create user [\(login)] for login [\(login)]
                 create table dbo.hidden (id int not null constraint pk_hidden primary key)
-                create table dbo.seen (id int not null constraint pk_seen primary key default 5, other int constraint fk_hidden references dbo.hidden (id))
+                create type dbo.Phone from varchar(20)
                 GO
-                create procedure dbo.runs @a int as select 1
+                create table dbo.seen (id int not null constraint pk_seen primary key default 5, tel dbo.Phone, other int constraint fk_hidden references dbo.hidden (id))
+                GO
+                create procedure dbo.runs @tel dbo.Phone, @a int as select 1
                 GO
                 grant select on dbo.seen to [\(login)]
                 grant execute on dbo.runs to [\(login)]
@@ -329,8 +399,12 @@ struct SQLServerCatalogTests {
             let connection = try await connect(server, database: databases[0], user: login)
             let dbo = try #require(try await connection.catalog().first { $0.name == "dbo" })
             #expect(dbo.children.map(\.name) == ["runs", "seen"])
-            #expect(try await connection.describe(table("seen")).columns.map(\.name) == ["id", "other"])
+            // A type it has no right on is there as what it is made from.
+            #expect(dbo.children.last?.children.map(\.detail) == ["int", "varchar(20)", "int"])
+            #expect(dbo.children.first?.parameters?.map(\.type) == ["varchar(20)", "int"])
+            #expect(try await connection.describe(table("seen")).columns.map(\.name) == ["id", "tel", "other"])
             let ddl = try await connection.ddl(for: table("seen"))
+            #expect(ddl.contains("-- The column tel has a type this login may not see."))
             #expect(ddl.contains("[id] int NOT NULL") && ddl.contains("-- This login may not see all of this definition."), "\(ddl)")
             await #expect { try await connection.ddl(for: .init(kind: .procedure, schema: "dbo", name: "runs")) } throws: {
                 ($0 as? DatabaseError)?.message == "runs has a definition this login may not see."

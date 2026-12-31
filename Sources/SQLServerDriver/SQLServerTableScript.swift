@@ -32,30 +32,30 @@ struct SQLServerScript {
     }
 
     mutating func add(note: String) {
-        if batches.isEmpty { batches.append("") }
-        batches[batches.count - 1] += "\n-- " + note + "\n"
+        let line = "-- " + note + "\n"
+        if batches.isEmpty { batches.append(line) } else { batches[batches.count - 1] += "\n" + line }
     }
 
     /// The server keeps the text a module was made with, also once `sp_rename` or `ALTER SCHEMA` gave it another name. Run as it is, that
     /// would make the old one again. A name without a schema gets it, as it would else go to whatever schema is the user's own.
-    static func renamed(_ definition: String, to name: (schema: String, name: String), kinds: Set<String>) -> String {
-        guard let found = SQLDialect.sqlServer.nameCreated(by: definition, kinds: kinds), found.parts != [name.schema, name.name],
-            isWhole(found.range, in: definition)
-        else { return definition }
+    /// Nil where the text's own name is not found.
+    static func renamed(_ definition: String, to name: (schema: String, name: String), kinds: Set<String>) -> String? {
+        guard let found = SQLDialect.sqlServer.nameCreated(by: definition, kinds: kinds) else { return nil }
+        guard found.parts != [name.schema, name.name] else { return definition }
         return definition.replacingCharacters(in: found.range, with: SQLServerConnection.qualified(name.schema, name.name))
     }
 
     /// The same for a trigger, which also names its table.
-    static func renamed(trigger definition: String, to name: (schema: String, name: String), on table: String) -> String {
-        let definition = renamed(definition, to: name, kinds: ["TRIGGER"])
-        guard let own = SQLDialect.sqlServer.nameCreated(by: definition, kinds: ["TRIGGER"]) else { return definition }
-        let rest = String(definition[own.range.upperBound...])
-        return definition[..<own.range.upperBound] + renamed(rest, to: (name.schema, table), kinds: ["ON"])
+    static func renamed(trigger definition: String, to name: (schema: String, name: String), on table: String) -> String? {
+        guard let definition = renamed(definition, to: name, kinds: ["TRIGGER"]),
+            let own = SQLDialect.sqlServer.nameCreated(by: definition, kinds: ["TRIGGER"]),
+            let rest = renamed(String(definition[own.range.upperBound...]), to: (name.schema, table), kinds: ["ON"])
+        else { return nil }
+        return definition[..<own.range.upperBound] + rest
     }
 
-    /// Not where the name goes on after a space, `dbo . v`: that is read as `dbo` alone.
-    private static func isWhole(_ range: Range<String.Index>, in text: String) -> Bool {
-        text[range.upperBound...].first { !$0.isWhitespace } != "."
+    static func unrenamed(_ name: String) -> String {
+        "The definition of \(name.split(whereSeparator: \.isNewline).joined(separator: " ")) is as it was made: if it was renamed since, that can still have the old name."
     }
 }
 
@@ -110,7 +110,7 @@ struct SQLServerTableWriter {
             return "vector(\(dimensions)\(base == "float32" ? "" : ", " + base))"
         }
         return SQLServerType(
-            name: column["type_name"] ?? "", schema: column["type_schema"], maxLength: column["max_length"].flatMap(Int.init) ?? 0,
+            name: column["type_name"] ?? SQLServerType.hidden, schema: column["type_schema"], maxLength: column["max_length"].flatMap(Int.init) ?? 0,
             precision: column["precision"].flatMap(Int.init) ?? 0, scale: column["scale"].flatMap(Int.init) ?? 0
         ).written
     }
@@ -166,7 +166,25 @@ struct SQLServerTableWriter {
 
     // MARK: Indexes
 
-    private func columns(of index: Record) -> [Record] { parts.indexColumns[index["index_id"] ?? ""] ?? [] }
+    /// A graph table's own columns go by the names a statement has for them: `$from_id` is two of them.
+    private func columns(of index: Record) -> [Record] {
+        let graph = Dictionary(parts.columns.compactMap { column in column["graph_type"].map { (column["name"] ?? "", $0) } }, uniquingKeysWith: { $1 })
+        var found: [Record] = []
+        for var column in parts.indexColumns[index["index_id"] ?? ""] ?? [] {
+            switch graph[column["name"] ?? ""] {
+            case "1", "2": column["pseudo"] = Self.isOn(parts.table, "is_node") ? "$node_id" : "$edge_id"
+            case "3", "4", "5": column["pseudo"] = "$from_id"
+            case "6", "7", "8": column["pseudo"] = "$to_id"
+            default: break
+            }
+            if let pseudo = column["pseudo"] {
+                if found.last?["pseudo"] == pseudo { continue }
+                column["name"] = pseudo
+            }
+            found.append(column)
+        }
+        return found
+    }
 
     /// Those it is ordered by.
     private func keys(of index: Record) -> [Record] {
@@ -177,7 +195,7 @@ struct SQLServerTableWriter {
     private func included(in index: Record) -> [Record] { columns(of: index).filter { Self.isOn($0, "is_included_column") } }
 
     private func list(_ columns: [Record], hasOrder: Bool = false) -> String {
-        "(" + columns.map { Self.quoted($0["name"]) + (hasOrder && Self.isOn($0, "is_descending_key") ? " DESC" : "") }.joined(separator: ", ") + ")"
+        "(" + columns.map { ($0["pseudo"] ?? Self.quoted($0["name"])) + (hasOrder && Self.isOn($0, "is_descending_key") ? " DESC" : "") }.joined(separator: ", ") + ")"
     }
 
     /// The numbers of `sys.indexes.type`.
@@ -186,14 +204,16 @@ struct SQLServerTableWriter {
     }
     private func kind(_ index: Record) -> Kind? { index["type"].flatMap(Kind.init) }
 
-    /// Where it is kept, when that is not where the database would put it.
+    /// Where it is kept, unless that and the table's own place are the default. Without a word an index goes where the table is, and
+    /// that can change while the script runs, when a clustered index is made.
     private func space(_ record: Record) -> String {
         guard !isInMemory, let space = record["space_name"] else { return "" }
         if record["space_type"] == "PS" {
             let columns = columns(of: record).filter { ($0["partition_ordinal"] ?? "0") != "0" }
             return " ON \(Self.quoted(space))" + list(columns)
         }
-        return Self.isOn(record, "space_is_default") ? "" : " ON \(Self.quoted(space))"
+        let table = parts.indexes.first { ["0", "1"].contains($0["index_id"]) }
+        return Self.isOn(record, "space_is_default") && Self.isOn(table ?? record, "space_is_default") ? "" : " ON \(Self.quoted(space))"
     }
 
     /// Nil where its partitions differ, which is left out, and where it is what it would get anyway.
@@ -247,6 +267,8 @@ struct SQLServerTableWriter {
         case .columnstore:
             return "CREATE NONCLUSTERED COLUMNSTORE INDEX \(own) ON \(name) \(list(included(in: index)))" + columnstoreOrder(index) + filter + end
         case .xml:
+            // 2 and 3 are selective ones, of paths that are not read.
+            guard ["0", "1"].contains(index["xml_index_type"]) else { return nil }
             guard let primary = index["primary_xml_index"], let use = index["secondary_type_desc"] else {
                 return "CREATE PRIMARY XML INDEX \(own) ON \(name) \(list(columns(of: index)))\(options(index))"
             }
@@ -266,11 +288,12 @@ struct SQLServerTableWriter {
         }
     }
 
-    /// Not a heap, nor what the server makes on a graph table's own columns.
+    /// Not a heap, nor the one the server makes for a graph table.
     private var ownIndexes: [Record] {
-        let graph = Set(parts.columns.filter { $0["graph_type"] != nil }.compactMap { $0["name"] })
-        return parts.indexes.filter { index in kind(index) != .heap && !columns(of: index).contains { graph.contains($0["name"] ?? "") } }
+        let isGraph = Self.isOn(parts.table, "is_node") || Self.isOn(parts.table, "is_edge")
+        return parts.indexes.filter { kind($0) != .heap && !(isGraph && $0["name"]?.hasPrefix("GRAPH_UNIQUE_INDEX_") == true) }
     }
+    private func isWritten(_ index: Record) -> Bool { index["constraint_name"] != nil || (isInMemory ? inline(index) : statement(index)) != nil }
     private var constraintIndexes: [Record] { parts.indexes.filter { $0["constraint_name"] != nil } }
     /// Those that stand by themselves, the clustered one first, as the others are built again when it is made.
     private var plainIndexes: [Record] {
@@ -331,7 +354,7 @@ struct SQLServerTableWriter {
         var statement = "CREATE TABLE \(name)" + (lines.isEmpty ? "" : " (\n    \(lines.joined(separator: ",\n    "))\n)") + graph
         // A clustered index says for itself where the table is. One of a graph's edges can have no columns to say where.
         if let heap { statement += space(heap) }
-        if let lob = parts.table["lob_space"], !Self.isOn(parts.table, "lob_is_default"), parts.table["is_filetable"] != "1" { statement += " TEXTIMAGE_ON \(Self.quoted(lob))" }
+        if let lob = parts.table["lob_space"], !Self.isOn(parts.table, "lob_is_default"), parts.table["lob_space_type"] == "FG", parts.table["is_filetable"] != "1" { statement += " TEXTIMAGE_ON \(Self.quoted(lob))" }
         return statement + (options.isEmpty ? "" : "\nWITH (\(options.joined(separator: ", ")))")
     }
 
@@ -339,7 +362,10 @@ struct SQLServerTableWriter {
     var leftOut: [String] {
         var notes: [String] = []
         if parts.about["sees_all"] == "0" { notes.append("This login may not see all of this definition. Parts of it can be missing.") }
-        for index in plainIndexes where (isInMemory ? inline(index) : statement(index)) == nil {
+        for column in parts.ownColumns where Self.isOn(column, "type_is_hidden") {
+            notes.append("The column \(column["name"] ?? "") has a type this login may not see. What is written is the type it is made from, if any.")
+        }
+        for index in plainIndexes where !isWritten(index) {
             notes.append("Not written: the \((index["type_desc"] ?? "").lowercased()) index \(index["name"] ?? "").")
         }
         for index in parts.indexes where index["compression"] != index["most_compression"] {
@@ -347,6 +373,9 @@ struct SQLServerTableWriter {
         }
         for key in parts.foreignKeys where reference(key) == nil {
             notes.append("Not written: the foreign key \(key["name"] ?? ""), to a table this login may not see.")
+        }
+        for trigger in parts.triggers where trigger["definition"] != nil && named(trigger: trigger).isRenamed == false {
+            notes.append(SQLServerScript.unrenamed(trigger["name"] ?? ""))
         }
         for trigger in parts.triggers where trigger["definition"] == nil {
             let reason = trigger["is_encrypted"] == "1" ? "which is encrypted" : "whose text the server does not give"
@@ -373,13 +402,22 @@ struct SQLServerTableWriter {
         if !isInMemory { plainIndexes.compactMap(statement).forEach { script.add($0) } }
         for check in parts.checks where check["definition"] != nil { add(check, self.check(check), to: &script) }
         for key in parts.foreignKeys { if let reference = reference(key) { add(key, reference, to: &script) } }
-        for index in parts.indexes where Self.isOn(index, "is_disabled") { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
+        let written = ownIndexes.filter(isWritten)
+        for column in parts.ownColumns {
+            // The older way to have a default or a check, made once and bound to many columns.
+            for (what, procedure) in [("bound_default", "sp_bindefault"), ("bound_rule", "sp_bindrule")] {
+                guard let bound = column[what], let schema = column[what + "_schema"] else { continue }
+                func text(_ value: String) -> String { SQLServerDriver.quoted(value, prefix: "N") }
+                script.add("EXEC sys.\(procedure) \(text(SQLServerConnection.qualified(schema, bound))), \(text(name + "." + Self.quoted(column["name"])))")
+            }
+        }
+        for index in written where Self.isOn(index, "is_disabled") { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
 
         let place = [("SCHEMA", parts.schema), (parts.isView ? "VIEW" : "TABLE", parts.name)]
         // A view's own is with its definition.
         if !parts.isView { script.add(comment: parts.about["comment"], on: place) }
         for column in parts.ownColumns { script.add(comment: column["comment"], on: place + [("COLUMN", column["name"] ?? "")]) }
-        for index in parts.indexes {
+        for index in written {
             script.add(comment: index["constraint_comment"], on: place + [("CONSTRAINT", index["constraint_name"] ?? "")])
             script.add(comment: index["comment"], on: place + [("INDEX", index["name"] ?? "")])
         }
@@ -389,17 +427,18 @@ struct SQLServerTableWriter {
         for note in leftOut { script.add(note: note) }
 
         for trigger in parts.triggers {
-            guard let own = trigger["name"], let definition = definition(trigger: trigger) else { continue }
+            guard let own = trigger["name"], let definition = named(trigger: trigger).text else { continue }
             script.add(module: definition, trigger)
             if Self.isOn(trigger, "is_disabled") { script.add("DISABLE TRIGGER \(SQLServerConnection.qualified(parts.schema, own)) ON \(name)") }
             script.add(comment: trigger["comment"], on: place + [("TRIGGER", own)])
         }
     }
 
-    private func definition(trigger: Record) -> String? {
-        trigger["definition"].map {
-            SQLServerScript.renamed(trigger: $0, to: (parts.schema, trigger["name"] ?? ""), on: parts.name).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+    /// With the names of now, unless they could not be put in it.
+    private func named(trigger: Record) -> (text: String?, isRenamed: Bool) {
+        guard let made = trigger["definition"] else { return (nil, false) }
+        let renamed = SQLServerScript.renamed(trigger: made, to: (parts.schema, trigger["name"] ?? ""), on: parts.name)
+        return ((renamed ?? made).trimmingCharacters(in: .whitespacesAndNewlines), renamed != nil)
     }
 
     // MARK: Describing
@@ -440,7 +479,7 @@ struct SQLServerTableWriter {
                 isInUse: !Self.isOn(index, "is_disabled"))
         }
         description.triggers = parts.triggers.map {
-            .init(name: $0["name"] ?? "", definition: definition(trigger: $0) ?? "", isEnabled: !Self.isOn($0, "is_disabled"), comment: $0["comment"])
+            .init(name: $0["name"] ?? "", definition: named(trigger: $0).text ?? "", isEnabled: !Self.isOn($0, "is_disabled"), comment: $0["comment"])
         }
         description.comment = parts.about["comment"]
         if let first = parts.indexes.first(where: { ["0", "1"].contains($0["index_id"]) }), let space = first["space_name"] {

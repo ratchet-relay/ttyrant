@@ -172,6 +172,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     let database: String?
     /// Azure SQL Database, where each database is much like a server of its own. Not Managed Instance.
     private let isAzureDatabase: Bool
+    /// The catalog of 2014 and older lacks views that the details of a table are read from. Azure's own version says nothing of the sort.
+    let isBefore2016: Bool
     /// SQL Server 2025 and later. Azure says that it is version 12.
     private let putsOffStops: Bool
 
@@ -240,6 +242,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         session.schema = row[4]
         database = row[2]
         isAzureDatabase = row[1] == "5"
+        isBefore2016 = Self.isBefore2016(version: row[0] ?? "", edition: row[1] ?? "")
         let user = endpoint.signIn == .entra ? row[5] ?? "Entra ID" : endpoint.user
         summary = "\(user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
         putsOffStops = (row[0]?.split(separator: ".").first.flatMap { Int($0) } ?? 0) >= 17
@@ -250,9 +253,15 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if let connection { dbclose(connection) }
     }
 
+    /// SQL Database, Synapse, Managed Instance and Fabric.
+    private static let azureEditions = ["5", "6", "8", "9", "11", "12"]
+
+    static func isBefore2016(version: String, edition: String) -> Bool {
+        !azureEditions.contains(edition) && version.split(separator: ".").first.flatMap { Int($0) }.map { $0 < 13 } ?? false
+    }
+
     static func product(version: String, edition: String) -> String {
-        // SQL Database, Synapse, Managed Instance and Fabric.
-        if ["5", "6", "8", "9", "11", "12"].contains(edition) { return "Azure SQL" }
+        if azureEditions.contains(edition) { return "Azure SQL" }
         let years = ["17": "2025", "16": "2022", "15": "2019", "14": "2017", "13": "2016", "12": "2014", "11": "2012"]
         let major = version.split(separator: ".").first.map(String.init) ?? ""
         return "SQL Server \(years[major] ?? version)"

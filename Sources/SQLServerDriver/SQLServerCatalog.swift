@@ -4,7 +4,8 @@ import Foundation
 /// What a database holds and what its tables are made of, from the `sys` catalog.
 ///
 /// The catalog shows a login only what it has a right to, and leaves out the rest without an error. A definition it may not see is NULL.
-/// The views are read whole and by name where newer servers have columns that older ones lack.
+/// The views are read whole and by name where newer servers have columns that older ones lack. The tree is there for any server, the
+/// details and the DDL for SQL Server 2016 and newer.
 extension SQLServerConnection {
     typealias Record = [String: String]
 
@@ -22,7 +23,8 @@ extension SQLServerConnection {
             """
         }
         let relations = "'U', 'V'", routines = "'P', 'PC', 'FN', 'FS', 'IF', 'TF', 'FT'"
-        let type = "t.name type_name, t.is_user_defined, t.schema_id type_schema, c.max_length, c.precision, c.scale"
+        let type = "coalesce(t.name, b.name) type_name, t.is_user_defined, t.schema_id type_schema, c.max_length, c.precision, c.scale"
+        let types = Self.types
         let results = try await read(
             """
             set transaction isolation level read uncommitted;
@@ -31,10 +33,10 @@ extension SQLServerConnection {
             select o.object_id, o.schema_id, o.name, rtrim(o.type) type from sys.all_objects o
             where \(listed(relations + ", " + routines)) order by o.name;
             select c.object_id, c.name, \(type)
-            from sys.all_columns c join sys.all_objects o on o.object_id = c.object_id join sys.types t on t.user_type_id = c.user_type_id
+            from sys.all_columns c join sys.all_objects o on o.object_id = c.object_id \(types)
             where \(listed(relations)) order by c.object_id, c.column_id;
             select c.object_id, c.parameter_id, c.name, c.is_output, c.is_readonly, \(type)
-            from sys.all_parameters c join sys.all_objects o on o.object_id = c.object_id join sys.types t on t.user_type_id = c.user_type_id
+            from sys.all_parameters c join sys.all_objects o on o.object_id = c.object_id \(types)
             where \(listed(routines)) order by c.object_id, c.parameter_id;
             """)
         guard results.count == 4 else { throw Self.unreadable }
@@ -43,7 +45,7 @@ extension SQLServerConnection {
         func declared(_ row: ArraySlice<String?>) -> String {
             let row = Array(row)
             return SQLServerType(
-                name: row[0] ?? "", schema: row[1] == "1" ? schemaNames[row[2]] ?? nil : nil, maxLength: row[3].flatMap(Int.init) ?? 0,
+                name: row[0] ?? SQLServerType.hidden, schema: row[1] == "1" ? schemaNames[row[2]] ?? nil : nil, maxLength: row[3].flatMap(Int.init) ?? 0,
                 precision: row[4].flatMap(Int.init) ?? 0, scale: row[5].flatMap(Int.init) ?? 0
             ).written
         }
@@ -87,6 +89,11 @@ extension SQLServerConnection {
     }
 
     // MARK: Asking
+
+    /// The type of a column or a parameter `c`: a user's own type is there only for a login with a right on it. For another, `b` has the
+    /// type it is made from, or nothing for a type of an assembly or a table.
+    private static let types =
+        "left join sys.types t on t.user_type_id = c.user_type_id left join sys.types b on b.user_type_id = c.system_type_id"
 
     static let unreadable = DatabaseError(kind: .query, message: "The server's catalog could not be read.")
 
@@ -155,6 +162,9 @@ extension SQLServerConnection {
     }
 
     func parts(of object: CatalogObject) async throws -> Parts {
+        guard !isBefore2016 else {
+            throw DatabaseError(kind: .query, message: "The details of a table or a view can be read from SQL Server 2016 and newer only.")
+        }
         let results = try await read(
             Self.finding(object) + """
                 select o.name, rtrim(o.type) type, s.name schema_name, convert(nvarchar(128), databasepropertyex(db_name(), 'Collation')) collation,
@@ -163,7 +173,7 @@ extension SQLServerConnection {
                        (select count(*) from sys.objects where parent_object_id = @id and type = 'EC') edge_constraints, \(Self.comment(1, "@id"))
                 from sys.all_objects o join sys.schemas s on s.schema_id = o.schema_id where o.object_id = @id;
 
-                select t.*, h.name history_name, hs.name history_schema, l.name lob_space, l.is_default lob_is_default,
+                select t.*, h.name history_name, hs.name history_schema, l.name lob_space, l.is_default lob_is_default, l.type lob_space_type,
                        (select c.name from sys.columns c join sys.periods p on p.object_id = c.object_id and p.start_column_id = c.column_id
                         where p.object_id = t.object_id) period_start,
                        (select c.name from sys.columns c join sys.periods p on p.object_id = c.object_id and p.end_column_id = c.column_id
@@ -172,11 +182,17 @@ extension SQLServerConnection {
                 left join sys.data_spaces l on l.data_space_id = t.lob_data_space_id
                 where t.object_id = @id;
 
-                select c.*, t.name type_name, case when t.is_user_defined = 1 then ts.name end type_schema, dc.name default_name,
+                select c.*, coalesce(t.name, b.name) type_name, case when t.is_user_defined = 1 then ts.name end type_schema,
+                       case when t.user_type_id is null then 1 else 0 end type_is_hidden,
+                       case when c.default_object_id <> isnull(t.default_object_id, 0) then bd.name end bound_default, bds.name bound_default_schema,
+                       case when c.rule_object_id <> isnull(t.rule_object_id, 0) then br.name end bound_rule, brs.name bound_rule_schema, dc.name default_name,
                        dc.definition default_definition, cc.definition computed_definition, cc.is_persisted,
                        convert(nvarchar(40), ic.seed_value) seed, convert(nvarchar(40), ic.increment_value) increment, ic.is_not_for_replication,
                        mc.masking_function, ek.name encryption_key, xs.name xml_schema, xc.name xml_collection, \(Self.comment(1, "@id", "c.column_id"))
-                from sys.all_columns c join sys.types t on t.user_type_id = c.user_type_id join sys.schemas ts on ts.schema_id = t.schema_id
+                from sys.all_columns c \(Self.types) left join sys.schemas ts on ts.schema_id = t.schema_id
+                left join sys.objects bd on bd.object_id = c.default_object_id and bd.parent_object_id = 0
+                left join sys.schemas bds on bds.schema_id = bd.schema_id
+                left join sys.objects br on br.object_id = c.rule_object_id left join sys.schemas brs on brs.schema_id = br.schema_id
                 left join sys.default_constraints dc on dc.parent_object_id = c.object_id and dc.parent_column_id = c.column_id
                 left join sys.computed_columns cc on cc.object_id = c.object_id and cc.column_id = c.column_id
                 left join sys.identity_columns ic on ic.object_id = c.object_id and ic.column_id = c.column_id
@@ -188,7 +204,7 @@ extension SQLServerConnection {
 
                 select i.*, k.name constraint_name, d.name space_name, d.type space_type, d.is_default space_is_default,
                        p.least compression, p.most most_compression, st.no_recompute, convert(varchar(20), h.bucket_count) bucket_count,
-                       x.secondary_type_desc, px.name primary_xml_index,
+                       x.secondary_type_desc, x.xml_index_type, px.name primary_xml_index,
                        coalesce((select convert(nvarchar(max), value) from sys.extended_properties where class = 1 and major_id = k.object_id
                                  and minor_id = 0 and name = N'MS_Description'), '') constraint_comment, \(Self.comment(7, "@id", "i.index_id"))
                 from sys.indexes i
@@ -269,9 +285,9 @@ extension SQLServerConnection {
         }
         var script = SQLServerScript()
         let word = object.kind.rawValue.uppercased()
-        script.add(
-            module: SQLServerScript.renamed(definition, to: (schema, name), kinds: object.kind == .procedure ? ["PROC", "PROCEDURE"] : [word]),
-            module)
+        let renamed = SQLServerScript.renamed(definition, to: (schema, name), kinds: object.kind == .procedure ? ["PROC", "PROCEDURE"] : [word])
+        if renamed == nil { script.add(note: SQLServerScript.unrenamed(name)) }
+        script.add(module: renamed ?? definition, module)
         script.add(comment: module["comment"], on: [("SCHEMA", schema), (word, name)])
         for parameter in results[1] { script.add(comment: parameter["comment"], on: [("SCHEMA", schema), (word, name), ("PARAMETER", parameter["name"] ?? "")]) }
         if object.kind == .view {
@@ -284,6 +300,9 @@ extension SQLServerConnection {
 
 /// A type as a column is declared with it.
 struct SQLServerType {
+    /// Stands for a type the login may not see.
+    static let hidden = "(hidden type)"
+
     var name: String
     /// The schema of one that a user made.
     var schema: String?
