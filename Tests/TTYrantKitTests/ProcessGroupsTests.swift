@@ -194,13 +194,18 @@ struct ProcessGroupsTests {
     @Test func theSamplerSeesThisProcessAtWork() throws {
         let sampler = ProcessSampler()
         let me = try #require(ProcessIdentity(getpid()))
+        let start = ContinuousClock.now
         let first = try #require(sampler.sample().first { $0.id == me })
         #expect(first.cpu == nil && first.memory > 0 && first.parent == getppid())
-        let end = ContinuousClock.now + .milliseconds(300)
-        while ContinuousClock.now < end {}
-        // One core was kept busy. Far less would mean ticks taken for nanoseconds.
+        // Work done, not time passed: a busy machine gives this process only a part of a core.
+        let used = 200_000_000.0
+        let before = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        while Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - before) < used {}
         let cpu = try #require(sampler.sample().first { $0.id == me }?.cpu)
-        #expect(cpu > 20)
+        // The least it can be, as the samples were taken within this time. Half of it
+        // leaves room for the clocks; ticks taken for nanoseconds give a 40th.
+        let least = used / (start.duration(to: .now) / .nanoseconds(1)) * 100
+        #expect(cpu > least / 2)
         #expect(ProcessSampler.command(of: me)?.isEmpty == false)
     }
 }
