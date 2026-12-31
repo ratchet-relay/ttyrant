@@ -161,8 +161,34 @@ import Testing
         gathered.add(told)
         gathered.sayWhatIsLeftOut(messages: 500, errors: 1)
         #expect(gathered.results[0].messages.map(\.text) == [
-            "Only the first 1,000 messages are kept. 500 more were left out.", "Only the first 1,000 errors are kept. 1 more was left out.", "a",
+            "a", "Only the first 1,000 messages are kept. 500 more were left out.", "Only the first 1,000 errors are kept. 1 more was left out.",
         ])
+    }
+
+    /// At each place there is, in front of what `DatabaseError.place` counts there.
+    @Test func aMessageIsPutInItsPlace() {
+        var rows = QueryResult(columns: [.init(name: "a", typeName: "int")])
+        rows.messages = [ServerMessage(text: "a"), ServerMessage(text: "b")]
+        rows.messagesBefore = 1
+        func order(_ place: Int) -> [String] {
+            var gathered = SQLServerConnection.Gathered()
+            gathered.add(QueryResult(status: "one", rowsAffected: 1))
+            gathered.add(rows)
+            #expect(gathered.size == 4)
+            gathered.insert(ServerMessage(text: "new"), at: place)
+            return gathered.results.flatMap { result in
+                let said = result.messages.map(\.text)
+                return said.prefix(result.messagesBefore) + [result.columns.isEmpty ? "one" : "rows"] + said.dropFirst(result.messagesBefore)
+            }
+        }
+        for place in 0...4 {
+            var all = ["one", "a", "rows", "b"]
+            all.insert("new", at: place)
+            #expect(order(place) == all, "\(place)")
+        }
+        var none = SQLServerConnection.Gathered()
+        none.insert(ServerMessage(text: "new"), at: 0)
+        #expect(none.results.map { $0.messages.map(\.text) } == [["new"]])
     }
 }
 

@@ -194,11 +194,12 @@ struct SQLServerDriverTests {
             """, rowLimit: 100)
         #expect(results.map(\.status) == ["2 rows affected", "2 rows", "1 row affected", "1 row", "1 row", "1 row", "1 row"])
         #expect(results.map(\.rowsAffected) == [2, nil, 1, nil, nil, nil, nil])
-        #expect(results[0].messages.map(\.text) == ["hello"])
+        #expect(results[0].messages.map(\.text) == ["hello"] && results[0].messagesBefore == 0)
         #expect(await connection.reasonToStayOpen()?.contains("temporary") == true)
         #expect(try await connection.run("print 'only'", rowLimit: 1) == {
             var result = QueryResult(status: "Done")
             result.messages = [ServerMessage(text: "only")]
+            result.messagesBefore = 1
             return [result]
         }())
         #expect(try await connection.run("-- nothing", rowLimit: 1).map(\.status) == ["Done"])
@@ -210,7 +211,9 @@ struct SQLServerDriverTests {
         let error = try #require(await failure(connection, sql))
         #expect(error.kind == .query && error.code == "8134" && error.position == 10)
         #expect(error.resultsBefore.map(\.rows) == [[["1"]], [["3"]], [["4"]]])
-        #expect(error.resultsBefore[1].messages == [ServerMessage(level: .error, text: "second")])
+        #expect(error.resultsBefore[1].messages == [ServerMessage(level: .error, text: "second", position: 30)] && error.place == 1)
+        let early = try #require(await failure(connection, "print 'a'\nselect 1/0\nprint 'b'\nselect 2\nprint 'c'"))
+        #expect(early.place == 1 && early.resultsBefore.flatMap(\.messages).map(\.text) == ["a", "b", "c"])
         // In the second batch, and at the name the message has.
         let later = try #require(await failure(connection, "select 1\nGO\n\nselect *\n  from nosuch"))
         #expect(later.position == 30 && later.resultsBefore.count == 1)
@@ -277,6 +280,7 @@ struct SQLServerDriverTests {
         let connection = try await connect(server)
         let cut = try await connection.run("begin tran; \(many); commit", rowLimit: 5)
         #expect(cut.last?.messages.last?.text.contains("left a transaction open") == true)
+        #expect(cut.last?.messages.last?.notice == "Transaction left open")
         #expect(await connection.isInTransaction())
         // One the script does not end is the user's to leave open.
         let open = try await connection.run("rollback\nGO\nbegin tran; \(many)", rowLimit: 5)
@@ -480,6 +484,8 @@ struct SQLServerDriverTests {
         let start = ContinuousClock.now
         let error = try #require(await failure(connection, String(repeating: "insert #t values (1) -- \(String(repeating: "x", count: 300))\n", count: 1200)))
         #expect(error.code == "2627" && error.position == 1)
+        // The second is on the second line, after 325 characters.
+        #expect(error.resultsBefore.flatMap(\.messages).first { $0.level == .error }?.position == 326)
         // With a look for each it would be minutes.
         #expect(ContinuousClock.now - start < .seconds(10))
     }
@@ -500,7 +506,13 @@ struct SQLServerDriverTests {
         let stopped = try #require(await running.value)
         #expect(stopped.kind == .canceled && stopped.resultsBefore.count == 1)
         let said = try #require(stopped.resultsBefore.first).messages
-        #expect(said.count == 1001 && said[0].level == .warning && said[0].text.hasPrefix("Only the first 1,000 messages are kept.") && said[1].text == "row 1")
+        #expect(said.count == 1001 && said[1000].level == .warning && said[1000].text.hasPrefix("Only the first 1,000 messages are kept.") && said[0].text == "row 1")
+        // An error from before the stop is kept, where it came.
+        let failing = Task { await failure(connection, "print 'a'\nselect 1/0\nprint 'b'\nwaitfor delay '00:00:30'") }
+        try await Task.sleep(for: .seconds(1))
+        connection.cancel()
+        let after = try #require(await failing.value)
+        #expect(after.kind == .canceled && after.resultsBefore.flatMap(\.messages).map(\.level) == [.info, .error, .info])
         // The next run counts from the start, and errors by themselves. One after those that are left out still fails it.
         let error = try #require(await failure(connection, """
             declare @i int = 0; while @i < 2500 begin print 'a'; raiserror('no', 16, 1); set @i += 1 end

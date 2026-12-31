@@ -111,44 +111,68 @@ enum QueryText {
             .map { errorMark($0, in: text) }
     }
 
-    /// Whether what the server said is all a result has, so that it is shown where rows would be.
-    static func isOnlyMessages(_ result: QueryResult) -> Bool { result.columns.isEmpty && !result.messages.isEmpty }
+    /// What a result came to, in a word or two: its rows, or what the statement did.
+    static func count(_ result: QueryResult) -> String {
+        guard !result.columns.isEmpty else { return result.status.isEmpty ? "Done" : result.status }
+        return "\(result.rows.count.formatted()) \(result.rows.count == 1 ? "row" : "rows")"
+    }
 
-    /// The line under the grid for one result, and what the server said with its rows.
-    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration) -> String {
-        var parts: [String] = []
+    /// One part of the line under the grid.
+    struct Part: Equatable {
+        enum Kind: Equatable { case plain, notice, error }
+        var kind = Kind.plain
+        var text: String
+    }
+
+    /// The line as text, on one line whatever is in its parts.
+    static func line(_ parts: [Part]) -> String { parts.map { oneLine($0.text) }.joined(separator: " · ") }
+
+    static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The line under the grid for one result of a run that said `messages`. What must not be missed is first, as the end can be cut off.
+    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration, messages: [ServerMessage] = []) -> [Part] {
+        var text = count(result)
         if !result.columns.isEmpty {
-            let count = result.rows.count
-            var rows = "\(count.formatted()) \(count == 1 ? "row" : "rows")"
-            if result.isCutShort { rows += ", " + cap.stopped }
-            if result.skippedRest { rows += "; any statements after it did not run" }
-            if result.mayHaveSkippedRest { rows += "; any statements after it may not have run" }
-            parts.append(rows)
-        } else {
-            parts.append(result.status.isEmpty ? "Done" : result.status)
+            if result.isCutShort { text += ", " + cap.stopped }
         }
-        parts.append(time(elapsed))
-        return ([parts.joined(separator: " · ")] + messageLines(isOnlyMessages(result) ? [] : result.messages, room: footerLines - 1)).joined(separator: "\n")
+        var skipped: [Part] = []
+        if result.skippedRest {
+            skipped = [Part(kind: .notice, text: "Statements after it did not run")]
+        } else if result.mayHaveSkippedRest {
+            skipped = [Part(kind: .notice, text: "Statements after it may not have run")]
+        }
+        return notices(messages) + skipped + [Part(text: text), Part(text: time(elapsed))] + tally(messages)
     }
 
-    /// The same for an error, with what the server said besides it: the error stands where a result would show that.
-    /// `shown` is which of its results the grid shows, whose messages may be there.
-    static func footer(_ error: DatabaseError, in sql: String, after before: String, shown: Int? = nil) -> String {
-        let text = describe(error, in: sql, after: before)
-        let used = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-        let others = error.resultsBefore.enumerated().filter { $0.offset != shown || !isOnlyMessages($0.element) }.map(\.element)
-        let said = messageLines(others.flatMap(\.messages), room: max(footerLines - used, 2))
-        return ([text] + said).joined(separator: "\n")
+    /// The same for an error, which `messages` does not have. The rest of what the server said of it is with the messages.
+    static func footer(_ error: DatabaseError, in sql: String, after before: String, messages: [ServerMessage] = []) -> [Part] {
+        let undone = error.rolledBackBefore ? [Part(kind: .notice, text: "Earlier statements rolled back")] : []
+        var said = Part(text: "Canceled.")
+        if error.kind != .canceled {
+            said = Part(kind: .error, text: error.message)
+            if let position = error.position, position >= 1,
+                let (line, _) = lineAndColumn(before.unicodeScalars.count + position, in: before + sql) { said.text += " Line \(line)" }
+        }
+        return undone + notices(messages) + [said] + tally(messages)
     }
 
-    /// The most lines under the grid.
-    static let footerLines = 9
+    /// Each once.
+    private static func notices(_ messages: [ServerMessage]) -> [Part] {
+        messages.compactMap(\.notice).reduce(into: [Part]()) { parts, text in
+            if !parts.contains(where: { $0.text == text }) { parts.append(Part(kind: .notice, text: text)) }
+        }
+    }
 
-    /// What the server said, in as many lines as there is room for.
-    private static func messageLines(_ messages: [ServerMessage], room most: Int) -> [String] {
-        let lines = messages.flatMap { $0.text.split(whereSeparator: \.isNewline).map(String.init) }
-        guard lines.count > most else { return lines }
-        return lines.prefix(most - 1) + ["and \((lines.count - most + 1).formatted()) more lines"]
+    /// `12 messages, 1 warning, 2 errors`, without those that have a notice, or nothing for none.
+    private static func tally(_ messages: [ServerMessage]) -> [Part] {
+        let messages = messages.filter { $0.notice == nil }
+        let errors = messages.count { $0.level == .error }
+        let warnings = messages.count { $0.level == .warning || $0.level == .denied }
+        let parts = [(messages.count - errors - warnings, "message"), (warnings, "warning"), (errors, "error")]
+            .filter { $0.0 > 0 }.map { "\($0.formatted()) \($1)\($0 == 1 ? "" : "s")" }
+        return parts.isEmpty ? [] : [Part(text: parts.joined(separator: ", "))]
     }
 
     /// How many rows a run of `sql` may bring back: the LIMIT it ends in, or its TOP,
