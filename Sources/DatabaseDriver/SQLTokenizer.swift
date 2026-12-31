@@ -75,6 +75,8 @@ package enum SQLTokenizer {
         static let routine = Word(rawValue: 1 << 9)
         /// A function of T-SQL that takes a type first: `convert(int, a)`.
         static let convert = Word(rawValue: 1 << 10)
+        /// A keyword of T-SQL that is a plain name where a name goes, such as `sequence`.
+        static let name = Word(rawValue: 1 << 11)
 
         /// Of a word in lower case.
         init(_ word: String, _ dialect: SQLDialect) {
@@ -97,6 +99,7 @@ package enum SQLTokenizer {
                     kinds.insert(.continuesDefinition)
                 }
                 if ["convert", "try_convert"].contains(word) { kinds.insert(.convert) }
+                if dialect.unreservedKeywords.contains(word) { kinds.insert(.name) }
             }
             if dialect.keywords.contains(word) || dialect.unreservedKeywords.contains(word) { kinds.insert(.keyword) }
             if dialect.typeNames.contains(word) { kinds.insert(.typeName) }
@@ -326,7 +329,7 @@ package enum SQLTokenizer {
             func isName(_ index: Int) -> Bool {
                 if marks.indices.contains(index), case .quotedName = marks[index] { return true }
                 if isVariable(index) { return true }
-                return word(index).map { !$0.contains(.keyword) } ?? false
+                return word(index).map { !$0.contains(.keyword) || $0.contains(.name) } ?? false
             }
             func endsOrContinues(_ index: Int) -> Bool {
                 guard marks.indices.contains(index) else { return true }

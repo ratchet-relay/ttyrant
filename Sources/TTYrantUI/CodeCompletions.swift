@@ -22,6 +22,8 @@ struct CodeCompletions: Equatable {
         var color: CodeToken.Kind?
         /// The list goes on once it is written, as with what is in a folder.
         var continues = false
+        /// Return writes it only once an arrow key has moved in the list, and is a new line before. Tab writes it either way.
+        var isGuess = false
     }
 
     /// The most that is offered; more typing finds the rest.

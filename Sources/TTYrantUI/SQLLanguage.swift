@@ -193,6 +193,7 @@ extension CodeCompletions {
 extension CodeCompletions.Item {
     init(_ item: SQLCompletion.Item) {
         self.init(title: item.title, detail: item.detail, text: item.text, caretFromEnd: item.caretFromEnd)
+        isGuess = item.isGuess
         switch item.kind {
         case .keyword: color = .keyword
         case .type: color = .typeName

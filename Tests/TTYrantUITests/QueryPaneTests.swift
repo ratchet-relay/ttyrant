@@ -108,6 +108,7 @@ import TTYrantKit
         ("delete t; in|sert t (a) output inserted.a select a from u union all select 2; delete u", "insert t (a) output inserted.a select a from u union all select 2;"),
         ("merge| t using u on 1 = 1 when matched then update set a = 1 when not matched then insert (a) values (1); delete t",
             "merge t using u on 1 = 1 when matched then update set a = 1 when not matched then insert (a) values (1);"),
+        ("insert| into t (is_selected, [select]) select 1, 2", "insert into t (is_selected, [select]) select 1, 2"),
         // All of its batch is the routine's code.
         ("select 1\nGO\ncreate or alter procedure p @a int as\nbegin\ndelete t; sel|ect @a; end\nexec q\nGO\nselect 2",
             "create or alter procedure p @a int as\nbegin\ndelete t; select @a; end\nexec q"),
@@ -125,6 +126,9 @@ import TTYrantKit
         "if @x = 1 delete a; el|se delete b;", "if 1 = 0 begin; delete a; dele|te b; end; select 1", "begin try delete a; del|ete b; end try begin catch; end catch",
         "while 1 = 1 begin; delete| a; end", "begin; begin tran; del|ete a; commit; end", "begin delete a; sel|ect 1",
         "select 1; create view v as sel|ect 1", "select 1; create procedure p as select 1; del|ete t",
+        // Nothing need end the statement before a routine, and all after it is its code.
+        "use shop\ncreate procedure purge as\nset nocount on;\ndelete| from orders;", "if object_id('p') is not null drop procedure p\ncreate or alter proc p as select 1;\ndelete| t;",
+        "print 'a'\nalter view v as select 1; sel|ect 2",
         // Two of them with no semicolon between.
         "select 1; sel|ect 2 delete t; select 3", "select 1; insert| t values (1) select 2; select 3", "select 1; in|sert t default values select 2",
         "insert| t select 1 select 2;", "insert| t (a) (select 1) select 2;", "merge| t using u on 1 = 1 when matched then delete",

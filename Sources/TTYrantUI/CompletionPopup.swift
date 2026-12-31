@@ -9,6 +9,8 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private static let rowID = NSUserInterfaceItemIdentifier("row")
 
     private(set) var completion: CodeCompletions?
+    /// Whether an arrow key has moved in it since it was last filled.
+    private(set) var hasMoved = false
     /// A row was clicked.
     var onAccept: (() -> Void)?
 
@@ -60,6 +62,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
         _ completion: CodeCompletions, at anchor: NSRect, of parent: NSWindow, font: NSFont, background: NSColor, colors: EditorColors
     ) {
         self.completion = completion
+        hasMoved = false
         self.font = font
         self.colors = colors
         box.fillColor = background.blended(withFraction: 0.07, of: colors.text) ?? background
@@ -113,6 +116,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// Up or down, going round at the ends.
     func move(by step: Int) {
         guard let count = completion?.items.count, count > 0 else { return }
+        hasMoved = true
         let row = (table.selectedRow + step + count) % count
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)

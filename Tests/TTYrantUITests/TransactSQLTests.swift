@@ -1,7 +1,8 @@
+import AppKit
 import DatabaseDriver
-import Foundation
 import SQLServerDriver
 import Testing
+import TTYrantKit
 @testable import TTYrantUI
 
 /// What the editor makes of T-SQL. How it runs is in `QueryPaneTests`, and how it indents in `CodeEditorKeysTests`.
@@ -30,6 +31,7 @@ import Testing
         #expect(types("declare @a int = 1, @b nvarchar(50) = N'x', @c as date, @t table (d money not null)") == ["int", "nvarchar", "date", "money"])
         #expect(types("create procedure p @a int = 1 output, @b dbo.ids readonly, @c text output as select 1") == ["int", "text"])
         #expect(types("select convert(date, a), try_convert(xml, b), cast(c as bit), date from t") == ["date", "xml", "bit"])
+        #expect(types("create table t (sequence int, offset bigint not null, row money, next date)") == ["int", "bigint", "money", "date"])
         #expect(types("create table t (id int identity(1, 1), g uniqueidentifier rowguidcol)") == ["int", "uniqueidentifier"])
     }
 
@@ -103,6 +105,68 @@ import Testing
         #expect(texts("merge Ord|").first == "Orders")
         // `GO` is written whole, and Return after it only starts a line.
         #expect(texts("select 1\ngo|") == [])
+    }
+
+    @Test(arguments: [
+        "create procedure p as\nbegin\n  declare @x int|", "use shop\ndeclare @x int|", "set nocount on\ndeclare @a int = f(1, 2), @x int|",
+        "create procedure p @a as int, @x int|", "use shop\ncreate or alter function f(@x int|", "create table t (sequence int|",
+    ])
+    func aTypeWrittenWholeIsFirst(script: String) {
+        #expect(texts(script).first == "int")
+    }
+
+    @Test func aVariableThatIsUsedIsNotBeingDeclared() {
+        #expect(texts("alter table t add b int\nupdate t set a = @x wh|").first == "where")
+        #expect(texts("create table #t (a int)\ndelete from #t where a = @x an|").first == "and")
+        #expect(texts("declare @a int\nexec p 1, @a ou|").contains("output"))
+        #expect(texts("create procedure p @a int as update t set a = @a wh|").first == "where")
+    }
+
+    @Test func theSourceOfAMergeIsKnown() {
+        #expect(texts("merge Orders using Cus|") == ["Customers"] && texts("merge into Orders as o using Cus|") == ["Customers"])
+        #expect(texts("merge Orders using Customers c on c.Em|") == ["Email"])
+        #expect(texts("create table #s (a int)\nmerge into Orders using #|") == ["#s"])
+    }
+
+    /// What `texts` gives where no catalog was read, as with SQL Server today.
+    private func unread(_ marked: String) -> [SQLCompletion.Item] {
+        let cursor = (marked as NSString).range(of: "|").location
+        return SQLCompletion.at(cursor, in: marked.replacingOccurrences(of: "|", with: ""), dialect: .sqlServer, names: .init())?.items ?? []
+    }
+
+    @Test func aTableIsNotTakenForATemporaryOne() {
+        #expect(unread("select * into #Orders from Orders|") == [])
+        #expect(unread("create table #t1 (a int)\ndelete from t1|") == [])
+        #expect(unread("create table #t1 (a int)\ndelete from #t|").map(\.text) == ["#t1"])
+    }
+
+    /// Until a column can be known, Return after `month` is a new line, and Tab writes the function.
+    @MainActor @Test func returnWritesAFunctionOnlyOnceItIsChosen() {
+        #expect(unread("select id, month|").first?.isGuess == true && items("select id, month|").first?.isGuess == false)
+        let sql = SQLEditing()
+        sql.dialect = .sqlServer
+        sql.names = { .init() }
+        let editor = sql.editor
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroll = NSScrollView(frame: window.frame)
+        editor.fill(scroll)
+        window.contentView = scroll
+        window.makeFirstResponder(editor)
+        let colors = EditorColors(Appearance())
+        editor.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: colors.text, colors: colors)
+        func after(_ keys: [Selector]) -> String {
+            editor.string = ""
+            for character in "select id, month" { editor.insertText(String(character), replacementRange: editor.selectedRange()) }
+            #expect(editor.completions.isOpen)
+            for key in keys { editor.doCommand(by: key) }
+            return editor.string
+        }
+        let (newline, tab, down) = (#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)), #selector(NSResponder.moveDown(_:)))
+        #expect(after([newline]) == "select id, month\n")
+        #expect(after([tab]) == "select id, month()")
+        #expect(after([down, newline]).hasSuffix("()"))
+        editor.closeCompletions()
     }
 
     @Test func aLongScriptIsQuick() {

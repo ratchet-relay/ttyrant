@@ -33,9 +33,9 @@ extension QueryText {
                         let end = bare[batch].lastIndex { isCode($0) || $0 == 0x3B } ?? last
                         return found.append(BatchStatement(range: first..<end + 1, start: piece.lowerBound, isClear: true))
                     }
-                    // The server takes one only at the start of its batch, and all that follows is its code.
-                    isAfterModule = true
                 }
+                // The server takes one only at the start of its batch, and all that follows is its code. No semicolon need be before it.
+                if words.indices.contains(where: { makesModule(words[$0...]) }) { isAfterModule = true }
                 let continues = words.first == "else" || (words.first == "end" && words.dropFirst().first != "conversation")
                 pieces.append(BatchStatement(
                     range: first..<last + 1, start: piece.lowerBound,
@@ -107,7 +107,7 @@ extension QueryText {
     }
 
     /// Whether they make a routine or a view, which is then all its batch does.
-    private static func makesModule(_ words: [String]) -> Bool {
+    private static func makesModule(_ words: some Collection<String>) -> Bool {
         guard let first = words.first, first == "create" || first == "alter" else { return false }
         return words.dropFirst().first { $0 != "or" && $0 != "alter" }.map(["procedure", "proc", "function", "trigger", "view"].contains) ?? false
     }
@@ -117,13 +117,13 @@ extension QueryText {
     private static func querySource(ofInsertAt insert: Int, in words: [String]) -> Int? {
         guard let select = words[insert...].firstIndex(of: "select") else { return nil }
         let isOther = words[insert..<select].contains { word in
-            ["values", "default"].contains(word) || (word.hasPrefix("(") && word.contains("select"))
+            ["values", "default"].contains(word) || (word.hasPrefix("(") && word.split { " (".contains($0) }.contains("select"))
         }
         return isOther ? nil : select
     }
 
     /// Words that can start a statement.
-    private static let starting: Set = [
+    static let starting: Set = [
         "alter", "backup", "begin", "break", "bulk", "checkpoint", "close", "commit", "continue", "copy", "create", "dbcc", "deallocate",
         "declare", "delete", "deny", "disable", "drop", "enable", "exec", "execute", "fetch", "get", "goto", "grant", "if", "insert", "kill",
         "merge", "move", "open", "print", "raiserror", "readtext", "receive", "reconfigure", "rename", "restore", "return", "revert", "revoke",

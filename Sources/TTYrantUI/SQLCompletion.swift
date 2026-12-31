@@ -27,6 +27,8 @@ struct SQLCompletion: Equatable {
         /// How far before the end of that the cursor goes, to be inside a
         /// function's parentheses.
         var caretFromEnd = 0
+        /// Whether what was typed may as well be a name that is not known here, so that Return leaves it.
+        var isGuess = false
     }
 
     /// What the names come from.
@@ -405,7 +407,8 @@ private struct SQLPlace {
         /// A name, and no reserved word.
         func name(_ index: Int) -> String? {
             guard words.indices.contains(index) else { return nil }
-            if let word = words[index].word, dialect.keywords.contains(word) { return nil }
+            // The `using` of a MERGE is no alias of its target.
+            if let word = words[index].word, dialect.keywords.contains(word) || (word == "using" && dialect.batchSeparator != nil) { return nil }
             return words[index].name
         }
 
@@ -613,10 +616,31 @@ private struct Finder {
 
     /// Whether the variable that `before` ends in is being declared there, so that its type comes next.
     private func declares(_ before: [SQLWord]) -> Bool {
-        guard ["declare", "create", "alter"].contains(before.first?.word), let last = before.dropLast().last else { return false }
-        if before.first?.word == "declare" { return last.word == "declare" || last.isMark(",") }
-        // The arguments of a routine are before its `as`.
-        return !before.contains { $0.word == "as" }
+        let before = before.dropLast()
+        guard let last = before.last else { return false }
+        if last.word == "declare" { return true }
+        if last.isMark(",") {
+            // Back over the list it is in, to the word that starts the statement.
+            var depth = 0
+            for word in before.reversed() {
+                if word.isMark(")") { depth += 1 }
+                if word.isMark("(") { depth -= 1 }
+                if depth < 0 { break }
+                if depth == 0, let word = word.word, QueryText.starting.contains(word) {
+                    if word == "declare" { return true }
+                    break
+                }
+            }
+        }
+        // The arguments of a routine are before its `as`, which is not that of `@a as int`.
+        guard let routine = before.indices.dropFirst().last(where: {
+            ["procedure", "proc", "function"].contains(before[$0].word) && ["create", "alter"].contains(before[$0 - 1].word)
+        }) else { return false }
+        return !before.indices[(routine + 1)...].contains { index in
+            guard before[index].word == "as" else { return false }
+            if case .variable = before[index - 1].kind { return false }
+            return true
+        }
     }
 
     private static let beforeIntoTable: Set<String> = [
@@ -632,6 +656,8 @@ private struct Finder {
             guard !quoted, let word = last.word else { return true }
             // Such as `loop`, which is a plain name outside of a body.
             if locals != nil, dialect.bodyLanguages.contains(where: { $0.keywords.contains(word) }) { return false }
+            // In T-SQL `sequence` and `row` are names of columns as well. After `output` comes a value.
+            if isTransact, word != "output" { return !dialect.keywords.contains(word) }
             return !dialect.keywords.contains(word) && !dialect.unreservedKeywords.contains(word)
         case .mark(")"), .mark("]"): return true
         case .mark("*"):
@@ -774,7 +800,8 @@ private struct Finder {
     /// Where a value goes (`isValue`), without the schemas and without the
     /// tables the query names, which are offered there as it knows them.
     private mutating func addTables(isValue: Bool = false) {
-        for name in isValue ? [] : temporaryTables { add(CatalogNode(name: name, kind: "table"), detail: "temporary table") }
+        // `Orders` is not `#Orders`: its mark has to be typed.
+        for name in isValue || !(typed.isEmpty || typed.hasPrefix("#")) ? [] : temporaryTables { add(CatalogNode(name: name, kind: "table"), detail: "temporary table") }
         let named = isValue ? place.tables.compactMap { table in node(of: table).map { (schema: schema(of: table.names)?.name, name: $0.name) } } : []
         guard names.hasSchemas else {
             for table in tables(in: names.catalog) where !named.contains(where: { $0.name == table.name }) {
@@ -863,6 +890,8 @@ private struct Finder {
         add(functions.sorted { ($0.count, $0) < ($1.count, $1) }, as: .function)
         for index in count..<found.count {
             call(index, takesArguments: !dialect.functionsWithoutArguments.contains(found[index].item.title.lowercased()))
+            // `month` may be a column, and no column is known that would come before the function.
+            found[index].item.isGuess = isTransact && names.catalog.isEmpty
         }
     }
 
