@@ -127,6 +127,13 @@ package enum SQLScript {
         }
     }
 
+    /// Whether an `END` after `words`, in lower case, is of a column of T-SQL and no block's: `generated always as row end`,
+    /// or one of a ledger table. `select 1 as row` before a block's `END` is not.
+    package static func isColumnEnd(after words: some BidirectionalCollection<String>) -> Bool {
+        let last = Array(words.suffix(3))
+        return last.count == 3 && last[0] == "always" && last[1] == "as" && ["row", "transaction_id", "sequence_number"].contains(last[2])
+    }
+
     /// Whether a statement, read up to a semicolon, makes a routine whose code
     /// is several statements without quotes, as MySQL's are.
     private static func hasBareBody(_ words: [String]) -> Bool {
@@ -154,7 +161,7 @@ package enum SQLScript {
         return !pieces.dropFirst().contains(where: makesRoutine)
     }
 
-    private static func isSpace(_ unit: UInt16) -> Bool {
+    static func isSpace(_ unit: UInt16) -> Bool {
         UnicodeScalar(unit).map(Character.init)?.isWhitespace ?? false
     }
 

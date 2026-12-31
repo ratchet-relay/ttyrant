@@ -272,7 +272,7 @@ public final class CodeDocument {
     /// writing it: the end of a token cannot say, and a `$` may only become
     /// code with the `(` after it. It has no line break. A syntax that reads
     /// by line reads the one line, and one that reads the whole text reads
-    /// all of it once.
+    /// all of it once. What starts a name in quotes there, as `[` does in T-SQL, is code: only the rest of the name is text.
     public func place(of typed: String, at location: Int) -> CodePlace {
         switch syntax {
         case .byLine(let syntax): return place(of: typed, at: location, by: syntax)
@@ -282,7 +282,9 @@ public final class CodeDocument {
             let text = all.withUnsafeBufferPointer { part in
                 part.baseAddress.map { String(utf16CodeUnits: $0, count: part.count) } ?? ""
             }
-            return Self.place(syntax.read(text), at: location)
+            let tokens = syntax.read(text)
+            if tokens.contains(where: { $0.kind == .quotedName && $0.range.location == location }) { return .code }
+            return Self.place(tokens, at: location)
         case nil: return .code
         }
     }

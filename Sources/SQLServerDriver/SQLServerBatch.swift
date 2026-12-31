@@ -31,8 +31,8 @@ struct SQLServerBatch: Equatable {
         let units = Array(sql.utf16)
         var bare = units
         var temporary: [Int] = []
-        for token in SQLTokenizer.tokens(in: sql, dialect: .sqlServer)
-        where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+        let tokens = SQLTokenizer.tokens(in: units, dialect: .sqlServer)
+        for token in tokens where [.string, .comment, .quotedIdentifier].contains(token.kind) {
             let isName = token.kind == .quotedIdentifier
             if isName, token.range.location + 1 < units.count, units[token.range.location + 1] == 0x23 { temporary.append(token.range.location) }
             for index in token.range.location..<min(NSMaxRange(token.range), units.count) {
@@ -59,14 +59,9 @@ struct SQLServerBatch: Equatable {
                 runsText: runsText(bare[start..<end], words)))
         }
 
-        var lineStart = 0
-        while lineStart <= units.count {
-            let lineEnd = units[lineStart...].firstIndex { $0 == 10 || $0 == 13 } ?? units.count
-            if let count = repeats(of: bare[lineStart..<lineEnd]) {
-                close(at: lineStart, count: count)
-                start = lineEnd
-            }
-            lineStart = lineEnd + 1
+        for separator in SQLScript.separators(in: units, tokens: tokens, dialect: .sqlServer) {
+            close(at: separator.line.lowerBound, count: separator.count)
+            start = separator.line.upperBound
         }
         close(at: units.count, count: 1)
         return batches
@@ -75,18 +70,6 @@ struct SQLServerBatch: Equatable {
     private static let commentUnit: UInt16 = 1
     private static let quotedUnit: UInt16 = 2
     private static let nameUnit: UInt16 = 3
-
-    /// The count of a `GO` line: 1 without a number, nil for any other line.
-    /// Only a comment may follow it.
-    private static func repeats(of line: ArraySlice<UInt16>) -> Int? {
-        guard let first = line.first(where: { !isSpace($0) }), first == 0x47 || first == 0x67 else { return nil }
-        var code = line[...]
-        while let last = code.last, last == commentUnit || isSpace(last) { code.removeLast() }
-        let parts = String(decoding: code, as: UTF16.self).split(whereSeparator: \.isWhitespace)
-        guard parts.first?.lowercased() == "go", parts.count <= 2 else { return nil }
-        guard parts.count == 2 else { return 1 }
-        return parts[1].allSatisfy { $0.isASCII && $0.isNumber } ? Int(parts[1]) : nil
-    }
 
     private static func runsText(_ bare: ArraySlice<UInt16>, _ words: [Word]) -> Bool {
         if words.contains(where: { $0.text == "sp_executesql" }) { return true }

@@ -1070,7 +1070,7 @@ final class QueryPane: NSObject, Pane {
         // is not known.
         if let position = error.position, editor.version == ranVersion,
             let range = QueryText.errorRange(position: position, in: sql, offset: before.utf16.count) {
-            let mark = QueryText.errorMark(range, in: editor.string)
+            let mark = QueryText.errorMark(range, in: editor.string, dialect: self.sql.dialect)
             editor.setProblems([CodeProblem(range: mark, message: error.message, version: ranVersion)], from: Self.running)
             editor.scrollRangeToVisible(mark)
         }

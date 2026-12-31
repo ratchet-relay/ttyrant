@@ -10,7 +10,7 @@ package struct SQLToken: Equatable {
         case comment
         /// A name in identifier quotes, such as `"Order"`.
         case quotedIdentifier
-        /// A positional parameter, such as `$1`.
+        /// A positional parameter, such as `$1`, or a variable, such as `@id`.
         case parameter
         /// A type's name where a type goes, such as `text` in `name text`.
         case typeName
@@ -73,6 +73,10 @@ package enum SQLTokenizer {
         static let create = Word(rawValue: 1 << 8)
         /// `function` or `procedure`.
         static let routine = Word(rawValue: 1 << 9)
+        /// A function of T-SQL that takes a type first: `convert(int, a)`.
+        static let convert = Word(rawValue: 1 << 10)
+        /// A keyword of T-SQL that is a plain name where a name goes, such as `sequence`.
+        static let name = Word(rawValue: 1 << 11)
 
         /// Of a word in lower case.
         init(_ word: String, _ dialect: SQLDialect) {
@@ -90,6 +94,13 @@ package enum SQLTokenizer {
                 case "function", "procedure": .routine
                 default: []
                 }
+            if !dialect.nameMarks.isEmpty {
+                if ["identity", "rowguidcol", "sparse", "persisted", "masked", "output", "out", "readonly"].contains(word) {
+                    kinds.insert(.continuesDefinition)
+                }
+                if ["convert", "try_convert"].contains(word) { kinds.insert(.convert) }
+                if dialect.unreservedKeywords.contains(word) { kinds.insert(.name) }
+            }
             if dialect.keywords.contains(word) || dialect.unreservedKeywords.contains(word) { kinds.insert(.keyword) }
             if dialect.typeNames.contains(word) { kinds.insert(.typeName) }
             self = kinds
@@ -182,6 +193,8 @@ package enum SQLTokenizer {
             case word(Word, NSRange)
             /// A name in identifier quotes.
             case quotedName(NSRange)
+            /// Such as `@id`.
+            case variable
             case string(NSRange)
             case punctuation(Punctuation)
             /// A number, a parameter, an operator.
@@ -198,6 +211,8 @@ package enum SQLTokenizer {
         private let stringsUseBackslashEscapes: Bool
         private let hasDollarQuotedStrings: Bool
         private let blockCommentsNest: Bool
+        private let nameMarks: [UInt16]
+        private let stringPrefixes: [UInt16]
         /// For each ASCII unit, whether it can only start a word: a letter
         /// or `_` that starts no comment and has no part in quoting.
         private let startsOnlyWord: [Bool]
@@ -220,7 +235,9 @@ package enum SQLTokenizer {
             stringsUseBackslashEscapes = dialect.stringsUseBackslashEscapes
             hasDollarQuotedStrings = dialect.hasDollarQuotedStrings
             blockCommentsNest = dialect.blockCommentsNest
-            let others = lineComments.map { $0[0] } + quotes.map(\.open) + escapePrefixes + stringQuotes
+            nameMarks = dialect.nameMarks.compactMap { String($0).utf16.first }
+            stringPrefixes = dialect.stringPrefixes.compactMap { String($0).utf16.first }
+            let others = lineComments.map { $0[0] } + quotes.map(\.open) + escapePrefixes + stringPrefixes + stringQuotes
             startsOnlyWord = (0..<128).map { Self.isWordStart($0) && !others.contains($0) }
         }
 
@@ -245,10 +262,21 @@ package enum SQLTokenizer {
                     index += 2
                     string(until: apostrophe, backslashes: true)
                     add(.string, from: start)
+                } else if stringPrefixes.contains(unit), at(index + 1) == apostrophe, !isWordUnit(at(index - 1)) {
+                    index += 2
+                    string(until: apostrophe, backslashes: false)
+                    add(.string, from: start)
                 } else if let quote = quotes.first(where: { $0.open == unit }) {
                     index += 1
                     quoted(until: quote.close)
                     add(.quotedIdentifier, from: start)
+                } else if nameMarks.contains(unit) {
+                    markedName(from: start)
+                } else if unit == dollar, !nameMarks.isEmpty, isDigit(at(index + 1)) {
+                    // Money.
+                    index += 1
+                    number()
+                    add(.number, from: start)
                 } else if unit == dollar, hasDollarQuotedStrings || isDigit(at(index + 1)) {
                     dollarToken(from: start)
                 } else if isDigit(unit) || (unit == dot && isDigit(at(index + 1))), !isWordUnit(at(index - 1)) {
@@ -294,10 +322,14 @@ package enum SQLTokenizer {
                 guard marks.indices.contains(index), case .punctuation(let mark) = marks[index] else { return nil }
                 return mark
             }
+            func isVariable(_ index: Int) -> Bool {
+                if marks.indices.contains(index), case .variable = marks[index] { true } else { false }
+            }
             /// A name of the kind a column or argument has: a word that is no keyword, or a quoted one.
             func isName(_ index: Int) -> Bool {
                 if marks.indices.contains(index), case .quotedName = marks[index] { return true }
-                return word(index).map { !$0.contains(.keyword) } ?? false
+                if isVariable(index) { return true }
+                return word(index).map { !$0.contains(.keyword) || $0.contains(.name) } ?? false
             }
             func endsOrContinues(_ index: Int) -> Bool {
                 guard marks.indices.contains(index) else { return true }
@@ -321,6 +353,9 @@ package enum SQLTokenizer {
                     || previous.contains(.comesBeforeType)
                     || (previous.contains(.as) && endsCast(index + 1))
                     || last == index - 1
+                    // `declare @a int = 1`, and `declare @a as int = 1`.
+                    || isVariable(index - 1) || (previous.contains(.as) && isVariable(index - 2))
+                    || (punctuation(index - 1) == .open && word(index - 2)?.contains(.convert) == true)
                     || (previous.contains(.with) && last == index - 2)
                     || (isName(index - 1) && endsOrContinues(index + 1))
                 if isType {
@@ -356,6 +391,18 @@ package enum SQLTokenizer {
             let word = words.word(at: start..<index, hash: hash, in: units)
             marks.append(.word(word, NSRange(location: start, length: index - start)))
             if word.contains(.keyword) { add(.keyword, from: start) }
+        }
+
+        /// `@id`, a variable, or `#orders`, a temporary table: a plain name, whatever word it has in it.
+        private mutating func markedName(from start: Int) {
+            index += 1
+            while index < end, isWordUnit(units[index]) { index += 1 }
+            if units[start] == atSign {
+                tokens.append(SQLToken(kind: .parameter, range: NSRange(location: start, length: index - start)))
+                marks.append(.variable)
+            } else {
+                marks.append(.word([], NSRange(location: start, length: index - start)))
+            }
         }
 
         /// `/* ... */`, nested when the dialect says so.
@@ -554,7 +601,7 @@ package enum SQLTokenizer {
 
         private func isWordUnit(_ unit: UInt16?) -> Bool {
             guard let unit else { return false }
-            return Self.isWordStart(unit) || isDigit(unit) || unit == dollar
+            return Self.isWordStart(unit) || isDigit(unit) || unit == dollar || nameMarks.contains(unit)
         }
 
         private let newline: UInt16 = 10
@@ -563,6 +610,7 @@ package enum SQLTokenizer {
         private let apostrophe: UInt16 = 39
         private let backslash: UInt16 = 92
         private let dollar: UInt16 = 36
+        private let atSign: UInt16 = 64
         private let dot: UInt16 = 46
         private let comma: UInt16 = 44
         private let openParenthesis: UInt16 = 40
