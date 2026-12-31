@@ -82,13 +82,14 @@ private struct ServerDriver: DatabaseDriver {
     }
 
     @Test func itReportsAllTheServerSaidInOrder() async {
-        driver.state.withLock { $0.says = (1...200).map { ServerMessage(text: "INFO: \($0)") } }
+        // Each takes a turn on the main thread, as each look of `waitUntil` does: fewer than its 100 looks.
+        driver.state.withLock { $0.says = (1...50).map { ServerMessage(text: "INFO: \($0)") } }
         let (model, closed) = model()
         #expect(model.title == "Vacuum “orders” (Full)" && !model.isOver)
         model.run()
         await waitFor { model.isOver }
         #expect(model.phase == .succeeded && model.elapsed != nil && model.started != nil && model.ended != nil)
-        #expect(model.report == (["VACUUM (FULL) shop.orders"] + (1...200).map { "INFO: \($0)" }).joined(separator: "\n\n"))
+        #expect(model.report == (["VACUUM (FULL) shop.orders"] + (1...50).map { "INFO: \($0)" }).joined(separator: "\n\n"))
         #expect(driver.state.withLock { $0.ran } == ["VACUUM (FULL) shop.orders"] && driver.state.withLock { $0.open } == 0)
         // It stays until it is read.
         #expect(closed() == 0)

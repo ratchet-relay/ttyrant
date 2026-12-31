@@ -44,9 +44,13 @@ struct ScrollbackDropTests {
             pane.engine.setScrollback(nil)
             pane.engine.feed(Array(String(repeating: "line\r\n", count: 1_000).utf8)[...])
         }
-        let counts = controller.panes.values.compactMap { ($0 as? TerminalPane)?.engine.scrollbackCount }
+        func lines() -> [Int] { controller.panes.values.compactMap { ($0 as? TerminalPane)?.engine.scrollbackCount } }
+        // The shells in them can print meanwhile: only what is counted between two equal looks is compared.
+        var counts = lines()
+        var counted = controller.scrollbackLines(over: 400)
+        for _ in 0..<1_000 where lines() != counts { (counts, counted) = (lines(), controller.scrollbackLines(over: 400)) }
         #expect(counts.count { $0 > 500 } == 2)
-        #expect(controller.scrollbackLines(over: 400) == counts.reduce(0) { $0 + max(0, $1 - 400) })
+        #expect(counted == counts.reduce(0) { $0 + max(0, $1 - 400) })
         #expect(controller.scrollbackLines(over: 5_000) == 0)
     }
 }
