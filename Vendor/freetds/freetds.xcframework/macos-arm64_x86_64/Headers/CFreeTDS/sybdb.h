@@ -1253,6 +1253,7 @@ RETCODE dbsetlcafile(LOGINREC * login, const char *path);
 RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
 RETCODE dbsetlaccesstoken(LOGINREC * login, const char *token);
 RETCODE dbrequestcancel(DBPROCESS * dbproc);
+DBBOOL dbendedbyitself(DBPROCESS * dbproc);
 DBINT dbdonecommand(DBPROCESS * dbproc);
 DBBOOL dbcolhidden(DBPROCESS * dbproc, int column);
 

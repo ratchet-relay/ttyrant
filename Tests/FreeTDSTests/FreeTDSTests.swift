@@ -186,7 +186,7 @@ import Testing
         hungUp.wait()
     }
 
-    private static let preLogin: UInt8 = 0x12, login7: UInt8 = 0x10, login5: UInt8 = 0x02
+    private static let preLogin: UInt8 = 0x12, login7: UInt8 = 0x10, login5: UInt8 = 0x02, attention: UInt8 = 0x06
     /// The answer to a pre-login: version 16 at 11, encryption at 17: 2, not supported.
     private static let noEncryption: [UInt8] = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2]
 
@@ -265,6 +265,60 @@ import Testing
         close(listener)
     }
 
+    /// How a batch ends that was asked to stop.
+    /// `failed` is the same for a batch that failed by itself and for one that was stopped after an error.
+    enum End: CaseIterable { case stopped, stoppedAfterRows, finished, failed }
+
+    /// After a stop the answer is still read, and it says whether the stop came in time.
+    @Test(arguments: End.allCases) func aStopThatCameTooLateIsKnown(_ way: End) throws {
+        let (listener, port) = try listen()
+        defer { close(listener) }
+        let ended = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            defer { ended.signal() }
+            var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&waiting, 1, 5000) == 1 else { return }
+            let client = accept(listener, nil, nil)
+            defer { close(client) }
+            while let kind = Self.readPacket(client) {
+                if kind == Self.preLogin { Self.sendAnswer(Self.noEncryption, to: client); continue }
+                if kind == Self.login7 { Self.sendAnswer(Self.accepted, to: client); continue }
+                // The batch gets no answer before the stop.
+                guard kind == Self.attention else { continue }
+                func done(_ status: UInt8) -> [UInt8] { [0xfd, status, 0, 0xc1, 0] + [UInt8](repeating: 0, count: 8) }
+                let answer: [UInt8] = switch way {
+                case .stopped: done(2)
+                case .stoppedAfterRows: Array(Self.answer.dropLast(13)) + done(1) + done(2)
+                case .finished: Self.answer
+                case .failed: Array(Self.answer.dropLast(13)) + done(2)
+                }
+                Self.sendAnswer(answer, to: client)
+                Self.sendAnswer(done(0x20), to: client)
+                break
+            }
+        }
+        SQLServerConnection.libraryReady
+        let login = try #require(dblogin())
+        defer { dbloginfree(login) }
+        dbsetlname(login, "someone", DBSETUSER)
+        dbsetlname(login, "UTF-8", DBSETCHARSET)
+        dbsetlversion(login, BYTE(DBVERSION_74))
+        let connection = try #require(tdsdbopen(login, "127.0.0.1:\(port)", 1))
+        dbcmd(connection, "select 1")
+        #expect(dbsqlsend(connection) == SUCCEED)
+        #expect(dbrequestcancel(connection) == SUCCEED)
+        dbsqlok(connection)
+        var rows = 0
+        while dbresults(connection) == SUCCEED {
+            while dbnumcols(connection) > 0, dbnextrow(connection) == REG_ROW { rows += 1 }
+        }
+        #expect(rows == (way == .stopped ? 0 : 2))
+        #expect((dbendedbyitself(connection) != 0) == (way == .finished))
+        #expect(dbdead(connection) == 0)
+        dbclose(connection)
+        ended.wait()
+    }
+
     /// Answers to a query that are damaged or end too soon neither hang nor crash the reader.
     /// The first, which is whole, is read as it is.
     @Test func aDamagedAnswerComesToAnEnd() throws {
@@ -336,7 +390,8 @@ import Testing
         var header = [UInt8](repeating: 0, count: 8)
         guard recv(client, &header, 8, MSG_WAITALL) == 8 else { return nil }
         var body = [UInt8](repeating: 0, count: max(Int(header[2]) << 8 | Int(header[3]), 8) - 8)
-        _ = recv(client, &body, body.count, MSG_WAITALL)
+        // A stop has none, and on Linux this would wait for more to come.
+        if !body.isEmpty { _ = recv(client, &body, body.count, MSG_WAITALL) }
         return header[0]
     }
 

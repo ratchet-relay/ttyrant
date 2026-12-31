@@ -29,6 +29,28 @@ final class Said {
     /// The first of each number. `reason` is the system's error, or why a certificate was refused.
     private(set) var libraryErrors: [(number: Int32, text: String, reason: Int32)] = []
 
+    /// Called once, when the server first says something of a batch.
+    var onFirstWord: (() -> Void)?
+    /// Whether the driver's own signal is still to come, which nobody else is to see.
+    private var awaitsSignal = false
+    private(set) var hasHeardSignal = false
+
+    func expect(signal: Bool) { (awaitsSignal, hasHeardSignal) = (signal, false) }
+
+    func begin() {
+        let first = onFirstWord
+        onFirstWord = nil
+        first?()
+    }
+
+    /// Whether it is that signal: an empty message, which the server makes a space, with a state of its own.
+    func isSignal(state: Int32, severity: Int32, _ text: UnsafePointer<CChar>?) -> Bool {
+        guard awaitsSignal, state == SQLServerBatch.signalState, severity == 0, text.map({ ["", " "].contains(String(cString: $0)) }) ?? true else { return false }
+        awaitsSignal = false
+        hasHeardSignal = true
+        return true
+    }
+
     func hear(severity: Int32, _ message: () -> Message) {
         guard severity > 10 else {
             messageCount += 1
@@ -117,6 +139,12 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private var sentAt: ContinuousClock.Instant?
     /// Whether the first statement of the batch failed. The server says why, but for a few times.
     private var hasFailedUnsaid = false
+    /// Whether the server has said anything of the batch that runs now: then it has begun.
+    private var hasBegun = false
+    /// How long a stop waits for that.
+    private var grace = shortGrace
+    /// Whether a mode is on in which the signal would show, or would not come. Read and set on `queue`.
+    private var hidesSignal = false
 
     /// Counts the batches sent, so that a stop that waits reaches only its own.
     private var batchNumber = 0
@@ -130,16 +158,22 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// change is as silent, so it gets longer where the session is worth waiting for.
     private static let patience = Duration.seconds(10), patienceWithState = Duration.seconds(60)
 
-    /// SQL Server 2025 puts off a stop that comes before the batch has begun
-    /// until the batch is done; 2022 does not. A second one does not help, and its answer is
-    /// taken for the next query's. So none is sent sooner after the batch than this.
-    /// Measured on a busy server: 1 in 220 was lost at 50 ms, none of 6,600 at 100 ms or more.
-    private static let grace = Duration.milliseconds(250)
+    /// SQL Server 2025 puts off a stop that comes before the batch has begun until the batch is done, and nothing
+    /// sent after it changes that; 2022 does not. So a stop waits until the server has said something of the batch.
+    /// Of 1,622 sent after that none was put off, of 50 sent before it 44 were. Most queries say nothing
+    /// until they end, so there the driver puts a signal before the batch: `SQLServerBatch.takesSignal`.
+    ///
+    /// Where nothing is heard the stop goes out after a while all the same. Without a signal that is a guess: on a server with
+    /// two busy cores 1 batch in 100 took more than 250 ms to begin, and the slowest 1.8 s. With one it is for a
+    /// batch that waits for a lock before it begins, as the server reads all of it first.
+    private static let shortGrace = Duration.milliseconds(250), graceUnsignaled = Duration.seconds(2), graceSignaled = Duration.seconds(5)
 
     let summary: String
     let database: String?
     /// Azure SQL Database, where each database is much like a server of its own. Not Managed Instance.
     private let isAzureDatabase: Bool
+    /// SQL Server 2025 and later. Azure says that it is version 12.
+    private let putsOffStops: Bool
 
     /// The library sets up its own state once, before the first connection.
     static let libraryReady: Void = {
@@ -150,10 +184,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             Said.current?.hearLibrary(number, text.map { String(cString: $0) } ?? "", reason: reason)
             return Int32(INT_CANCEL)
         }
-        dbmsghandle { _, number, _, severity, text, _, procedure, line in
+        dbmsghandle { _, number, state, severity, text, _, procedure, line in
             // Which database and language it is now.
             guard number != 5701, number != 5703 else { return 0 }
-            Said.current?.hear(severity: severity) {
+            guard let said = Said.current else { return 0 }
+            said.begin()
+            guard !said.isSignal(state: state, severity: severity, text) else { return 0 }
+            said.hear(severity: severity) {
                 .init(
                     number: number, severity: severity, text: text.map { String(cString: $0) } ?? "",
                     procedure: procedure.map { String(cString: $0) } ?? "", line: Int(line))
@@ -205,6 +242,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         isAzureDatabase = row[1] == "5"
         let user = endpoint.signIn == .entra ? row[5] ?? "Entra ID" : endpoint.user
         summary = "\(user)@\(endpoint.host):\(endpoint.port)/\(row[2] ?? ""), " + Self.product(version: row[0] ?? "", edition: row[1] ?? "")
+        putsOffStops = (row[0]?.split(separator: ".").first.flatMap { Int($0) } ?? 0) >= 17
     }
 
     deinit {
@@ -247,12 +285,21 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// But the sending can hang as well, so the wait for the server begins at once.
     private func requestStop() {
         guard let connection else { return }
-        let early = sentAt.map { max(.zero, Self.grace - (ContinuousClock.now - $0)) } ?? .zero
+        let early = hasBegun ? .zero : sentAt.map { max(.zero, grace - (ContinuousClock.now - $0)) } ?? .zero
         if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
         guard stoppedNumber != batchNumber else { return }
         stoppedNumber = batchNumber
         // The read or the write then ends, and the connection counts as lost.
         whileThisRuns(after: early + (holdsState ? Self.patienceWithState : Self.patience)) { shutdown(dbiordesc($0), SHUT_RDWR) }
+    }
+
+    /// The server has said something of the batch, so it takes a stop now.
+    private func begin() {
+        lock.withLock {
+            guard !hasBegun else { return }
+            hasBegun = true
+            if userCanceled { requestStop() }
+        }
     }
 
     /// Does something later, with the lock held, if the batch that runs now still does. Called with the lock held.
@@ -438,6 +485,13 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
     }
 
+    /// After an error the server can have undone it all the same.
+    private static func stoppedTooLate(hasFailed: Bool) -> ServerMessage {
+        ServerMessage(
+            level: .warning, text: "The stop came too late. The query had run to its end" + (hasFailed ? "." : ", and what it changed was not undone."),
+            notice: "Stop came too late")
+    }
+
     /// A lost connection, not only a stop, so that the next run makes a new one.
     private static let stoppedAndLost = DatabaseError(
         kind: .connection, message: "The query was stopped, and the connection was lost.", detail: "The server did not answer the stop.")
@@ -610,16 +664,25 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     /// Sends a batch and waits for the first of its answer. False when it
     /// was stopped before that: then nothing is sent.
-    private func dispatch(_ sql: String, _ connection: OpaquePointer) -> Bool {
+    private func dispatch(_ batch: SQLServerBatch, _ connection: OpaquePointer) -> Bool {
+        hidesSignal = hidesSignal || batch.changesWhatIsRun
+        let hasSignal = putsOffStops && !hidesSignal && batch.takesSignal
         let isWanted = lock.withLock {
             sentAt = nil
+            hasBegun = false
+            grace = !putsOffStops ? Self.shortGrace : hasSignal ? Self.graceSignaled : Self.graceUnsignaled
             batchNumber += 1
             return !userCanceled
         }
         guard isWanted else { return false }
         said.startBatch()
+        said.expect(signal: hasSignal)
+        said.onFirstWord = { [unowned self] in begin() }
+        defer { said.onFirstWord = nil }
         dbfreebuf(connection)
-        dbcmd(connection, sql)
+        if hasSignal { dbcmd(connection, SQLServerBatch.signal) }
+        // Added to what is there.
+        dbcmd(connection, batch.text)
         hasFailedUnsaid = false
         guard dbsqlsend(connection) == SUCCEED else { return true }
         lock.withLock {
@@ -628,6 +691,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             if userCanceled { requestStop() }
         }
         hasFailedUnsaid = dbsqlok(connection) == FAIL
+        // It returns at the first of the answer, which need not be a message.
+        said.begin()
         return true
     }
 
@@ -671,18 +736,27 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             gathered.add(result)
         }
 
-        guard dispatch(batch.text, connection) else {
+        guard dispatch(batch, connection) else {
             outcome.error = canceled([])
             return outcome
         }
+        var mayBeSignal = said.hasHeardSignal
         while true {
+            // After a stop as well, up to the server's answer to it: it can have come too late, and then these are the results.
             let code = dbresults(connection)
             let hasFailed = listen()
-            if code == NO_MORE_RESULTS || isCanceled || dbdead(connection) != 0 { break }
+            if code == NO_MORE_RESULTS || dbdead(connection) != 0 { break }
+            // The end of the driver's own statement, before those of the batch.
+            if mayBeSignal, code == SUCCEED, dbnumcols(connection) == 0, dbdonecommand(connection) == Self.raiserrorCommand {
+                mayBeSignal = false
+                continue
+            }
+            mayBeSignal = false
             guard code == SUCCEED else {
                 // A statement failed, and the next can be fine. With nothing said there is no next.
                 if hasFailed { continue }
-                hasFailedUnsaid = true
+                // Or it is the answer to the stop.
+                hasFailedUnsaid = !isCanceled
                 break
             }
             guard dbnumcols(connection) > 0 else {
@@ -727,11 +801,12 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
                 break
             }
             // It can fail after its last row, too.
-            if !listen(), !hasFailed, status == FAIL { hasFailedUnsaid = true }
+            if !listen(), !hasFailed, status == FAIL { hasFailedUnsaid = !isCanceled }
         }
 
         let first = outcome.error
-        if isCanceled {
+        let isStopped = isCanceled, isLate = isStopped && dbdead(connection) == 0 && dbendedbyitself(connection) != 0
+        if isStopped, !isLate {
             outcome.error = dbdead(connection) != 0 ? Self.stoppedAndLost : canceled([])
         } else if dbdead(connection) != 0 {
             outcome.error = Self.lost(said.lastError.map { Self.error($0, in: batch) })
@@ -750,11 +825,17 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         if said.libraryErrors.contains(where: { Self.isReplaced($0.number) }), let last = gathered.results.indices.last {
             gathered.results[last].messages.append(ServerMessage(level: .warning, text: Self.replaced))
         }
+        if isLate {
+            if gathered.results.isEmpty { add(QueryResult(status: "Done")) }
+            gathered.results[gathered.results.count - 1].messages.append(Self.stoppedTooLate(hasFailed: outcome.error != nil))
+        }
         return outcome
     }
 
     /// A SELECT, as the server's count for it says.
     private static let selectCommand: DBINT = 0xc1
+    /// A RAISERROR, as the driver's signal is.
+    private static let raiserrorCommand: DBINT = 0xf6
     /// The end of a procedure.
     private static let procedureCommand: DBINT = 0xe0
 
@@ -884,7 +965,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         isFetching = true
         fetched = []
         start(stop)
-        guard dispatch(batch.text, connection) else { throw canceled([]) }
+        guard dispatch(batch, connection) else { throw canceled([]) }
         while true {
             let code = dbresults(connection)
             try checkFetch(connection, batch)

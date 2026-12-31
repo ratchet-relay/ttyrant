@@ -88,6 +88,7 @@ private final class SilencingProxy: Sendable {
 
     func silence() { isSilent.withLock { $0 = true } }
     func block() { isBlocked.withLock { $0 = true } }
+    func unblock() { isBlocked.withLock { $0 = false } }
     func close() {
         isBlocked.withLock { $0 = false }
         Darwin.close(listener)
@@ -502,7 +503,7 @@ struct SQLServerDriverTests {
         connection.cancel()
         // Lost, not only canceled, so that the tab connects again.
         #expect(await running.value?.kind == .connection)
-        #expect(ContinuousClock.now - start < .seconds(15))
+        #expect(ContinuousClock.now - start < .seconds(20))
     }
 
     /// One that takes nothing more either, while a batch is on its way.
@@ -742,7 +743,7 @@ struct SQLServerDriverTests {
     @Test(arguments: Servers.all) func aStopNeverReachesTheNextQuery(_ server: String) async throws {
         let times = Int(ProcessInfo.processInfo.environment["TTYRANT_TEST_SQLSERVER_CANCELS"] ?? "") ?? 80
         let connection = try await connect(server)
-        let queries = ["select 1", "select top 200 name from sys.all_columns", "waitfor delay '00:00:05'", many, "select 1\nGO 20", "select 1; select 1/0; select top 50 name from sys.all_columns",
+        let queries = ["select 1", "select top 200 name from sys.all_columns", "waitfor delay '00:00:30'", many, "select 1\nGO 20", "select 1; select 1/0; select top 50 name from sys.all_columns",
             // Ends just when a stop that waited is made.
             "waitfor delay '00:00:00.250'", "waitfor delay '00:00:00.252' select 1"]
         var stopped = 0
@@ -770,8 +771,8 @@ struct SQLServerDriverTests {
             try #require(answer.first?.rows == [["\(turn)"]], "after \(sql)")
         }
         #expect(stopped > times / 4)
-        // The waits are of 5 seconds: none was left to run to its end.
-        #expect(slowest < .seconds(3))
+        // The waits are of 30 seconds: none was left to run to its end.
+        #expect(slowest < .seconds(8))
         print("The slowest of \(times) stops on \(server) took \(slowest)")
     }
 
@@ -921,7 +922,7 @@ struct SQLServerDriverTests {
     @Test(arguments: Servers.all) func aStopRightAwayIsNotLost(_ server: String) async throws {
         let connection = try await connect(server)
         for turn in 0..<16 {
-            let running = Task { await failure(connection, "waitfor delay '00:00:04'") }
+            let running = Task { await failure(connection, "waitfor delay '00:00:30'") }
             let start = ContinuousClock.now
             let asking = Task {
                 while !Task.isCancelled {
@@ -932,8 +933,109 @@ struct SQLServerDriverTests {
             #expect(await running.value?.kind == .canceled)
             asking.cancel()
             await asking.value
-            #expect(ContinuousClock.now - start < .seconds(2))
+            #expect(ContinuousClock.now - start < .seconds(8))
         }
+    }
+
+    /// Where the driver cannot have the server say that the batch has begun, it waits a while.
+    @Test(arguments: Servers.all) func aStopWithoutASignalIsNotLost(_ server: String) async throws {
+        let connection = try await connect(server)
+        let running = Task { await failure(connection, "if @@rowcount = -1 print 'no'; waitfor delay '00:00:30'") }
+        let start = ContinuousClock.now
+        // Sent by then, and sooner than the driver takes it to have begun.
+        try await Task.sleep(for: .milliseconds(100))
+        connection.cancel()
+        #expect(await running.value?.kind == .canceled)
+        #expect(ContinuousClock.now - start < .seconds(8))
+    }
+
+    /// The proxy holds back both the answer and the stop, until the server is done.
+    @Test(arguments: Servers.all) func aStopThatCameTooLateSaysSo(_ server: String) async throws {
+        let proxy = try SilencingProxy(to: Servers.settings(server))
+        defer { proxy.close() }
+        let connection = try await connect(server) { $0["host"] = "127.0.0.1"; $0["port"] = String(proxy.port) }
+        _ = try await connection.run("create table #kept (i int)\nGO\nbegin tran", rowLimit: 1)
+
+        let id = try #require(try await connection.run("select @@spid", rowLimit: 1).first?.rows.first?.first ?? nil)
+        let looker = try await connect(server)
+        func late(_ script: String) async throws -> Result<[QueryResult], any Error> {
+            let running = Task { () -> Result<[QueryResult], any Error> in
+                do { return .success(try await connection.run(script, rowLimit: 10)) } catch { return .failure(error) }
+            }
+            func isWaiting() async throws -> Bool {
+                try await looker.run("select count(*) from sys.dm_exec_requests where session_id = \(id) and wait_type = 'WAITFOR'", rowLimit: 1).first?.rows == [["1"]]
+            }
+            while try await !isWaiting() { try await Task.sleep(for: .milliseconds(10)) }
+            proxy.block()
+            while try await isWaiting() { try await Task.sleep(for: .milliseconds(50)) }
+            // For what comes after the wait.
+            try await Task.sleep(for: .seconds(1))
+            connection.cancel()
+            proxy.unblock()
+            return await running.value
+        }
+        let batch = "insert #kept values (1), (2)\nwaitfor delay '00:00:02'\nselect i from #kept order by i"
+        let results = try await late(batch).get()
+        #expect(results.map(\.rowsAffected).first == 2)
+        #expect(results.last?.rows == [["1"], ["2"]])
+        #expect(results.flatMap(\.messages).map(\.notice) == ["Stop came too late"])
+        #expect(try await connection.run("select count(*) from #kept", rowLimit: 1).first?.rows == [["2"]])
+
+        // The batches after it do not run.
+        let script = await #expect(throws: DatabaseError.self) { _ = try await late(batch + "\nGO\ninsert #kept values (9)").get() }
+        #expect(script?.kind == .canceled && script?.rolledBackBefore == false)
+        #expect(script?.resultsBefore.flatMap(\.messages).map(\.notice) == ["Stop came too late"])
+        #expect(try await connection.run("select count(*) from #kept where i = 9", rowLimit: 1).first?.rows == [["0"]])
+
+        // One that ends with an error looks the same as one that was stopped after it. The error is there.
+        let failed = await #expect(throws: DatabaseError.self) { _ = try await late("waitfor delay '00:00:02'\nselect 1/0").get() }
+        #expect(failed?.kind == .canceled && failed?.resultsBefore.flatMap(\.messages).map(\.level) == [.error])
+        #expect(await connection.isInTransaction())
+    }
+
+    /// An error before the stop does not make it one that came too late.
+    @Test(arguments: Servers.all) func aStopAfterAnErrorIsAStop(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create procedure #fails as set nocount on; raiserror('x', 16, 1); waitfor delay '00:00:30'", rowLimit: 1)
+        for sql in ["exec #fails", "raiserror('x', 16, 1); waitfor delay '00:00:30'"] {
+            let running = try await waiting(server, connection, sql)
+            connection.cancel()
+            let error = try #require(await running.value)
+            #expect(error.kind == .canceled)
+            let messages = error.resultsBefore.flatMap(\.messages)
+            #expect(messages.map(\.text) == ["x"] && messages.allSatisfy { $0.notice == nil }, "\(messages)")
+        }
+    }
+
+    /// Also when it is asked for in a text that the batch runs.
+    @Test(arguments: Servers.all) func theRowCountIsLeftForATextThatIsRun(_ server: String) async throws {
+        let connection = try await connect(server)
+        for sql in ["exec('select @@rowcount')", "exec sp_executesql N'select @@rowcount'"] {
+            _ = try await connection.run("select top 3 name from sys.all_columns", rowLimit: 10)
+            #expect(try await connection.run(sql, rowLimit: 1).first?.rows == [["3"]])
+        }
+    }
+
+    /// What the driver puts before a batch on SQL Server 2025 is not seen.
+    @Test(arguments: Servers.all) func theSignalIsNotSeen(_ server: String) async throws {
+        let connection = try await connect(server)
+        func messages(_ sql: String) async throws -> [String] { try await connection.run(sql, rowLimit: 10).flatMap(\.messages).map(\.text) }
+        #expect(try await messages("with c as (select 1 a) select a from c").isEmpty)
+        #expect(try await messages("declare @i int").isEmpty)
+        #expect(try await messages("print ''") == [" "])
+        #expect(try await messages("raiserror('', 0, 1)") == [" "])
+        #expect(try await connection.run("declare @i int = 3", rowLimit: 1).map(\.status) == ["Done"])
+        #expect(await failure(connection, "select nothing")?.position == 8)
+        #expect(await failure(connection, "select 1\nselect 1/0")?.position == 10)
+        #expect(try await connection.run("sp_executesql N'select 5'", rowLimit: 1).first?.rows == [["5"]])
+        _ = try await connection.run("set showplan_text on", rowLimit: 1)
+        let plan = try await connection.run("select 1 a", rowLimit: 100)
+        #expect(!plan.flatMap(\.rows).joined().contains { $0?.lowercased().contains("raiserror") == true }, "\(plan)")
+        _ = try await connection.run("set showplan_text off", rowLimit: 1)
+        _ = try await connection.run("set statistics time on", rowLimit: 1)
+        let timed = try await messages("select 1 a")
+        _ = try await connection.run("set statistics time off", rowLimit: 1)
+        #expect(timed.count { $0.contains("Execution Times") } == 1, "\(timed)")
     }
 
     @Test(arguments: Servers.all) func manyConnectAtOnce(_ server: String) async throws {

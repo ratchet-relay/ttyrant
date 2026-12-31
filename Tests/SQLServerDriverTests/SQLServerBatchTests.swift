@@ -354,4 +354,21 @@ import Testing
             return error?.kind == .connection && error?.message.contains("127.0.0.1:1 could not be reached") == true
         }
     }
+
+    @Test(arguments: [
+        ("select 1", true), ("-- why\nwith c as (select 1 a) select a from c", true), ("(select 1)", true), ("update t set a = 1", true),
+        ("exec p", true), ("create index i on t (a)", true), ("alter table t add b int", true),
+        ("p 1", false), ("[p] 1", false), ("create view v as select 1 a", false), ("create or alter procedure p as select 1", false),
+        ("create schema s", false), ("select @@rowcount", false), ("if @@error <> 0 print 'x'", false), ("again: select 1", false),
+        ("exec('select @@RowCount')", false), ("exec sp_executesql N'if @@error = 0 print 1'", false), ("exec('select 1')", true), ("-- nothing", false),
+    ])
+    func theSignalGoesOnlyWhereItChangesNothing(_ sql: String, _ takesIt: Bool) {
+        #expect((SQLServerBatch.batches(in: sql).first?.takesSignal ?? false) == takesIt)
+    }
+
+    @Test func aModeThatWouldShowTheSignalIsSeen() {
+        func changes(_ sql: String) -> Bool? { SQLServerBatch.batches(in: sql).first?.changesWhatIsRun }
+        #expect(changes("set showplan_xml on") == true && changes("set nocount on set statistics time, io on") == true && changes("set noexec on") == true)
+        #expect(changes("update statistics t") == false && changes("set nocount on") == false)
+    }
 }
