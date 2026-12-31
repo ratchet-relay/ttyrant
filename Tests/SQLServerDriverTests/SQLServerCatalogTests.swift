@@ -70,7 +70,8 @@ import Testing
 }
 
 /// Against servers, each in a database of its own.
-@Suite(.enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
+/// One at a time: each makes databases, which slows a small server down for the tests beside it that measure time.
+@Suite(.serialized, .enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
 struct SQLServerCatalogTests {
     private func connect(_ server: String, database: String? = nil, user: String? = nil) async throws -> any DatabaseConnection {
         var settings = Servers.settings(server)
