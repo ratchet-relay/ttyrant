@@ -21,6 +21,9 @@ private struct FakeServer: DatabaseDriver {
         var connects = 0
         /// Holds each connect until it is canceled, as a database that wakes does. `true` lets it in all the same.
         var holds: Bool?
+        /// Holds what a new session asks first, in the same way.
+        var holdsSchema = false
+        var isAskedForSchema = false
         var canceledConnects = 0
         var closes = 0
     }
@@ -64,7 +67,11 @@ private struct FakeServer: DatabaseDriver {
         nonisolated func cancel() { isCanceled.withLock { $0 = true } }
         func reasonToStayOpen() async -> String? { isOpen ? "in a transaction" : nil }
         func databases() async throws -> [String] { ["app", "other"] }
-        func currentSchema() async -> String? { "public" }
+        func currentSchema() async -> String? {
+            server.state.withLock { $0.isAskedForSchema = true }
+            while server.state.withLock({ $0.holdsSchema }), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+            return "public"
+        }
         func catalog() async throws -> [CatalogNode] {
             server.state.withLock { $0.catalogReads += 1 }
             return [CatalogNode(name: "public", kind: "schema", children: [CatalogNode(name: "orders", kind: "table")])]
@@ -170,6 +177,19 @@ private struct FakeServer: DatabaseDriver {
         #expect(server.state.withLock { ($0.canceledConnects, $0.closes) } == (1, letsIn ? 1 : 0))
         #expect(pane.card.state == "Canceled" && pane.card.lines == ["Canceled."], "\(pane.card)")
         #expect(pane.connectedDatabase == nil)
+        finish(window)
+    }
+
+    @Test(arguments: [false, true]) func aTabThatReadsItsSchemaCanBeStopped(byPanel: Bool) async {
+        server.state.withLock { $0.holdsSchema = true }
+        let window = window()
+        let pane = window.newQueryTab(connection: "s", text: "select 1")
+        await run("select 1", in: pane, waits: false)
+        await wait { server.state.withLock { $0.isAskedForSchema } }
+        if byPanel { store.disconnect("s") } else { pane.cancel() }
+        await wait { !pane.isBusy }
+        #expect(server.state.withLock { $0.closes } == 1 && pane.connectedDatabase == nil)
+        #expect(pane.card.state == "Canceled" && pane.card.lines == ["Canceled."], "\(pane.card)")
         finish(window)
     }
 

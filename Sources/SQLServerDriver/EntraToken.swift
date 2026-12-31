@@ -35,7 +35,7 @@ struct EntraToken: Sendable {
         guard let az else {
             throw Self.problem(
                 "Signing in with Entra ID needs Azure's command-line tool, az, which was not found.",
-                hint: "Install it with “brew install azure-cli”, or as \(Self.installPage) says. Then run “az login”.")
+                hint: "Install it with “brew install azure-cli”, or as \(Self.installPage) says. Then run “\(Self.login(tenant))”.")
         }
         var arguments = ["account", "get-access-token", "--resource", Self.resource, "--output", "json", "--only-show-errors"]
         // In one piece, so that one that starts with a dash is no option.
@@ -44,6 +44,12 @@ struct EntraToken: Sendable {
         if said.status == 0, let token = Self.token(in: said.output) { return token }
         throw Self.failure(said.errors, tenant: tenant)
     }
+
+    /// Without the option, `az` keeps no sign-in of someone who may use a database but has no subscription.
+    private static func login(_ tenant: String?) -> String {
+        (["az login"] + (tenant.map { ["--tenant \($0)"] } ?? []) + [noSubscription]).joined(separator: " ")
+    }
+    private static let noSubscription = "--allow-no-subscriptions"
 
     static func token(in output: Data) -> String? {
         struct Answer: Decodable { var accessToken: String }
@@ -63,12 +69,11 @@ struct EntraToken: Sendable {
         // When Entra refuses, az gives the command with the tenant and the scope, and without those a tenant that wants
         // another proof goes on refusing. It gives the same for what no sign-in mends, such as a tenant that is not there.
         if let command = lines.first(where: { $0.hasPrefix("az login") }) {
-            return problem("Entra ID gave no sign-in for Azure SQL.", detail: detail, hint: "Run “\(command)” in a terminal, then connect again.")
+            return problem("Entra ID gave no sign-in for Azure SQL.", detail: detail, hint: "Run “\(command) \(noSubscription)” in a terminal, then connect again.")
         }
         // For no account.
         if words.contains("az login") {
-            let command = tenant.map { "az login --tenant \($0)" } ?? "az login"
-            return problem("The az command is not signed in to Azure, or has to sign in again.", detail: detail, hint: "Run “\(command)” in a terminal, then connect again.")
+            return problem("The az command is not signed in to Azure, or has to sign in again.", detail: detail, hint: "Run “\(login(tenant))” in a terminal, then connect again.")
         }
         return problem("The az command gave no sign-in for Azure SQL.", detail: detail)
     }

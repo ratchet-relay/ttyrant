@@ -995,13 +995,15 @@ final class QueryPane: NSObject, Pane {
             // The tab may have been closed while macOS asked for the password.
             try Task.checkCancellation()
             let opened = try await Self.open(driver, settings, schema: schema)
-            // It may have been let in just as it was canceled.
+            // For some drivers a query of its own.
+            let opensOn = await opened.currentSchema()
+            // It may have been let in just as it was canceled. Nothing is waited for from here on.
             if Task.isCancelled {
                 await opened.close()
                 throw CancellationError()
             }
             sessionDatabase = opened.database
-            sessionSchema = await opened.currentSchema()
+            sessionSchema = opensOn
             connection = opened
             connectedTo = key
             showTarget()

@@ -469,6 +469,9 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// this one database it has not, or does not let the user into. Another
     /// may work; for any other failure, trying again only repeats it.
     public var refusesOnlyDatabase = false
+    /// For a connection that could not be made: the driver has tried for as long as is worth waiting,
+    /// and with another database it would only do so again.
+    public var wasWaitedFor = false
     /// The driver knows that `message` quotes no row, as its own words do
     /// not. Nothing is known of `detail` and `hint`.
     public var isMessageFreeOfValues = false

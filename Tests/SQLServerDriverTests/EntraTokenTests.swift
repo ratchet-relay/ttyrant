@@ -47,10 +47,11 @@ import Testing
     @Test func whatIsMissingIsSaid() async throws {
         let none = await failure(EntraToken(places: ["/nonexistent"]))
         #expect(none?.message.contains("was not found") == true && none?.hint?.contains("brew install azure-cli") == true)
+        #expect(none?.hint?.contains("“az login --allow-no-subscriptions”") == true)
         // As az 2.94.1 says it.
         try await withAz("echo \"ERROR: Please run 'az login' to setup account.\" >&2; exit 1") { token, _ in
             let error = await failure(token, tenant: "example.test")
-            #expect(error?.message.contains("not signed in") == true && error?.hint?.contains("az login --tenant example.test") == true)
+            #expect(error?.message.contains("not signed in") == true && error?.hint?.contains("“az login --tenant example.test --allow-no-subscriptions”") == true)
         }
         // As its `aad_error_handler` puts it, for one that has to prove itself again.
         try await withAz("""
@@ -63,7 +64,7 @@ import Testing
             exit 1
             """) { token, _ in
             let error = await failure(token)
-            #expect(error?.hint == #"Run “az login --tenant "t" --scope "https://database.windows.net//.default"” in a terminal, then connect again."#)
+            #expect(error?.hint == #"Run “az login --tenant "t" --scope "https://database.windows.net//.default" --allow-no-subscriptions” in a terminal, then connect again."#)
             #expect(error?.message.contains("not signed in") == false && error?.detail?.contains("AADSTS50076") == true)
         }
         try await withAz("printf 'ERROR: no such tenant\\nTraceback (most recent call last):\\n  File x\\n' >&2; exit 1") { token, _ in

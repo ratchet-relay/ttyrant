@@ -146,7 +146,11 @@ public struct SQLServerDriver: DatabaseDriver {
         while true {
             do {
                 return try await connect()
-            } catch let error as DatabaseError where SQLServerEndpoint.mayBeWaking(error) && ContinuousClock.now - start + pause < patience {
+            } catch var error as DatabaseError where SQLServerEndpoint.mayBeWaking(error) {
+                guard ContinuousClock.now - start + pause < patience else {
+                    error.wasWaitedFor = true
+                    throw error
+                }
                 try await Task.sleep(for: pause)
             }
         }

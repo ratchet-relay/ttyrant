@@ -287,14 +287,14 @@ import Testing
                     if tries <= refusals { throw failure }
                 }
                 return (tries, nil)
-            } catch { return (tries, (error as? DatabaseError).map { $0.code ?? "none" }) }
+            } catch { return (tries, (error as? DatabaseError).map { ($0.code ?? "none") + ($0.wasWaitedFor ? " waited" : "") }) }
         }
         #expect(try await connect(refusals: 3, code: 40613, patience: .seconds(30)) == (4, nil))
         #expect(try await connect(refusals: 3, code: nil, patience: .seconds(30)) == (4, nil))
         #expect(try await connect(refusals: 3, code: nil, host: "db.example.test", patience: .seconds(30)) == (1, "none"))
         #expect(try await connect(refusals: 3, code: 18456, patience: .seconds(30)) == (1, "18456"))
         let given = try await connect(refusals: .max, code: 40613, patience: .milliseconds(100))
-        #expect(given.tries > 1 && given.error == "40613")
+        #expect(given.tries > 1 && given.error == "40613 waited")
     }
 
     @Test func whatIsWrongIsSaid() {

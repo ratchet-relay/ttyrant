@@ -985,7 +985,7 @@ final class ConnectionStore {
         let settings = try await driver.tunneled(settings)
         do {
             return try await driver.open(settings)
-        } catch let error as DatabaseError where error.kind == .connection {
+        } catch let error as DatabaseError where error.kind == .connection && !error.wasWaitedFor {
             guard let field = driver.databaseField, settings[field] == nil, let fallback = driver.serverDatabase else {
                 throw error
             }
