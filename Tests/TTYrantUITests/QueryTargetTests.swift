@@ -23,6 +23,12 @@ private final class ServerLog: @unchecked Sendable {
         get { lock.withLock { why } }
         set { lock.withLock { why = newValue } }
     }
+    /// `hold` runs while this is so.
+    private var held = false
+    var isHeld: Bool {
+        get { lock.withLock { held } }
+        set { lock.withLock { held = newValue } }
+    }
     /// What listing the databases fails with.
     private var listing: DatabaseError?
     var listingError: DatabaseError? {
@@ -88,6 +94,8 @@ private struct FakeServer: DatabaseDriver {
 
     actor Connection: DatabaseConnection {
         nonisolated let summary: String
+        nonisolated let place: ServerPlace? = ServerPlace(login: "me@fake", product: "Fake 1")
+        var isOpen = false
         nonisolated let database: String?
         let hasSchemas: Bool
         let log: ServerLog
@@ -110,6 +118,10 @@ private struct FakeServer: DatabaseDriver {
             switch words.first {
             case "schema": schema = words[1]
             case "use": now = words[1]
+            case "begin": isOpen = true
+            case "commit": isOpen = false
+            case "gone": throw DatabaseError(kind: .connection, message: "gone")
+            case "hold": while log.isHeld { try await Task.sleep(for: .milliseconds(5)) }
             case "print":
                 var said = QueryResult(status: "Done")
                 said.messages = (1...12).map { ServerMessage(text: "step \($0)") } + [ServerMessage(level: .error, text: "bad")]
@@ -140,6 +152,7 @@ private struct FakeServer: DatabaseDriver {
         }
         func currentSchema() async -> String? { hasSchemas ? schema : nil }
         func currentDatabase() async -> String? { now }
+        func isInTransaction() async -> Bool { isOpen }
         /// `sales` is looked in after `public`, and nothing after another.
         /// The one of temporary tables is not told.
         func schemaPath() async -> [String]? {
@@ -842,6 +855,114 @@ private struct FakeServer: DatabaseDriver {
         // Saved from somewhere else, it keeps the one that means something there.
         #expect(pane(["connection": "f"]).save(prompts))
         #expect(store.queries.schema(of: query) == "sales")
+    }
+
+    @Test func aTabSaysWhereItsSessionIs() async {
+        let pane = pane(["connection": "t"])
+        #expect(pane.status == QueryStatus(place: "Not connected"))
+        await run("rows", in: pane)
+        #expect(pane.status == QueryStatus(place: "app · me@fake · Fake 1", isConnected: true))
+        await run("use other", in: pane)
+        #expect(pane.status.place == "other · me@fake · Fake 1")
+        await run("gone", in: pane)
+        #expect(pane.status == QueryStatus(place: "Not connected"))
+        await run("rows", in: pane)
+        pane.letGoOfConnection()
+        #expect(!pane.status.isConnected && pane.status.place.hasPrefix("Disconnected from the Connections panel"))
+    }
+
+    @Test func anOpenTransactionIsSaidUntilItEnds() async {
+        let pane = pane(["connection": "t"])
+        var marks = 0
+        pane.onTitleChange = { marks += 1 }
+        await run("begin", in: pane)
+        #expect(pane.status.isInTransaction && marks == 1)
+        // Neither another run nor one that fails ends it.
+        await run("rows", in: pane)
+        await run("fail", in: pane)
+        #expect(pane.status.isInTransaction && marks == 1)
+        await run("commit", in: pane)
+        #expect(!pane.status.isInTransaction && marks == 2)
+        await run("begin", in: pane)
+        await run("gone", in: pane)
+        #expect(!pane.isInTransaction)
+        await run("begin", in: pane)
+        pane.letGoOfConnection()
+        #expect(!pane.isInTransaction)
+    }
+
+    /// The status bar counts a run; the line under the grid waits for what it comes to.
+    @Test func aRunIsCountedInTheStatusBarOnly() async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        let height = pane.footer.fittingSize.height
+        #expect(pane.runSummary == nil && !pane.footer.stringValue.isEmpty)
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "hold"
+        pane.run()
+        await wait { pane.runSummary != nil }
+        #expect(pane.runSummary?.kind == .running && pane.runSummary?.text.wholeMatch(of: /Running · [1-9].*s/) != nil)
+        #expect(pane.footer.stringValue.isEmpty && pane.footer.fittingSize.height == height)
+        log.isHeld = false
+        await settle(pane)
+        #expect(pane.runSummary == nil && !pane.isWaiting && !pane.footer.stringValue.isEmpty)
+    }
+
+    @Test func aWindowThatClosesDuringARunStopsCounting() async {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app, docks: [.left: Dock()])
+        controller.confirm = { _, _, _ in true }
+        let pane = pane(["connection": "t"])
+        controller.open(pane)
+        await run("begin", in: pane)
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "hold"
+        pane.run()
+        await wait { pane.runSummary != nil }
+        #expect(controller.isCounting)
+        controller.window?.close()
+        #expect(!controller.isCounting)
+        log.isHeld = false
+        await settle(pane)
+        #expect(!controller.isCounting)
+    }
+
+    @Test func theStatusBarFollowsThePaneWithTheKeyboard() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app, docks: [.left: Dock()])
+        controller.confirm = { _, _, _ in true }
+        defer { controller.window?.close() }
+        let bar = controller.statusBar
+        let first = pane(["connection": "t"]), second = pane(["connection": "f"])
+        controller.open(first)
+        let firstID = try #require(controller.layout.selected?.activePane)
+        #expect(bar.shownQuery?.place == "Not connected" && bar.shownPath == nil)
+        await run("begin", in: first)
+        #expect(bar.shownQuery == first.status && bar.shownQuery?.isInTransaction == true)
+
+        // A terminal beside it has the bar as ever, and the tab keeps the mark.
+        controller.split(.horizontal)
+        #expect(controller.activePane is TerminalPane && bar.shownQuery == nil)
+        func marks() -> [Bool] { controller.workspacesModel.items.flatMap(\.tabs).map(\.hasTransaction) }
+        #expect(marks() == [true])
+        controller.show(firstID)
+        #expect(bar.shownQuery == first.status)
+
+        // What a query out of view does is not in the bar.
+        controller.open(second)
+        #expect(bar.shownQuery?.place == "Not connected" && marks() == [true, false])
+        await run("commit", in: first)
+        #expect(bar.shownQuery?.place == "Not connected" && marks() == [false, false])
+        log.isHeld = true
+        (first.keyView as? NSTextView)?.string = "hold"
+        first.run()
+        await wait { first.runSummary != nil }
+        #expect(bar.shownCommand == nil)
+        controller.show(firstID)
+        #expect(bar.shownCommand?.hasPrefix("Running · ") == true)
+        log.isHeld = false
+        await settle(first)
+        #expect(bar.shownCommand == nil)
     }
 
     @Test func theSelectedRowSaysWhereANewQueryGoes() async {

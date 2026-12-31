@@ -180,6 +180,8 @@ struct PostgresDriverTests {
         let port = try #require(TestServer.shared).port
         let connection = try await connect()
         #expect(connection.summary.hasPrefix("tester@local:\(port)/postgres, PostgreSQL "))
+        #expect(connection.place?.login == "tester@local:\(port)")
+        #expect(connection.place?.product.wholeMatch(of: /PostgreSQL [0-9a-z.]+/) != nil)
         await connection.close()
     }
 
