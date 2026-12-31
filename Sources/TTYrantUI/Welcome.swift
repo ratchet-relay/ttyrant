@@ -161,8 +161,7 @@ struct WelcomeView: View {
         .padding(.bottom, 30)
         .padding(.horizontal, 48)
         .frame(width: Self.size.width, height: Self.size.height)
-        .background { WelcomeBackground() }
-        .environment(\.colorScheme, .dark)
+        .welcomeLook()
         .animation(.easeOut(duration: 0.25), value: isConnected)
     }
 }
@@ -265,7 +264,17 @@ private struct SmallButton: ButtonStyle {
     }
 }
 
-/// What is behind the welcome screen.
+extension View {
+    /// The welcome screen's background, with its orange for marks and links.
+    /// Dark in either appearance, and the same in every theme.
+    func welcomeLook() -> some View {
+        background { WelcomeBackground() }
+            .environment(\.fillAccent, Color(hex: 0xffa526))
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+/// What is behind the welcome screen, the choosers and About.
 private struct WelcomeBackground: View {
     var body: some View {
         ZStack {
