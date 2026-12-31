@@ -1,5 +1,6 @@
+import Darwin
 import Foundation
-import os
+import Synchronization
 
 extension DatabaseDriver {
     /// Connects as the settings say, through an SSH tunnel when they ask for
@@ -399,15 +400,18 @@ final class SSHTunnel: Sendable {
 
     private static func ask(_ trust: SSHTunnels.Trust?, _ question: String) -> Bool {
         guard let trust else { return false }
-        let answer = OSAllocatedUnfairLock(initialState: false)
+        final class Answer: Sendable {
+            let isTrusted = Mutex(false)
+        }
+        let answer = Answer()
         let isAnswered = DispatchSemaphore(value: 0)
         Task {
             let isTrusted = await trust(question)
-            answer.withLock { $0 = isTrusted }
+            answer.isTrusted.withLock { $0 = isTrusted }
             isAnswered.signal()
         }
         isAnswered.wait()
-        return answer.withLock { $0 }
+        return answer.isTrusted.withLock { $0 }
     }
 
     /// A pipe with a name, open at both ends so neither waits for the other.

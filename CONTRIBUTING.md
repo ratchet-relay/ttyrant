@@ -22,9 +22,11 @@ swift build --build-tests
 swift test --skip-build
 ```
 
-CI has no SQL Server, so there the tests of the SQL Server driver that need one are
-skipped. After a change to `SQLServerDriver`, `DatabaseDriver` or `Vendor/freetds`, run them
-yourself, with Docker, and say in the pull request which versions passed:
+`swift test` skips the tests of the SQL Server driver that need a server, as there is none
+for macOS. CI runs them on Linux, against SQL Server 2022 and 2025, when `SQLServerDriver`,
+`DatabaseDriver` or something else the driver is made of changed. It builds FreeTDS from the
+source in `Vendor/freetds` for that, so after a change there also run them on your Mac, with
+the library that ships. Docker runs the servers:
 
 ```sh
 export TTYRANT_TEST_SQLSERVER_PASSWORD='Any-Str0ng-pass'
@@ -40,9 +42,13 @@ TTYRANT_TEST_SQLSERVER=127.0.0.1:12022,127.0.0.1:12025 TTYRANT_TEST_SQLSERVER_RE
 
 `TTYRANT_TEST_SQLSERVER_CANCELS=5000` stops many more queries, for a change to how that is
 done. `TTYRANT_TEST_SQLSERVER_TLS` and `TTYRANT_TEST_SQLSERVER_CA` test certificates; the tests say what they need.
+CI does neither.
+
+So the driver and its tests have to build on Linux too: no `import os`, but `Mutex` for a lock.
+What Glibc declares in another way than macOS goes in `Tests/Linux/Darwin`.
 
 CI runs the same steps on a pull request, and skips them when only docs changed.
-The merge queue runs them again and also builds the app with `xcodebuild`. Both
+The merge queue runs them again and also builds the app with `xcodebuild`. All
 checks must pass before a merge. When they fail in the queue, a comment on the pull
 request says what failed.
 

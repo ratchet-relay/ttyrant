@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -5,8 +6,8 @@ import Testing
 @testable import DatabaseDriver
 @testable import SQLServerDriver
 
-/// Servers to test against, which someone else runs: Homebrew has none, so CI has none
-/// either. `TTYRANT_TEST_SQLSERVER` names them, as `127.0.0.1:14322,127.0.0.1:14325`,
+/// Servers to test against, which someone else runs: there is none for macOS, so CI runs these
+/// tests on Linux. `TTYRANT_TEST_SQLSERVER` names them, as `127.0.0.1:14322,127.0.0.1:14325`,
 /// and `TTYRANT_TEST_SQLSERVER_PASSWORD` is the password of `sa`. Without them these tests are skipped,
 /// unless `TTYRANT_TEST_SQLSERVER_REQUIRED` is set. CONTRIBUTING.md says how to start them.
 private enum Servers {
@@ -458,13 +459,25 @@ struct SQLServerDriverTests {
         #expect(ContinuousClock.now - start < .seconds(15))
     }
 
-    /// While the driver looks for where its batches end.
+    /// While the driver looks for where its batches end. Only the connection is told, as by the app's Stop.
     @Test(arguments: Servers.all) func aStopBeforeALargeScriptIsSentCounts(_ server: String) async throws {
-        let connection = try await connect(server)
-        let running = Task { await failure(connection, "waitfor delay '00:00:05' -- " + String(repeating: "x", count: 8_000_000)) }
-        try await Task.sleep(for: .milliseconds(500))
+        let connection = try #require(try await connect(server) as? SQLServerConnection)
+        let script = "waitfor delay '00:00:05' -- " + String(repeating: "x", count: 8_000_000)
+        let running = Task { await failure(connection, script) }
+        let start = ContinuousClock.now
+        while !connection.takesAStop, ContinuousClock.now - start < .seconds(30) { try await Task.sleep(for: .milliseconds(1)) }
         connection.cancel()
         #expect(await running.value?.kind == .canceled)
+    }
+
+    /// The server can take a moment to notice that its last connection is closed, and refuses until then (15434).
+    private func dropLogin(_ name: String, _ admin: any DatabaseConnection) async throws {
+        for _ in 0..<50 {
+            guard let error = await failure(admin, "drop login \(name)") else { return }
+            guard error.code == "15434" else { throw error }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("The login \(name) is still in use.")
     }
 
     @Test(arguments: Servers.all) func theLoginsLanguageIsKept(_ server: String) async throws {
@@ -474,7 +487,7 @@ struct SQLServerDriverTests {
         let connection = try await connect(server) { $0["user"] = name }
         #expect(try await connection.run("select @@language, @@datefirst, month(cast('06/05/2026' as datetime))", rowLimit: 1).first?.rows == [["British", "1", "5"]])
         await connection.close()
-        _ = try await admin.run("drop login \(name)", rowLimit: 1)
+        try await dropLogin(name, admin)
     }
 
     /// Many errors in one batch: where each is, is looked for only when that is shown.
@@ -685,9 +698,11 @@ struct SQLServerDriverTests {
                     try? await Task.sleep(for: .milliseconds(20))
                 } while !isShort && !Task.isCancelled
             }
-            if await running.value?.kind == .canceled { stopped += 1 }
+            let ended = await running.value
+            if ended?.kind == .canceled { stopped += 1 }
             asking.cancel()
             await asking.value
+            try #require(ended?.kind != .connection, "stop \(turn) of \(sql) lost the connection after \(ContinuousClock.now - start): \(ended?.message ?? "")")
             slowest = max(slowest, ContinuousClock.now - start)
             let answer = try await connection.run("select \(turn)", rowLimit: 1)
             try #require(answer.first?.rows == [["\(turn)"]], "after \(sql)")

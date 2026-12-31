@@ -7,10 +7,14 @@ name: CI
 # on a pull request that touches what most often breaks it or that goes to release/*, which has
 # no queue. Turn the queue off and nothing builds the app before a merge.
 #
-# Both are required checks on main and release/*. `changes` lets them skip what cannot affect
-# them, such as docs (Tools/ci-changes.sh). It skips the jobs and not the workflow: a skipped
-# job counts as passed, while a workflow that never starts leaves its checks waiting for good.
-# If `changes` fails, both run.
+# `sqlserver` builds the SQL Server driver on Linux and runs its tests against real servers,
+# which exist for Linux only: the runners of `test` cannot run a container. It runs when
+# something changed that the driver is made of.
+#
+# All three are required checks on main; release/0.5 has no `sqlserver`. `changes` lets them skip
+# what cannot affect them, such as docs (Tools/ci-changes.sh). It skips the jobs and not the
+# workflow: a skipped job counts as passed, while a workflow that never starts leaves its checks
+# waiting for good. If `changes` fails, all of them run.
 #
 # `report` comments on a pull request whose run in the merge queue failed, with what failed
 # (Tools/ci-report.sh): the queue takes it out with no word of why.
@@ -43,6 +47,7 @@ jobs:
     outputs:
       code: ${{ steps.changes.outputs.code }}
       app: ${{ steps.changes.outputs.app }}
+      sqlserver: ${{ steps.changes.outputs.sqlserver }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,6 +122,57 @@ jobs:
         run: |
           if [ -f "$TTYRANT_TEST_POSTGRES_LOG" ]; then cat "$TTYRANT_TEST_POSTGRES_LOG"; fi
 
+  sqlserver:
+    name: sqlserver
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.sqlserver != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Of servers that live as long as the job and listen on the runner only.
+      TTYRANT_TEST_SQLSERVER_PASSWORD: Any-Str0ng-pass
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned like the runner of `test`: a new server cannot fail a pull request.
+      - name: Start SQL Server 2022 and 2025
+        run: |
+          start() {
+            docker run -d --name "mssql-$1" -p "127.0.0.1:1$1:1433" -e ACCEPT_EULA=Y \
+              -e MSSQL_SA_PASSWORD="$TTYRANT_TEST_SQLSERVER_PASSWORD" "mcr.microsoft.com/mssql/server:$2"
+          }
+          start 2022 2022-CU28-GDR1-ubuntu-22.04
+          start 2025 2025-CU11-GDR1-ubuntu-24.04
+          # The port is open before the server lets anyone in.
+          for year in 2022 2025; do
+            for try in {1..60}; do
+              if SQLCMDPASSWORD="$TTYRANT_TEST_SQLSERVER_PASSWORD" docker exec -e SQLCMDPASSWORD "mssql-$year" \
+                /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b -Q 'select 1' >/dev/null 2>&1; then break; fi
+              if [ "$try" -eq 60 ]; then echo "::error::SQL Server $year did not start"; exit 1; fi
+              sleep 1
+            done
+          done
+
+      # The Swift version is that of the Xcode version above: raise them together.
+      - name: Build the driver and run its tests
+        run: |
+          docker run --rm --network host -v "$PWD:/ttyrant" -w /ttyrant \
+            -e TTYRANT_TEST_SQLSERVER=127.0.0.1:12022,127.0.0.1:12025 \
+            -e TTYRANT_TEST_SQLSERVER_PASSWORD -e TTYRANT_TEST_SQLSERVER_REQUIRED=1 \
+            -e TTYRANT_TEST_SQLSERVER_CANCELS=1000 \
+            swift:6.4.4-noble Tools/test-sqlserver-linux.sh
+
+      - name: Show the servers' logs
+        if: failure()
+        run: |
+          for year in 2022 2025; do
+            echo "== $year"
+            docker logs --tail 100 "mssql-$year" 2>&1 || true
+          done
+
   app:
     name: app
     needs: changes
@@ -160,7 +216,7 @@ jobs:
 
   report:
     name: report
-    needs: [changes, test, app]
+    needs: [changes, test, sqlserver, app]
     # A job that ran out of time or never got a machine counts as canceled. When the whole run
     # is canceled, as when the queue starts over, there is nothing to report.
     if: >-
