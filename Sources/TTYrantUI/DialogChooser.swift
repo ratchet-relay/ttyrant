@@ -7,7 +7,7 @@ struct DialogChooser: View {
         let id: String
         let title: String
         let icon: Icon
-        /// The theme's accent color when it has none of its own.
+        /// The welcome screen's orange when it has none of its own.
         var color: Color?
         /// What it is, for a title that does not say.
         var note: String?
@@ -68,6 +68,7 @@ struct DialogChooser: View {
         .padding(.horizontal, Self.margin)
         .frame(minWidth: Self.width)
         .frame(height: 420)
+        .welcomeLook()
         // It takes the arrows for all its buttons, as a sidebar does.
         .focusable()
         .focused($hasFocus)
@@ -113,9 +114,9 @@ private struct ChoiceButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         configuration.label
-            .background(Color.part(isMarked ? .rowHover : .card), in: shape)
+            .background(Color(hex: isMarked ? 0x363a44 : 0x2b2e36), in: shape)
             .overlay {
-                shape.strokeBorder(isMarked ? accent : .part(.separator), lineWidth: isMarked ? 2 : 1)
+                shape.strokeBorder(isMarked ? accent : .white.opacity(0.12), lineWidth: isMarked ? 2 : 1)
             }
             .brightness(configuration.isPressed ? -0.08 : 0)
             .contentShape(shape)

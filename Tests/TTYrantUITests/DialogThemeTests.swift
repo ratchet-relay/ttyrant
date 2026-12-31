@@ -66,17 +66,32 @@ extension SharedThemeTests {
     }
 
     private func dialogs() -> [(String, AnyView)] {
-        let choosing = ConnectionSheetModel(registry: Drivers.registry, editing: nil, taken: [])
         let form = ConnectionSheetModel(registry: Drivers.registry, editing: nil, taken: [])
         form.choose(driver: "postgres")
         form.showsProblems = true
         return [
-            ("Choose Database", AnyView(ConnectionSheet(model: choosing))),
             ("New Connection", AnyView(ConnectionSheet(model: form))),
-            ("New Macro", AnyView(NewMacroChooser(choose: { _ in }, cancel: {}))),
             ("New Agent", AnyView(NewAgentSheet(model: NewAgentModel(directory: "/no/such/directory")))),
+        ]
+    }
+
+    /// Those that look like the welcome screen, whatever the theme is.
+    @Test(arguments: [true, false]) func choosersAndAboutHaveTheWelcomeBackground(isDark: Bool) throws {
+        defer { ChromeColors.shared.follow(Appearance()) }
+        let choosing = ConnectionSheetModel(registry: Drivers.registry, editing: nil, taken: [])
+        let dialogs = [
+            ("Choose Database", AnyView(ConnectionSheet(model: choosing))),
+            ("New Macro", AnyView(NewMacroChooser(choose: { _ in }, cancel: {}))),
             ("About TTYrant", AnyView(AboutView())),
         ]
+        for (title, view) in dialogs {
+            let window = parent(use(purple, isDark: isDark))
+            let dialog = try #require(DialogSheet.show(view, titled: title, on: window))
+            defer { dialog.close() }
+            let sheet = try #require(window.attachedSheet)
+            // The gradient's last color, all but reached in the corner.
+            #expect(try isBehind("#101114", in: sheet), "\(title)")
+        }
     }
 
     @Test(arguments: [true, false]) func dialogsHaveTheThemesBackground(isDark: Bool) async throws {

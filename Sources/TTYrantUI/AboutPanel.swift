@@ -145,6 +145,7 @@ struct AboutView: View {
                 .padding(.bottom, 26)
         }
         .frame(width: 520, height: 470)
+        .welcomeLook()
     }
 }
 
