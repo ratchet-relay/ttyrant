@@ -366,6 +366,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         followTheme()
+        // Ready before a font menu opens.
+        Task.detached(priority: .userInitiated) { _ = Appearance.monospacedFamilies }
     }
 
     /// The theme's panel background, and light or dark as that is, now and

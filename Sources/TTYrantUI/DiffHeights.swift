@@ -37,6 +37,7 @@ final class DiffHeights {
 
     private var files: [String: File] = [:]
     private var font = NSFont.systemFont(ofSize: 0)
+    private var isMonospaced = false
     private var digitWidth: CGFloat = 0
     /// A row of one line of code, one that lacks a number, which can be a
     /// little taller, and what each further line adds.
@@ -74,6 +75,7 @@ final class DiffHeights {
 
     private func use(_ font: NSFont) {
         self.font = font
+        isMonospaced = Appearance.isMonospaced(font)
         files = [:]
         digitWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
         func row(_ kind: GitDiff.Line.Kind, _ text: String) -> CGFloat {
@@ -97,7 +99,7 @@ final class DiffHeights {
         case .hunk: return .fixed(isPlain ? hunkHeight : rowHeight(line, numberWidth: 0, width: Self.wide))
         case .note: break
         case .context, .added, .deleted:
-            guard isPlain, font.isFixedPitch else { break }
+            guard isPlain, isMonospaced else { break }
             let tabs = line.text.utf8.count { $0 == 0x09 }
             let most = CGFloat(line.text.utf16.count - tabs) * digitWidth + CGFloat(tabs) * Self.tab
             if tabs == 0 || most < Self.lastTab { return .plain(most) }
