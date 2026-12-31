@@ -559,6 +559,24 @@ private struct RowServer: DatabaseDriver {
         finish()
     }
 
+    /// As after a script that changed where names are looked for.
+    @Test func theRowsOfAnotherTableDoNotTakeThePlaceOfThoseSaved() async throws {
+        await run()
+        let review = try #require(await review())
+        server.state.withLock {
+            var other = people
+            other.table = CatalogObject(kind: .table, schema: "tenant_b", name: "people")
+            $0.editability = .editable(other)
+            $0.rows = [["2", "theirs", "b", "20"]]
+        }
+        review.save()
+        await wait { pane.footer.stringValue.hasPrefix("Saved 1 row") && !pane.isBusy }
+        #expect(pane.footer.stringValue.contains("the query now reads another table"))
+        #expect(pane.grid.result?.rows.count == 3 && pane.grid.edits == nil)
+        #expect(pane.rowNote.stringValue == "Read-only: run the query again to edit these rows")
+        finish()
+    }
+
     /// Without its schema, the query is of another table there.
     @Test func anotherSchemaLetsGoOfTheRows() async {
         await run()
@@ -676,6 +694,10 @@ private struct RowServer: DatabaseDriver {
         pane.grid.addRow()
         pane.grid.edit(row: 0, column: 1)
         #expect(field == nil && pane.grid.edits?.isEmpty == true)
+        // A double click still shows the whole value.
+        pane.grid.open(row: 0, column: 1)
+        let view = pane.grid.popover?.contentViewController?.view.descendants(NSTextView.self).first
+        #expect(view?.string == "Ann" && view?.isEditable == false)
         server.state.withLock { $0.holdsRun = false }
         await wait { !pane.isBusy }
         pane.grid.setValue(.text("Bo"), row: 1, column: 1)

@@ -16,16 +16,19 @@ extension PostgresConnection {
         guard let oid = oids.first, oids.count == 1, UInt32(oid) != nil else {
             return .readOnly("the result shows no column of a table")
         }
+        // Here and below: one that is stopped is not to fail the transaction the user has open.
         let (relation, names) = try await reading {
-            (
-                try self.rows(
-                    """
-                    select n.nspname, c.relname, c.relkind::text, c.relpersistence::text from pg_catalog.pg_class c
-                    join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.oid = \(oid)
-                    """).first,
-                try self.rows(
-                    "select attnum, attname from pg_catalog.pg_attribute where attrelid = \(oid) and attnum > 0 and not attisdropped")
-            )
+            try self.withFullNames(find: {}) {
+                (
+                    try self.rows(
+                        """
+                        select n.nspname, c.relname, c.relkind::text, c.relpersistence::text from pg_catalog.pg_class c
+                        join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.oid = \(oid)
+                        """).first,
+                    try self.rows(
+                        "select attnum, attname from pg_catalog.pg_attribute where attrelid = \(oid) and attnum > 0 and not attisdropped")
+                )
+            }
         }
         guard let relation, let schema = relation[0], let name = relation[1] else { return .readOnly("the table is no longer there") }
         guard ["r", "p"].contains(relation[2]) else {
@@ -76,18 +79,20 @@ extension PostgresConnection {
     /// one amount and not an array of them.
     private func moneyColumns(of oid: String) async throws -> [String: Bool] {
         let found = try await reading {
-            try self.rows(
-                """
-                with recursive base(name, type, is_plain) as (
-                  select attname, atttypid, true from pg_catalog.pg_attribute
-                  where attrelid = \(oid) and attnum > 0 and not attisdropped
-                  union all
-                  select b.name, case t.typtype when 'd' then t.typbasetype else t.typelem end, b.is_plain and t.typtype = 'd'
-                  from base b join pg_catalog.pg_type t on t.oid = b.type
-                  where t.typtype = 'd' or t.typcategory = 'A' and t.typelem <> 0
-                )
-                select name, is_plain from base where type = 'pg_catalog.money'::regtype
-                """)
+            try self.withFullNames(find: {}) {
+                try self.rows(
+                    """
+                    with recursive base(name, type, is_plain) as (
+                      select attname, atttypid, true from pg_catalog.pg_attribute
+                      where attrelid = \(oid) and attnum > 0 and not attisdropped
+                      union all
+                      select b.name, case t.typtype when 'd' then t.typbasetype else t.typelem end, b.is_plain and t.typtype = 'd'
+                      from base b join pg_catalog.pg_type t on t.oid = b.type
+                      where t.typtype = 'd' or t.typcategory = 'A' and t.typelem <> 0
+                    )
+                    select name, is_plain from base where type = 'pg_catalog.money'::regtype
+                    """)
+            }
         }
         return Dictionary(found.map { ($0[0] ?? "", $0[1] == "t") }, uniquingKeysWith: { first, _ in first })
     }

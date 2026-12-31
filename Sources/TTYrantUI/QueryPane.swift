@@ -1430,10 +1430,12 @@ final class QueryPane: NSObject, Pane {
     private func rowsWereSaved(_ saved: SavedRows, on driver: any DatabaseDriver) {
         let index = pickedIndex
         let count = saved.keys.count
+        let keys = saved.keys.compactMap { $0 }
         let done = "Saved \(count == 1 ? "1 row" : "\(count.formatted()) rows")"
         let sql = pickedResult?.source?.sql
+        let table = pickedEdits?.table.table
         setRows(.readOnly(Self.isOld))
-        guard let sql, let connection, running == nil else { return say(done) }
+        guard let sql, let table, let connection, running == nil else { return say(done) }
         idleClose?.cancel()
         running = Task { [weak self] in
             guard let self else { return }
@@ -1446,9 +1448,18 @@ final class QueryPane: NSObject, Pane {
                 guard let fresh = try await connection.runAgain(sql, rowLimit: cap.count).last(where: { !$0.columns.isEmpty }) else {
                     return say(done)
                 }
+                let isOpen = await connection.isInTransaction()
+                let saved = done + (isOpen ? " in the open transaction" : "")
+                // The session may look for the name in another schema than when the query first ran.
+                let rows: EditableRows
+                switch try await connection.editability(of: fresh) {
+                case .editable(let found) where found.table == table: rows = found
+                case .editable: return showProblem("\(saved). They were not read again: the query now reads another table.")
+                case .readOnly(let reason): return showProblem("\(saved). They were not read again: \(reason).")
+                }
                 waiting = nil
                 results[index] = fresh
-                rowStates[index] = nil
+                rowStates[index] = .editable(RowEdits(fresh, rows))
                 resultPicker.item(at: index)?.title = "\(index + 1). \(QueryText.count(fresh))"
                 if results.count == 1 { shownCap = cap }
                 // The line of the last run was of the rows before.
@@ -1456,11 +1467,10 @@ final class QueryPane: NSObject, Pane {
                 showPickedRows()
                 await askWhetherEditable(connection)
                 guard index == pickedIndex else { return say(done) }
-                let found = pickedEdits?.find(saved.keys.compactMap { $0 })
+                let found = pickedEdits?.find(keys)
                 if let found, !found.rows.isEmpty { grid.select(found.rows) }
-                let isOpen = await connection.isInTransaction()
                 say([
-                    done + (isOpen ? " in the open transaction" : ""),
+                    saved,
                     found.flatMap { $0.missing == 0 ? nil : "\($0.missing.formatted()) not in this result" }, QueryText.count(fresh),
                 ].compactMap { $0 }.joined(separator: " · "))
             } catch {
@@ -3001,6 +3011,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func open(row: Int, column: Int) {
         guard has(row: row, column: column) else { return }
+        if isHeld { return viewValue(row: row, column: column) }
         if let askFirst { return askFirst { [weak self] in self?.open(row: row, column: column) } }
         if edits?.refusal(row: row, column: column) == nil, edits != nil { return edit(row: row, column: column) }
         viewValue(row: row, column: column)

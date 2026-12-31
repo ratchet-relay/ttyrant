@@ -3806,6 +3806,22 @@ private final class RowTab {
         try type(text)
     }
 
+    /// Shows each result of a script in turn, until it is the one.
+    func pick(_ isMeant: (RowTab) -> Bool) async throws {
+        func picker(_ view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton, button.itemTitles.first?.hasPrefix("1. ") == true { return button }
+            return view.subviews.lazy.compactMap(picker).first
+        }
+        let results = try #require(picker(pane.view))
+        for index in 0..<results.numberOfItems {
+            results.selectItem(at: index)
+            results.sendAction(results.action, to: results.target)
+            try await wait { !pane.isBusy }
+            if isMeant(self) { return }
+        }
+        Issue.record("No result is the one.")
+    }
+
     func delete(_ row: Int) {
         pane.grid.select([row])
         pane.grid.deleteRows()
@@ -3983,5 +3999,55 @@ struct PostgresRowGridTests {
         #expect(try await rows("select n from t_again order by id", other) == [["0"], ["2"]])
         tab.close()
         await other.close()
+    }
+
+    /// The script ends on another search path than its first query ran on.
+    @Test func aResultIsNotFilledFromAnotherSchema() async throws {
+        let (tab, other) = try await open(
+            "grid_path",
+            """
+            create schema grid_path_b; create table t_path (id int primary key, name text); insert into t_path values (1, 'a');
+            create table grid_path_b.t_path (id int primary key, name text); insert into grid_path_b.t_path values (1, 'b')
+            """)
+        try await tab.run("set search_path = grid_path; select * from t_path; set search_path = grid_path_b; select * from t_path")
+        try await tab.pick { $0.pane.grid.edits?.table.table.schema == "grid_path" }
+        try tab.change(0, 1, to: "A")
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.contains("Saved 1 row. They were not read again: the query now reads another table"))
+        #expect(tab.pane.grid.edits == nil && tab.pane.grid.result?.rows == [["1", "a"]])
+        #expect(try await rows("select name from grid_path.t_path union all select name from grid_path_b.t_path", other) == [["A"], ["b"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// The catalog is held in a database of its own, so that the stop comes in the middle of reading it.
+    @Test(arguments: ["pg_class", "pg_attribute"]) func aStopWhileAskingKeepsTheTransaction(_ catalog: String) async throws {
+        var settings = try #require(TestServer.shared).settings
+        let watcher = try await PostgresDriver().connect(settings)
+        let database = "edit_stop_\(catalog)"
+        _ = try await watcher.run("create database \(database)", rowLimit: 1)
+        settings["dbname"] = database
+        let connection = try await PostgresDriver().connect(settings), holder = try await PostgresDriver().connect(settings)
+        _ = try await connection.run("create table t (id int primary key, n int)", rowLimit: 1)
+        _ = try await connection.run("begin", rowLimit: 1)
+        _ = try await connection.run("insert into t values (1, 1)", rowLimit: 1)
+        let result = try #require(try await connection.run("select * from t", rowLimit: 10).last)
+        _ = try await holder.run("begin", rowLimit: 1)
+        _ = try await holder.run("lock table pg_catalog.\(catalog) in access exclusive mode", rowLimit: 1)
+
+        let asking = Task { try await connection.editability(of: result) }
+        let waits = "select count(*) from pg_stat_activity where datname = '\(database)' and wait_event_type = 'Lock'"
+        for _ in 0..<1000 where try await rows(waits, watcher) != [["1"]] { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await rows(waits, watcher) == [["1"]])
+        connection.cancel()
+        await #expect(throws: DatabaseError.self) { _ = try await asking.value }
+        _ = try await holder.run("rollback", rowLimit: 1)
+
+        #expect(await connection.isInTransaction())
+        _ = try await connection.run("commit", rowLimit: 1)
+        #expect(try await rows("select * from t", connection) == [["1", "1"]])
+        await connection.close()
+        await holder.close()
+        await watcher.close()
     }
 }
