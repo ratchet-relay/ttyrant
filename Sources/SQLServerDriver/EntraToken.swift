@@ -1,7 +1,6 @@
 import Darwin
 import DatabaseDriver
 import Foundation
-import os
 
 /// Asks Azure's command-line tool, `az`, for what signs in to a server as the user
 /// `az` is signed in as. It is asked at each connect, as it keeps and renews its own, and
@@ -93,26 +92,45 @@ struct EntraToken: Sendable {
         var errors: String
     }
 
-    /// Canceling the task ends it.
-    private func run(_ program: String, _ arguments: [String]) async throws -> Said {
-        let process = OSAllocatedUnfairLock<(running: Process?, isCanceled: Bool)>(uncheckedState: (nil, false))
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(with: Result { try runBlocking(program, arguments, process) })
-                }
+    /// The program that runs, which may be canceled from another thread, even before it has started.
+    private final class Running: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var wasCanceled = false
+
+        var isCanceled: Bool { lock.withLock { wasCanceled } }
+
+        func start(_ process: Process) throws {
+            try lock.withLock {
+                guard !wasCanceled else { throw CancellationError() }
+                try process.run()
+                self.process = process
             }
-        } onCancel: {
-            process.withLockUnchecked {
-                $0.isCanceled = true
-                if let running = $0.running, running.isRunning { running.terminate() }
+        }
+
+        func cancel() {
+            lock.withLock {
+                wasCanceled = true
+                if let process, process.isRunning { process.terminate() }
             }
         }
     }
 
-    private func runBlocking(
-        _ program: String, _ arguments: [String], _ shared: OSAllocatedUnfairLock<(running: Process?, isCanceled: Bool)>
-    ) throws -> Said {
+    /// Canceling the task ends it.
+    private func run(_ program: String, _ arguments: [String]) async throws -> Said {
+        let running = Running()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(with: Result { try runBlocking(program, arguments, running) })
+                }
+            }
+        } onCancel: {
+            running.cancel()
+        }
+    }
+
+    private func runBlocking(_ program: String, _ arguments: [String], _ running: Running) throws -> Said {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: program)
         process.arguments = arguments
@@ -127,14 +145,10 @@ struct EntraToken: Sendable {
         let hasEnded = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in hasEnded.signal() }
 
-        try shared.withLockUnchecked {
-            guard !$0.isCanceled else { throw CancellationError() }
-            do {
-                try process.run()
-            } catch {
-                throw Self.problem("The az command could not be started: \(error.localizedDescription)")
-            }
-            $0.running = process
+        do {
+            try running.start(process)
+        } catch let error where !(error is CancellationError) {
+            throw Self.problem("The az command could not be started: \(error.localizedDescription)")
         }
         // Read while it runs, or a full pipe would stop it. On this thread: with many busy, another may come too late.
         var said = [Data(), Data()]
@@ -154,7 +168,7 @@ struct EntraToken: Sendable {
         }
         let deadline = DispatchTime.now() + patience
         var isOver = false
-        while !isOver, DispatchTime.now() < deadline {
+        while !isOver, !running.isCanceled, DispatchTime.now() < deadline {
             if open.contains(where: { $0.fd >= 0 }) {
                 poll(&open, nfds_t(open.count), 50)
                 // Asked before the reading, so that all it wrote is read. What it
@@ -162,14 +176,15 @@ struct EntraToken: Sendable {
                 isOver = hasEnded.wait(timeout: .now()) == .success
                 read()
             } else {
-                isOver = hasEnded.wait(timeout: deadline) == .success
+                isOver = hasEnded.wait(timeout: .now() + .milliseconds(50)) == .success
             }
         }
+        // Without waiting for it to end.
+        if running.isCanceled { throw CancellationError() }
         guard isOver else {
             kill(process.processIdentifier, SIGKILL)
             throw Self.problem("The az command did not answer within \(Int(patience)) seconds.", hint: "Try “az account get-access-token --resource \(Self.resource) --query expiresOn” in a terminal.")
         }
-        if shared.withLockUnchecked({ $0.isCanceled }) { throw CancellationError() }
         return Said(status: process.terminationStatus, output: said[0], errors: String(decoding: said[1], as: UTF8.self))
     }
 }

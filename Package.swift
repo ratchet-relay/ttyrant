@@ -134,8 +134,8 @@ package.targets = [
     .target(name: "DatabaseDriver", dependencies: ["SettingFields", "Darwin"]),
     .systemLibrary(name: "CFreeTDS", path: ".build/freetds/CFreeTDS"),
     .target(name: "SQLServerDriver", dependencies: ["DatabaseDriver", "CFreeTDS", "Darwin"]),
-    .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "SQLServerDriver", "Darwin"]),
-    .testTarget(name: "SQLServerDriverTests", dependencies: ["SQLServerDriver", "Darwin"]),
+    .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "SQLServerDriver", "Darwin"], exclude: ["entra-server.py"]),
+    .testTarget(name: "SQLServerDriverTests", dependencies: ["CFreeTDS", "SQLServerDriver", "Darwin"]),
 ]
 #endif
 
