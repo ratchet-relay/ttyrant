@@ -13,8 +13,34 @@ extension SQLDialect {
     ) -> (kind: String, names: [(range: Range<String.Index>, isQuoted: Bool)])? {
         var place = statement.startIndex
         let end = statement.endIndex
-        func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "_" || character == "$" }
-        func skipSpace() { while place < end, statement[place].isWhitespace { place = statement.index(after: place) } }
+        func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "_" || character == "$" || nameMarks.contains(character) }
+        /// Steps over a comment that starts here.
+        func skipComment() -> Bool {
+            let rest = statement[place...]
+            if lineCommentStarts.contains(where: rest.hasPrefix) {
+                place = rest.firstIndex(where: \.isNewline) ?? end
+                return true
+            }
+            guard rest.hasPrefix("/*") else { return false }
+            var depth = 0
+            repeat {
+                if statement[place...].hasPrefix("*/") {
+                    depth -= 1
+                    place = statement.index(place, offsetBy: 2)
+                } else if statement[place...].hasPrefix("/*"), depth == 0 || blockCommentsNest {
+                    depth += 1
+                    place = statement.index(place, offsetBy: 2)
+                } else {
+                    place = statement.index(after: place)
+                }
+            } while depth > 0 && place < end
+            return true
+        }
+        func skipSpace() {
+            while place < end {
+                if statement[place].isWhitespace { place = statement.index(after: place) } else if !skipComment() { return }
+            }
+        }
         /// The word that starts here, in upper case, once stepped over.
         func word() -> String {
             let start = place
@@ -48,15 +74,7 @@ extension SQLDialect {
         // The kind, which comes before anything a body could say.
         var kind: String?
         while place < end {
-            let rest = statement[place...]
-            if lineCommentStarts.contains(where: rest.hasPrefix) {
-                place = rest.firstIndex(where: \.isNewline) ?? end
-                continue
-            }
-            if rest.hasPrefix("/*") {
-                place = rest.range(of: "*/")?.upperBound ?? end
-                continue
-            }
+            if skipComment() { continue }
             guard isWord(statement[place]) else {
                 // What `CREATE DEFINER = ...` names is quoted, and is no word here.
                 if let quote = headerQuotes.first(where: { $0.open == statement[place] }) {
@@ -86,8 +104,12 @@ extension SQLDialect {
         }
         guard let first = name() else { return nil }
         var names = [first]
-        while place < end, statement[place] == "." {
+        while true {
+            // There can be space around the dot.
+            skipSpace()
+            guard place < end, statement[place] == "." else { break }
             place = statement.index(after: place)
+            skipSpace()
             guard let next = name() else { return nil }
             names.append(next)
         }
@@ -101,6 +123,15 @@ extension SQLDialect {
         }
         let close = String(quote.close)
         return String(written.dropFirst().dropLast()).replacingOccurrences(of: close + close, with: close)
+    }
+
+    /// Where a `CREATE` statement of one of these kinds, in upper case, has the name of what it makes, and the name's parts as the
+    /// database has them; nil where it says none.
+    package func nameCreated(by statement: String, kinds: Set<String>) -> (parts: [String], range: Range<String.Index>)? {
+        guard let names = created(by: statement, kinds: kinds)?.names, let first = names.first, let last = names.last else { return nil }
+        return (
+            names.map { plainName(String(statement[$0.range]), isQuoted: $0.isQuoted) },
+            first.range.lowerBound..<last.range.upperBound)
     }
 
     /// The function or procedure a `CREATE` statement makes, its schema only

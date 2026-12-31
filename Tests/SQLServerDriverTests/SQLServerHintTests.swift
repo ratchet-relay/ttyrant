@@ -17,6 +17,13 @@ import Testing
         return try SQLServerEndpoint(ConnectionSettings(["host": "db.example.test", "user": "me"])).failure(said)
     }
 
+    @Test func onlyServersBefore2016HaveNoDetails() {
+        func isOld(_ version: String, _ edition: String = "3") -> Bool { SQLServerConnection.isBefore2016(version: version, edition: edition) }
+        #expect(isOld("12.0.6024.0") && isOld("11.0.7001.0") && !isOld("13.0.4001.0") && !isOld("17.0.1000.7") && !isOld(""))
+        // Azure says 12 whatever it has.
+        #expect(!isOld("12.0.2000.8", "5"))
+    }
+
     @Test func aRefusedUseSaysWhereToChoose() throws {
         #expect(try hint(ofRun: 40508) == "Choose the database in the tab's menu.")
         #expect(try hint(ofRun: 911) == nil)

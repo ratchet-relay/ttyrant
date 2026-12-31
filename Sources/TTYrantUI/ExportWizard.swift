@@ -270,8 +270,10 @@ final class ExportWizardModel {
             driver: driver)
         var rows: String?
         if let table {
+            let name = QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
+            let refused = try await connection.columnsRefusingValues(in: name) ?? []
             let columns = try await connection.describe(table.object).columns.filter {
-                if case .expression? = $0.generation { false } else { true }
+                if case .expression? = $0.generation { false } else { !refused.contains($0.name) }
             }
             guard !columns.isEmpty else {
                 throw ExportFailure(message: "“\(table.object.name)” has no column an INSERT can give a value.")
@@ -282,8 +284,7 @@ final class ExportWizardModel {
                 let value = driver.wholeValue(of: name, type: column.type)
                 return value == name ? name : "\(value) AS \(name)"
             }
-            rows = "SELECT \(selected.joined(separator: ", ")) FROM "
-                + QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
+            rows = "SELECT \(selected.joined(separator: ", ")) FROM \(name)"
         }
         // A table's own query, above, has left them out already.
         if table == nil { style.refused = try await connection.columnsRefusingValues(in: style.table).map { Set($0.map { $0.lowercased() }) } }

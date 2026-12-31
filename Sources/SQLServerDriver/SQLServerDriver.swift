@@ -42,7 +42,11 @@ public struct SQLServerDriver: DatabaseDriver {
     }
 
     public var dialect: SQLDialect { .sqlServer }
-    public var capabilities: DriverCapabilities { DriverCapabilities(hasCatalog: false, canSetSchema: false) }
+    public var capabilities: DriverCapabilities {
+        DriverCapabilities(
+            hasTransactionalDDL: true, canDisableTriggers: true, hasTriggerComments: true,
+            databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
+    }
     public var urlSchemes: [String] { ["sqlserver", "mssql"] }
     public var defaultPort: Int? { 1433 }
     public var databaseField: String? { "database" }
@@ -50,11 +54,38 @@ public struct SQLServerDriver: DatabaseDriver {
 
     public func isSystemSchema(_ name: String) -> Bool {
         let name = name.lowercased()
-        return ["sys", "information_schema", "guest"].contains(name) || name.hasPrefix("db_")
+        return Self.systemSchemas.contains(name)
     }
+
+    /// The server's own, and one for each of its fixed roles.
+    private static let systemSchemas: Set = [
+        "sys", "information_schema", "guest", "db_owner", "db_accessadmin", "db_securityadmin", "db_ddladmin", "db_backupoperator",
+        "db_datareader", "db_datawriter", "db_denydatareader", "db_denydatawriter",
+    ]
 
     public func isSystemDatabase(_ name: String) -> Bool {
         ["master", "model", "msdb", "tempdb"].contains(name.lowercased())
+    }
+
+    /// The longest name there can be, in UTF-16 units.
+    static let longestName = 128
+
+    /// `sp_rename` takes the new name as it is, and cuts one that is too long.
+    public func statement(renaming table: CatalogObject, to name: String) throws -> String {
+        guard name.utf16.count <= Self.longestName else {
+            throw DatabaseError(kind: .query, message: "The name is too long: SQL Server takes \(Self.longestName) characters.")
+        }
+        let old = SQLServerConnection.qualified(table.schema, table.name)
+        return "EXEC sp_rename \(Self.quoted(old, prefix: "N")), \(Self.quoted(name, prefix: "N")), N'OBJECT'"
+    }
+
+    public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
+        guard let collation = options["collation"] else { return "CREATE DATABASE \(dialect.identifier(name))" }
+        // It is a word and no name, so it cannot be in brackets. After a space, another statement could begin.
+        guard collation.allSatisfy({ $0 == "_" || ($0.isASCII && ($0.isLetter || $0.isNumber)) }) else {
+            throw DatabaseError(kind: .query, message: "There is no collation \(collation).")
+        }
+        return "CREATE DATABASE \(dialect.identifier(name)) COLLATE \(collation)"
     }
 
     public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(maxRows: 1000) }
@@ -450,7 +481,8 @@ extension SQLDialect {
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         tableFunctions: ["generate_series", "openjson", "regexp_matches", "regexp_split_to_table", "string_split"],
         identifierQuotes: [QuotePair("[", "]"), QuotePair("\"", "\"")],
-        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true, nameMarks: ["@", "#"],
+        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true, callWords: ["exec", "execute"],
+        callsHaveParentheses: false, functionsNeedSchema: true, nameMarks: ["@", "#"],
         globalVariables: Set(
             """
             @@connections @@cursor_rows @@datefirst @@dbts @@error @@fetch_status @@identity @@langid @@language @@lock_timeout

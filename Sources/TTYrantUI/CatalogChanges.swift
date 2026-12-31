@@ -34,6 +34,11 @@ struct CatalogChanges: Equatable {
             if dialect.batchSeparator != nil, zip(statement.words, statement.words.dropFirst()).contains(where: { word, next in
                 ["create", "alter", "drop", "restore"].contains(word) && next == "database"
             }) { listOfDatabases = true }
+            // There a statement is as much as is between two semicolons, and has any number of them in it.
+            if dialect.batchSeparator != nil {
+                noteAll(in: statement.sql, dialect: dialect, database: &current)
+                continue
+            }
             switch statement.words.first {
             case "use" where !driver.hasSchemas:
                 current = QueryText.usedDatabase(statement.sql, dialect: dialect) ?? current
@@ -49,6 +54,51 @@ struct CatalogChanges: Equatable {
                 }
             default:
                 break
+            }
+        }
+    }
+
+    /// The same where nothing marks where a statement starts: every word that changes something counts. That is also one in the body of
+    /// a procedure or in the name of a column; to read a database once too often does no harm.
+    private mutating func noteAll(in sql: String, dialect: SQLDialect, database: inout String?) {
+        let words = SQLWords.words(in: Array(sql.utf16), dialect: dialect) ?? []
+        /// The database in a name of three parts, `shop.dbo.t` or `shop..t`, that starts here.
+        func other(at index: Int) -> String? {
+            guard index + 2 < words.count, let name = words[index].word ?? words[index].name, words[index + 1].isMark("."),
+                index == 0 || !words[index - 1].isMark(".")
+            else { return nil }
+            let last = words[index + 2].isMark(".") ? index + 3 : index + 4
+            guard last < words.count, words[last - 1].isMark("."), words[last].name != nil else { return nil }
+            return name
+        }
+        var depth = 0
+        var hasChanged = false
+        // Any of them may be what was changed. A column's name can look the same; what is no database is skipped later.
+        defer { if hasChanged { databases.formUnion(words.indices.compactMap(other)) } }
+        for (index, word) in words.enumerated() {
+            if word.isMark("(") { depth += 1 } else if word.isMark(")") { depth -= 1 }
+            let next = index + 1 < words.count ? words[index + 1] : nil
+            switch word.word {
+            // `option (use hint ('...'))` is part of a query.
+            case "use" where depth == 0: database = next.flatMap { $0.word ?? $0.name } ?? database
+            case "create", "alter", "drop":
+                // `alter database` changes nothing in one, and a temporary table is not in the tree.
+                let isTemporary = index + 2 < words.count && words[index + 2].name?.hasPrefix("#") == true
+                if next?.word != "database", next?.word != nil, !isTemporary {
+                    hasChanged = true
+                    if let database { databases.insert(database) }
+                }
+            case "sp_rename":
+                hasChanged = true
+                if let database { databases.insert(database) }
+            case "into":
+                // `select a into t from b` makes a table; `into @a` and `into #t` do not.
+                let isInsert = index > 0 && ["insert", "merge"].contains(words[index - 1].word)
+                if !isInsert, let name = next?.name, !name.hasPrefix("#") {
+                    hasChanged = true
+                    if let database { databases.insert(database) }
+                }
+            default: break
             }
         }
     }

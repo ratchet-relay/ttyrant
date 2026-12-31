@@ -470,6 +470,9 @@ private struct SQLPlace {
                 case "join", "straight_join":
                     expectsTable = true
                     isRead = true
+                case "apply" where ["cross", "outer"].contains(word(index - 1)) && dialect.unreservedKeywords.contains("apply"):
+                    expectsTable = true
+                    isRead = true
                 case "into":
                     frames[top].isSelectList = false
                     expectsTable = true
@@ -525,6 +528,8 @@ private struct Finder {
     var temporaryTables: [String] = []
     /// After `execute function`, where only a trigger's can stand.
     private var takesTriggerFunction = false
+    /// After `drop function` and the like, where one is named and not called.
+    private var namesFunction = false
 
     /// How well a name answers what was typed, best first.
     private enum Match: Int {
@@ -551,7 +556,8 @@ private struct Finder {
 
     mutating func find(after qualifiers: [String], before: [SQLWord]) {
         takesTriggerFunction = ["function", "procedure"].contains(before.last?.word) && before.dropLast().last?.word == "execute"
-        guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: callsProcedure(before.last)) }
+        namesFunction = before.last?.word == "function"
+        guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: isCall(before.last)) }
         if place.takesTable {
             // `select ... into` sets variables in a body, `insert into` does not.
             if locals != nil, before.last?.word == "into", !Self.beforeIntoTable.contains(before.dropLast().last?.word ?? "") {
@@ -569,7 +575,7 @@ private struct Finder {
             // `total := 1`.
             return addLocals()
         }
-        if callsProcedure(last) { return addRoutines(.procedure) }
+        if isCall(last) { return addRoutines(.procedure) }
         if case .variable = last.kind, declares(before) { return addTypes() }
         // `convert(int, a)`, where MySQL has the type last.
         if isTransact, last.isMark("("), ["convert", "try_convert"].contains(place.opener) { return addTypes() }
@@ -619,11 +625,6 @@ private struct Finder {
 
     private var isTransact: Bool { dialect.batchSeparator != nil }
 
-    /// Whether the name of a procedure comes after `word`.
-    private func callsProcedure(_ word: SQLWord?) -> Bool {
-        word?.word == "call" || (isTransact && ["exec", "execute"].contains(word?.word))
-    }
-
     /// Whether the variable that `before` ends in is being declared there, so that its type comes next.
     private func declares(_ before: [SQLWord]) -> Bool {
         let before = before.dropLast()
@@ -652,6 +653,9 @@ private struct Finder {
             return true
         }
     }
+
+    /// Whether a procedure's name comes next.
+    private func isCall(_ word: SQLWord?) -> Bool { word?.word.map(dialect.callWords.contains) ?? false }
 
     private static let beforeIntoTable: Set<String> = [
         "insert", "ignore", "low_priority", "high_priority", "delayed", "replace", "merge",
@@ -863,17 +867,24 @@ private struct Finder {
             return
         }
         for schema in schemas where !names.isSystemSchema(schema.name) {
-            if isQuoted, !isCurrent(schema) { continue }
             for routine in routines(kind, in: schema.children) {
-                add(routine: routine, owner: isCurrent(schema) ? nil : schema.name)
+                let needsSchema = !isCurrent(schema) || (dialect.functionsNeedSchema && kind == .function && !Self.givesRows(routine))
+                if isQuoted, needsSchema { continue }
+                add(routine: routine, owner: needsSchema ? schema.name : nil)
             }
         }
     }
 
     /// Without those only a trigger can call, or only those where one does.
     private func routines(_ kind: CatalogObject.Kind, in nodes: [CatalogNode]) -> [CatalogNode] {
-        nodes.filter { $0.kind == kind.rawValue && ($0.detail == "trigger") == takesTriggerFunction }
+        nodes.filter {
+            $0.kind == kind.rawValue && ($0.detail == "trigger") == takesTriggerFunction
+                && (kind != .function || !dialect.functionsNeedSchema || namesFunction || Self.givesRows($0) == place.takesTable)
+        }
     }
+
+    /// As the driver of a dialect whose `functionsNeedSchema` says it.
+    private static func givesRows(_ function: CatalogNode) -> Bool { function.detail == "table" }
 
     private mutating func add(routine: CatalogNode, owner: String? = nil) {
         let signature = routine.signature ?? ""
@@ -883,9 +894,9 @@ private struct Finder {
         let detail = [owner, arguments].compactMap { $0 }.joined(separator: " · ")
         let count = found.count
         add(routine, detail: detail, owner: owner)
-        // `exec p 1, 2` has none.
-        if isTransact, routine.kind == "procedure" { return }
-        if found.count > count { call(count, takesArguments: !signature.isEmpty) }
+        if found.count > count, dialect.callsHaveParentheses || routine.kind != CatalogObject.Kind.procedure.rawValue {
+            call(count, takesArguments: !signature.isEmpty)
+        }
     }
 
     /// Makes what an item writes a call.
