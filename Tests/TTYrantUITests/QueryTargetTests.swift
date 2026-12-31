@@ -908,6 +908,25 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.runSummary == nil && !pane.isWaiting && !pane.footer.stringValue.isEmpty)
     }
 
+    @Test func aWindowThatClosesDuringARunStopsCounting() async {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app, docks: [.left: Dock()])
+        controller.confirm = { _, _, _ in true }
+        let pane = pane(["connection": "t"])
+        controller.open(pane)
+        await run("begin", in: pane)
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "hold"
+        pane.run()
+        await wait { pane.runSummary != nil }
+        #expect(controller.isCounting)
+        controller.window?.close()
+        #expect(!controller.isCounting)
+        log.isHeld = false
+        await settle(pane)
+        #expect(!controller.isCounting)
+    }
+
     @Test func theStatusBarFollowsThePaneWithTheKeyboard() async throws {
         let app = AppDelegate()
         let controller = TerminalWindowController(app: app, docks: [.left: Dock()])

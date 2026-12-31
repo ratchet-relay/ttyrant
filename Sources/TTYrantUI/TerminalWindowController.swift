@@ -24,6 +24,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var unseenCommands: [PaneID: CommandOutcome] = [:]
     /// Ticks once a second while the active pane runs a command, to count it up in the status bar.
     private var commandClock: Timer?
+    /// Whether that clock runs, for the tests.
+    var isCounting: Bool { commandClock != nil }
     /// Whether closing the tab on show goes back to the one on show before it.
     private var closingReturnsToLastTab = false
     let tabBar = TabBarView(frame: .zero)
@@ -3418,11 +3420,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func windowWillClose(_ notification: Notification) {
         responderObservation = nil
+        panes.values.forEach { $0.terminate() }
+        panes = [:]
+        // After the panes: a query that ends tells the window, which starts these again.
         commandClock?.invalidate()
         commandClock = nil
         git.stop()
-        panes.values.forEach { $0.terminate() }
-        panes = [:]
         app?.windowClosed(self)
     }
 }
