@@ -16,12 +16,17 @@ struct SQLServerScript {
 
     /// A module keeps the two settings it was made with, so it is made again with them where they are not the usual ones.
     mutating func add(module definition: String, _ settings: [String: String]) {
-        let unusual = [("ANSI_NULLS", "uses_ansi_nulls"), ("QUOTED_IDENTIFIER", "uses_quoted_identifier")].filter { settings[$0.1] == "0" }.map(\.0)
+        let unusual = Self.unusualSettings(settings)
         if !unusual.isEmpty { batches.append(unusual.map { "SET \($0) OFF;\n" }.joined()) }
         // Its own last line can be a comment, and the server keeps the line ends it came with.
         batches.append(definition.trimmingCharacters(in: .whitespacesAndNewlines) + "\n")
         if !unusual.isEmpty { batches.append(unusual.map { "SET \($0) ON;\n" }.joined()) }
         isOpen = !unusual.isEmpty
+    }
+
+    /// Those of the two that are off for a module.
+    static func unusualSettings(_ module: [String: String]) -> [String] {
+        [("ANSI_NULLS", "uses_ansi_nulls"), ("QUOTED_IDENTIFIER", "uses_quoted_identifier")].filter { module[$0.1] == "0" }.map(\.0)
     }
 
     /// Up to three levels, each with its kind and its name.
@@ -387,6 +392,28 @@ struct SQLServerTableWriter {
         if parts.columns.contains(where: { Self.isOn($0, "is_filestream") }) { notes.append("Not written: that it keeps values in FILESTREAM.") }
         // A comment ends with its line.
         return notes.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
+    }
+
+    /// What makes the indexes of a view again, each statement a batch: changing the view drops them. Throws where one could not be written.
+    func viewIndexes() throws -> [String] {
+        let name = parts.name
+        guard plainIndexes.allSatisfy({ isWritten($0) && $0["compression"] == $0["most_compression"] }), parts.about["fulltext_indexes"] == "0" else {
+            throw DatabaseError(
+                kind: .query, message: "\(name) has an index that cannot be made again here, and changing the view would drop it.")
+        }
+        guard plainIndexes.isEmpty || parts.about["index_extras"] == "0" else {
+            throw DatabaseError(
+                kind: .query, message: "\(name) has statistics of its own, or extended properties on its indexes. Changing the view would drop "
+                    + "them, and they cannot be made again here.")
+        }
+        var script = SQLServerScript()
+        plainIndexes.compactMap(statement).forEach { script.add($0) }
+        // Only now: none can be made once the clustered one is disabled.
+        for index in plainIndexes {
+            if Self.isOn(index, "is_disabled") { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(self.name) DISABLE") }
+            script.add(comment: index["comment"], on: [("SCHEMA", parts.schema), ("VIEW", name), ("INDEX", index["name"] ?? "")])
+        }
+        return script.batches
     }
 
     var script: String {

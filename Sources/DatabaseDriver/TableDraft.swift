@@ -85,7 +85,8 @@ public struct TableScript: Equatable, Sendable {
     /// Whether they are done all or not at all. Where they are not, one that
     /// fails leaves the ones before it done.
     public var isAtomic: Bool
-    /// What starts the transaction of an atomic one: the dialect's `transactionStart`.
+    /// What starts the transaction of an atomic one: the dialect's `transactionStart`. Empty for a single statement, which is all or
+    /// nothing by itself, where one before it is not possible.
     public var start: String
 
     public init(statements: [String], isAtomic: Bool, start: String = "BEGIN") {
@@ -98,8 +99,11 @@ public struct TableScript: Equatable, Sendable {
     /// atomic. When that fails, the transaction is still to be rolled back.
     public var sql: String {
         guard !statements.isEmpty else { return "" }
-        return (isAtomic ? [start] + statements + ["COMMIT"] : statements).map { $0 + ";\n" }.joined()
+        return (opening.map { [$0] + statements + ["COMMIT"] } ?? statements).map { $0 + ";\n" }.joined()
     }
+
+    /// The statement before the first of them, if there is one.
+    var opening: String? { isAtomic && !start.isEmpty ? start : nil }
 }
 
 // MARK: - What changed

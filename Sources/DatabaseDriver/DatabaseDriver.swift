@@ -69,6 +69,9 @@ public protocol DatabaseDriver: Sendable {
     /// The statement that drops a database and all it holds.
     func statement(droppingDatabase name: String) -> String
 
+    /// The statements that make a new function or procedure.
+    func script(creatingRoutine definition: String) -> TableScript
+
     /// The statements that put an edited definition in the place of a function
     /// or a procedure there is.
     func script(changing routine: CatalogObject, to definition: String) -> TableScript
@@ -128,7 +131,8 @@ extension DatabaseDriver {
         "DROP DATABASE \(dialect.identifier(name))"
     }
 
-    public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+    public func script(changing routine: CatalogObject, to definition: String) -> TableScript { script(creatingRoutine: definition) }
+    public func script(creatingRoutine definition: String) -> TableScript {
         TableScript(
             statements: [definition.withoutLastSemicolon], isAtomic: capabilities.hasTransactionalDDL, start: dialect.transactionStart)
     }

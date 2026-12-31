@@ -25,6 +25,13 @@ struct ViewTab: Codable, Equatable {
         return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
     }
 
+    /// Said where a name without a schema can be another table in a view than in the tab, whose session cannot be put in the view's
+    /// schema. Nil where both look in the same one.
+    static func schemaWarning(_ schema: String?, session: String?, _ driver: any DatabaseDriver) -> String? {
+        guard !driver.capabilities.canSetSchema, let schema, let session, schema != session else { return nil }
+        return "Names without a schema: the view looks in “\(schema)” first, this tab in “\(session)”"
+    }
+
     /// What saving puts before the text, on one line: all but a new one's name,
     /// which is asked for then.
     var head: String {
@@ -51,9 +58,17 @@ struct ViewTab: Codable, Equatable {
     }
 }
 
+extension ViewDefinition {
+    /// The query as a tab shows it.
+    func text(_ dialect: SQLDialect) -> String { isAsWritten == true ? query : SQLFormatter.format(query, dialect: dialect) }
+}
+
 extension QueryText {
     /// The one query a view can be made of, without the semicolon after it.
     static func viewQuery(_ text: String, dialect: SQLDialect) throws -> String {
+        guard !SQLScript.hasSeparator(text, dialect: dialect) else {
+            throw DatabaseError(kind: .query, message: "A view is one query. Take out the \(dialect.batchSeparator?.uppercased() ?? "") lines.")
+        }
         let found = statements(in: text, dialect: dialect)
         guard let query = found.first, found.count == 1 else {
             throw DatabaseError(

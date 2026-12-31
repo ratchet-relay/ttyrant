@@ -22,13 +22,19 @@ private struct ViewServer: DatabaseDriver {
         var open = 0
         var failure: DatabaseError?
         var waits = false
+        var canSetSchema = true
+        var sessionSchema: String?
+        /// The database a `USE` went to.
+        var movesTo: String?
     }
     let id = "views"
     let name = "Views"
     let dialect = SQLDialect(keywords: ["create", "select"])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
-    let capabilities = DriverCapabilities(replaceableKinds: [.view])
+    var capabilities: DriverCapabilities {
+        DriverCapabilities(replaceableKinds: [.view], canSetSchema: state.withLock(\.canSetSchema))
+    }
     let state = OSAllocatedUnfairLock(initialState: State())
 
     func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -56,6 +62,8 @@ private struct ViewServer: DatabaseDriver {
             server.state.withLock { ($0.waits, $0.failure) = (false, DatabaseError(kind: .canceled, message: "stopped")) }
         }
         func databases() async throws -> [String] { ["app", "other"] }
+        func currentSchema() async -> String? { server.state.withLock(\.sessionSchema) }
+        func currentDatabase() async -> String? { server.state.withLock(\.movesTo) ?? database }
         func setSchema(_ name: String) async throws { server.state.withLock { $0.schemas.append(name) } }
         func catalog() async throws -> [CatalogNode] { [] }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
@@ -125,6 +133,13 @@ private struct ViewServer: DatabaseDriver {
             head: "CREATE m AS", query: "", recreation: .init(drop: "DROP m", restore: ["CREATE INDEX i", "GRANT x"]))
         #expect(definition.statement(with: "select 1 -- why")
             == "BEGIN;\nDROP m;\nCREATE m AS\nselect 1 -- why\n;\nCREATE INDEX i;\nGRANT x;\nCOMMIT;\n")
+    }
+
+    @Test func aBatchSeparatorIsNoPartOfAQuery() throws {
+        for text in ["select 1\nGO", "select 1\ngo\ndrop table t"] {
+            #expect(throws: DatabaseError.self) { try QueryText.viewQuery(text, dialect: .sqlServer) }
+        }
+        #expect(try QueryText.viewQuery("select '\nGO\n' a", dialect: .sqlServer) == "select '\nGO\n' a")
     }
 
     // MARK: Saving
@@ -204,6 +219,103 @@ private struct ViewServer: DatabaseDriver {
         #expect(model.phase == .stopping && closed == 0)
         await waitFor { closed == 1 }
         #expect(ran.isEmpty)
+    }
+
+    /// The database counts from the start of the statement, and the user sees only the query.
+    @Test func anErrorIsMarkedInTheQuery() async throws {
+        defer { controller.window?.close() }
+        controller.editView("s", database: "app", late)
+        await waitFor { controller.activePane is QueryPane }
+        let pane = try #require(controller.activePane as? QueryPane)
+        let editor = try #require(pane.keyView as? CodeTextView)
+        type("-- all\nSELECT 1, nope", in: pane)
+        for (statement, marked) in [("nope", ["nope"]), ("CHECKED", [])] as [(String, [String])] {
+            let sql = "REPLACE\n-- all\nSELECT 1, nope\nCHECKED\n;\n"
+            let position = sql.unicodeScalars.distance(from: sql.startIndex, to: try #require(sql.range(of: statement)).lowerBound) + 1
+            server.state.withLock { $0.failure = DatabaseError(kind: .query, message: "Invalid", position: position) }
+            controller.saveActiveQuery()
+            let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+            await waitFor { model.canSave }
+            model.save()
+            await waitFor { model.failure == "Invalid" }
+            #expect(editor.problems.shown.map { (editor.string as NSString).substring(with: $0.range) } == marked)
+            model.cancel()
+        }
+        // Saved, it has nothing wrong.
+        editor.setProblems([CodeProblem(range: NSRange(location: 0, length: 2), message: "old", version: editor.version)], from: "run")
+        server.state.withLock { $0.failure = nil }
+        controller.saveActiveQuery()
+        let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+        await waitFor { model.canSave }
+        model.save()
+        await waitFor { !pane.isEdited }
+        #expect(editor.problems.shown.isEmpty)
+    }
+
+    @Test func aViewAsItsAuthorWroteItIsNotFormatted() {
+        #expect(ViewDefinition(head: "", query: "select  a\n  from t", isAsWritten: true).text(.sqlServer) == "select  a\n  from t")
+        #expect(ViewDefinition(head: "", query: "select a from t").text(.sqlServer) != "select a from t")
+    }
+
+    /// What goes around it is saved with the tab, and a tab of an older version has none.
+    @Test func aDefinitionIsSavedWhole() throws {
+        let definition = ViewDefinition(head: "H", query: "q", opening: "BEGIN;\nGO\n", closing: "GO\nCOMMIT;\n")
+        #expect(definition.statement(with: "x") == "BEGIN;\nGO\nH\nx\n;\nGO\nCOMMIT;\n")
+        #expect(try JSONDecoder().decode(ViewDefinition.self, from: JSONEncoder().encode(definition)) == definition)
+        #expect(try JSONDecoder().decode(ViewDefinition.self, from: Data(#"{"head":"H","query":"q","tail":""}"#.utf8)).opening == nil)
+    }
+
+    /// It cannot change a session's schema, and says so with an error. The view still goes where New View was chosen.
+    @Test func aServerWithAFixedSchemaIsNotAskedToChangeIt() async throws {
+        defer { controller.window?.close() }
+        server.state.withLock { $0.canSetSchema = false }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        controller.saveActiveQuery()
+        let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+        model.name = "late"
+        model.save()
+        await waitFor { pane.title == "late" }
+        #expect(ran == ["CREATE VIEW shop.late AS\nselect 1\n;\n"] && server.state.withLock(\.schemas).isEmpty)
+    }
+
+    @Test func aNewViewMovedToAnotherDatabaseForgetsItsSchema() async throws {
+        defer { controller.window?.close() }
+        server.state.withLock { $0.canSetSchema = false }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        pane.choose(database: "other")
+        await waitFor { pane.database == "other" }
+        #expect(pane.viewTab != nil && pane.viewTab?.schema == nil)
+    }
+
+    /// The session cannot be put in the view's schema, so the names of a query can mean something else there.
+    @Test func aSchemaTheTabDoesNotLookInIsWarnedAbout() async throws {
+        server.state.withLock { ($0.canSetSchema, $0.sessionSchema) = (false, "dbo") }
+        for tab in [ViewTab(database: "app", schema: "shop"), editing()] {
+            let model = try model(tab, text: "select 1")
+            model.readIfNeeded()
+            await waitFor { model.schemaWarning?.contains("“shop”") == true && model.schemaWarning?.contains("“dbo”") == true }
+        }
+        #expect(ViewTab.schemaWarning("dbo", session: "dbo", server) == nil && ViewTab.schemaWarning("shop", session: nil, server) == nil)
+        server.state.withLock { $0.canSetSchema = true }
+        #expect(ViewTab.schemaWarning("shop", session: "dbo", server) == nil)
+    }
+
+    @Test func aRunThatMovesTheSessionMovesANewView() async throws {
+        defer { controller.window?.close() }
+        server.state.withLock { ($0.canSetSchema, $0.sessionSchema) = (false, "dbo") }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        pane.run()
+        await waitFor { pane.footer.stringValue.contains("“shop”") }
+        #expect(pane.viewTab?.schema == "shop")
+        server.state.withLock { $0.movesTo = "other" }
+        pane.run()
+        await waitFor { pane.database == "other" }
+        #expect(pane.viewTab?.schema == nil)
     }
 
     // MARK: The tab

@@ -9,6 +9,12 @@ extension SQLScript {
         package var count: Int
     }
 
+    /// Whether `sql` has such a line, as `GO`.
+    package static func hasSeparator(_ sql: String, dialect: SQLDialect) -> Bool {
+        let units = Array(sql.utf16)
+        return !separators(in: units, tokens: SQLTokenizer.tokens(in: units, dialect: dialect), dialect: dialect).isEmpty
+    }
+
     /// The lines of `units` that are only the dialect's separator, with or without a count: not those in a string, a
     /// comment or a quoted name. Only a comment may follow it. `tokens` are those of `units`.
     package static func separators(in units: [UInt16], tokens: [SQLToken], dialect: SQLDialect) -> [Separator] {

@@ -137,7 +137,7 @@ extension SQLDialect {
     /// The function or procedure a `CREATE` statement makes, its schema only
     /// where it is written; nil where it says none.
     public func routineCreated(by statement: String) -> CatalogObject? {
-        guard let (kind, names) = created(by: statement, kinds: ["FUNCTION", "PROCEDURE"]), let last = names.last else { return nil }
+        guard let (kind, names) = created(by: statement, kinds: ["FUNCTION", "PROCEDURE", "PROC"]), let last = names.last else { return nil }
         let plain = names.dropLast().last.map { plainName(String(statement[$0.range]), isQuoted: $0.isQuoted) }
         return CatalogObject(
             kind: kind == "FUNCTION" ? .function : .procedure, schema: plain,
@@ -147,7 +147,7 @@ extension SQLDialect {
     /// The statement with another name for its function or procedure, and no
     /// schema; nil where it says none yet.
     public func routineStatement(_ statement: String, named name: String) -> String? {
-        guard let names = created(by: statement, kinds: ["FUNCTION", "PROCEDURE"])?.names, let first = names.first,
+        guard let names = created(by: statement, kinds: ["FUNCTION", "PROCEDURE", "PROC"])?.names, let first = names.first,
             let last = names.last
         else { return nil }
         return statement.replacingCharacters(in: first.range.lowerBound..<last.range.upperBound, with: identifier(name))

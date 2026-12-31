@@ -33,6 +33,8 @@ final class ViewSaveModel {
     private(set) var showsProblems = false
     /// From what the view is to what it will be.
     private(set) var changes = GitDiff()
+    /// That names can mean something else in the view than in the tab.
+    private(set) var schemaWarning: String?
     /// The view is not what the tab took it for.
     private(set) var isOutdated = false
 
@@ -49,6 +51,8 @@ final class ViewSaveModel {
     @ObservationIgnored var onClose: () -> Void = {}
     /// It is saved: the tab as it is from now on.
     @ObservationIgnored var onSaved: (ViewTab) -> Void = { _ in }
+    /// The database refused it. The error points into the query, if anywhere.
+    @ObservationIgnored var onFailed: (DatabaseError) -> Void = { _ in }
 
     /// `query` is what the view is made of, and `text` all that is in the
     /// tab, which `savedText` is what there was to start with.
@@ -97,7 +101,18 @@ final class ViewSaveModel {
             name: tab.name ?? name.trimmingCharacters(in: .whitespaces))
     }
 
+    /// For a new one, whose view is not read. The form can be filled in meanwhile.
+    private func lookUpSchema() {
+        guard isNew, let schema, !driver.capabilities.canSetSchema else { return }
+        Task { [weak self, store, connection, database] in
+            let session = try? await store.withConnection(connection, database: database) { await $0.currentSchema() }
+            guard let self, let session else { return }
+            schemaWarning = ViewTab.schemaWarning(schema, session: session, driver)
+        }
+    }
+
     func readIfNeeded() {
+        lookUpSchema()
         guard phase == .reading, task == nil else { return }
         task = Task { await read() }
     }
@@ -105,12 +120,18 @@ final class ViewSaveModel {
     private func read() async {
         let view = view
         do {
-            let read = try await store.withConnection(connection, database: database) { try await $0.viewDefinition(of: view) }
+            let read = try await store.withConnection(connection, database: database) {
+                let read = try await $0.viewDefinition(of: view)
+                if !self.driver.capabilities.canSetSchema {
+                    self.schemaWarning = ViewTab.schemaWarning(self.schema, session: await $0.currentSchema(), self.driver)
+                }
+                return read
+            }
             current = read
             isOutdated = read != tab.definition
             // The user's own text, as last saved, reads better than what the
             // server made of it: that is for when it is news.
-            changes = GitDiff(from: isOutdated ? SQLFormatter.format(read.query, dialect: driver.dialect) : savedText, to: text)
+            changes = GitDiff(from: isOutdated ? read.text(driver.dialect) : savedText, to: text)
         } catch {
             guard !Task.isCancelled else { return }
             failure = ConnectionStore.describe(error)
@@ -125,7 +146,7 @@ final class ViewSaveModel {
         phase = .connecting
         failure = nil
         let (view, current) = (view, current)
-        let sql = current?.statement(with: query) ?? QueryText.createView(view, as: query, dialect: driver.dialect)
+        let sql = statement(with: query)
         task = Task {
             do {
                 try await store.change(
@@ -133,7 +154,7 @@ final class ViewSaveModel {
                     check: { connection in
                         if let current, try await connection.viewDefinition(of: view) != current { throw Outdated() }
                         // Names in the query mean what they do in the tab.
-                        if let schema = self.schema { try await connection.setSchema(schema) }
+                        if let schema = self.schema, self.driver.capabilities.canSetSchema { try await connection.setSchema(schema) }
                     })
                 var saved = ViewTab(
                     name: view.name, database: database, schema: schema, isMaterialized: view.kind == .materializedView)
@@ -150,6 +171,20 @@ final class ViewSaveModel {
         }
     }
 
+    private func statement(with query: String) -> String {
+        current?.statement(with: query) ?? QueryText.createView(view, as: query, dialect: driver.dialect)
+    }
+
+    /// The error with its position in the query, or with none when that is in what goes around it.
+    private func inQuery(_ error: DatabaseError) -> DatabaseError {
+        let mark = "\u{1}"
+        var error = error
+        let before = statement(with: mark).unicodeScalars.prefix { String($0) != mark }.count
+        // Right after its end is where something was missing.
+        error.position = error.position.map { $0 - before }.flatMap { (1...query.unicodeScalars.count + 1).contains($0) ? $0 : nil }
+        return error
+    }
+
     private func failed(_ error: any Error) async {
         // Canceled while connecting: the sheet is gone already.
         if phase == .connecting, Task.isCancelled { return }
@@ -160,6 +195,7 @@ final class ViewSaveModel {
         if phase == .stopping, (error as? DatabaseError)?.kind == .canceled { return onClose() }
         failure = ConnectionStore.describe(error)
         phase = .asking
+        if let error = error as? DatabaseError { onFailed(inQuery(error)) }
     }
 
     /// Closes the sheet. Once the database has the statement, asks it to
@@ -185,6 +221,11 @@ struct ViewSaveSheet: View {
             action: model.action, canAct: model.canSave, canCancel: model.phase != .stopping, act: { save() },
             cancel: { model.cancel() }
         ) {
+            if let warning = model.schemaWarning {
+                Label(warning + ".", icon: .warning)
+                    .foregroundStyle(Color.part(.warning))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if model.isNew { fields } else { changes }
         }
         .onAppear { nameHasFocus = true }

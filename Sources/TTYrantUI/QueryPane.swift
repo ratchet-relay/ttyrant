@@ -928,6 +928,8 @@ final class QueryPane: NSObject, Pane {
     /// the tab runs on from then on. Nil is not known, and changes nothing.
     private func follow(database now: String?, schema current: String?, _ driver: any DatabaseDriver) {
         if driver.databaseField != nil, let now, now != sessionDatabase {
+            // As `clearChoices` has it.
+            if let before = sessionDatabase ?? database, before != now, viewTab?.name == nil { viewTab?.schema = nil }
             sessionDatabase = now
             database = now
             forgetNames()
@@ -947,6 +949,7 @@ final class QueryPane: NSObject, Pane {
             sessionSchema = current
             // Kept only where another session can be put in it.
             schema = driver.capabilities.canSetSchema ? current : nil
+            if !viewSchemaNotice.isEmpty, waiting == nil, lastRun != nil { sayResults() }
         }
         showTarget()
     }
@@ -1131,9 +1134,19 @@ final class QueryPane: NSObject, Pane {
 
     /// Says what the run came to: its error, or the result that is shown.
     private func sayResults() {
-        if let runLine { return show(runLine, leadsToMessages: true) }
-        guard let result = pickedResult else { return say("Nothing came back · \(QueryText.time(elapsed))") }
-        show(QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
+        if let runLine { return show(viewSchemaNotice + runLine, leadsToMessages: true) }
+        guard let result = pickedResult else {
+            return show(viewSchemaNotice + [.init(text: "Nothing came back · \(QueryText.time(elapsed))")], leadsToMessages: false)
+        }
+        show(viewSchemaNotice + QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
+    }
+
+    /// Where the view would find other tables than the run did.
+    private var viewSchemaNotice: [QueryText.Part] {
+        guard let viewTab, let driver,
+            let warning = ViewTab.schemaWarning(viewTab.schema, session: sessionSchema, driver)
+        else { return [] }
+        return [.init(kind: .notice, text: warning)]
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
@@ -1615,6 +1628,8 @@ final class QueryPane: NSObject, Pane {
         schema = nil
         sessionDatabase = nil
         sessionSchema = nil
+        // Where a new view was to go is not there, or is another.
+        if viewTab?.name == nil { viewTab?.schema = nil }
         lastRun = nil
         forgetNames()
         forgetMissing()
@@ -1720,7 +1735,8 @@ final class QueryPane: NSObject, Pane {
         let model = ViewSaveModel(
             tab: viewTab, connection: savedConnectionID,
             database: isNew ? (driver.databaseField == nil ? nil : knownDatabase) : viewTab.database,
-            schema: isNew ? schema ?? sessionSchema : viewTab.schema, query: query, text: editor.string,
+            schema: isNew ? schema ?? (driver.capabilities.canSetSchema ? nil : viewTab.schema) ?? sessionSchema : viewTab.schema,
+            query: query, text: editor.string,
             savedText: unedited ?? "", driver: driver, store: connections)
         viewSheet = DialogSheet.show(
             ViewSaveSheet(model: model), titled: isNew ? "New View" : "Save View", on: window)
@@ -1729,11 +1745,21 @@ final class QueryPane: NSObject, Pane {
             self?.viewSheet = nil
         }
         model.onSaved = { [weak self] in self?.viewWasSaved($0) }
+        let version = editor.version
+        model.onFailed = { [weak self] error in
+            self?.clearErrorMark()
+            guard let self, editor.version == version, let position = error.position,
+                let mark = QueryText.mark(position, of: query, in: editor.string)
+            else { return }
+            editor.setProblems([CodeProblem(range: mark, message: error.message, version: version)], from: Self.running)
+            editor.scrollRangeToVisible(mark)
+        }
         model.readIfNeeded()
     }
 
     private func viewWasSaved(_ tab: ViewTab) {
         let (name, isNew) = (tab.name ?? "", viewTab?.name == nil)
+        clearErrorMark()
         unedited = editor.string
         wasEdited = false
         viewTab = tab
@@ -1765,7 +1791,7 @@ final class QueryPane: NSObject, Pane {
             // Typed in meanwhile: that is not to be lost unasked.
             case .success where editor.string != before: say("You changed the query meanwhile, so it was left as it is.")
             case .success(let definition):
-                let text = SQLFormatter.format(definition.query, dialect: driver.dialect)
+                let text = definition.text(driver.dialect)
                 clearProblem()
                 self.viewTab?.definition = definition
                 unedited = text
