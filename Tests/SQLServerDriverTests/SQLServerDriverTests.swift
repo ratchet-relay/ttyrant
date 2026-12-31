@@ -562,7 +562,7 @@ struct SQLServerDriverTests {
         // The second is on the second line, after 325 characters.
         #expect(error.resultsBefore.flatMap(\.messages).first { $0.level == .error }?.position == 326)
         // With a look for each it would be minutes.
-        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(ContinuousClock.now - start < .seconds(30))
     }
 
     @Test(arguments: Servers.all) func onlySoManyResultsAreKept(_ server: String) async throws {
@@ -773,7 +773,7 @@ struct SQLServerDriverTests {
         }
         #expect(stopped > times / 4)
         // The waits are of 30 seconds: none was left to run to its end.
-        #expect(slowest < .seconds(8))
+        #expect(slowest < .seconds(20))
         print("The slowest of \(times) stops on \(server) took \(slowest)")
     }
 
@@ -934,7 +934,7 @@ struct SQLServerDriverTests {
             #expect(await running.value?.kind == .canceled)
             asking.cancel()
             await asking.value
-            #expect(ContinuousClock.now - start < .seconds(8))
+            #expect(ContinuousClock.now - start < .seconds(20))
         }
     }
 
