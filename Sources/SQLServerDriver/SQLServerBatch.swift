@@ -182,6 +182,28 @@ extension SQLServerBatch {
         return kind.map(["procedure", "proc", "function", "trigger", "view"].contains) ?? false
     }
 
+    /// Put before a batch, it makes the server say that the batch has begun. On the same line, so that the lines of
+    /// errors stay as they are, and with a semicolon, which a `WITH` after it needs.
+    static let signal = "raiserror('', 0, \(signalState)) with nowait; "
+    static let signalState: Int32 = 176
+
+    /// Whether `signal` can go before it and change nothing. Not where the batch has to start with what it starts
+    /// with, as a routine, a view or the bare name of a procedure does, nor where it asks about the
+    /// statement before it. So only for what is known to be fine.
+    var takesSignal: Bool {
+        guard !startsWithQuotedName, let first = words.first?.text, !mentions(["@@rowcount", "rowcount_big", "@@error"]) else { return false }
+        if first == "create" || first == "alter" {
+            return words.dropFirst().first.map { ["table", "index", "unique", "clustered", "nonclustered", "database"].contains($0.text) } ?? false
+        }
+        return first == "select" || first == "with" || Self.changing.contains(first)
+    }
+
+    /// Whether it may turn on that plans or times are sent with the results, or that nothing is run.
+    var changesWhatIsRun: Bool {
+        mentions(["showplan_all", "showplan_text", "showplan_xml", "noexec", "parseonly", "fmtonly"])
+            || zip(words, words.dropFirst()).contains { $0.text == "set" && $1.text == "statistics" }
+    }
+
     /// Whether it may leave something in the session that a new one would not have.
     var mayLeaveSomething: Bool {
         if hasQuotedTemporaryName || words.contains(where: { $0.text.hasPrefix("#") }) { return true }

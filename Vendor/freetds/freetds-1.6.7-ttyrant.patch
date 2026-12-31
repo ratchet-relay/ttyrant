@@ -1,6 +1,6 @@
 --- a/include/freetds/tds.h
 +++ b/include/freetds/tds.h
-@@ -57,6 +57,14 @@ typedef struct tds_bcpinfo TDSBCPINFO;
+@@ -57,6 +57,14 @@
  typedef struct tds_result_info TDSRESULTINFO;
  
  #include <freetds/version.h>
@@ -15,7 +15,7 @@
  #include <freetds/sysdep_private.h>
  #include <freetds/thread.h>
  #include <freetds/bool.h>
-@@ -524,6 +532,7 @@ typedef struct tds_login
+@@ -524,6 +532,7 @@
  	DSTR user_name;	    	/**< account for login */
  	DSTR password;	    	/**< password of account login */
  	DSTR new_password;	    	/**< new password to set (TDS 7.2+) */
@@ -23,7 +23,7 @@
  
  	DSTR library;	/* Ct-Library, DB-Library,  TDS-Library or ODBC */
  	TDS_TINYINT encryption_level;
-@@ -561,6 +570,7 @@ typedef struct tds_login
+@@ -561,6 +570,7 @@
  	uint8_t enable_tls_v1_1:1;
  	uint8_t enable_tls_v1_1_specified:1;
  	uint8_t server_is_valid:1;
@@ -31,7 +31,7 @@
  } TDSLOGIN;
  
  typedef struct tds_headers
-@@ -1185,6 +1195,7 @@ struct tds_connection
+@@ -1185,6 +1195,7 @@
  	 */
  	uint8_t unicharsize;
  
@@ -39,7 +39,16 @@
  	void *tls_session;
  #if defined(HAVE_GNUTLS)
  	void *tls_credentials;
-@@ -1292,6 +1303,7 @@ struct tds_socket
+@@ -1288,10 +1299,16 @@
+ 	volatile 
+ 	unsigned char in_cancel; 	/**< indicate we are waiting a cancel reply; discard tokens till acknowledge; 
+ 	1 mean we have to send cancel packet, 2 already sent. */
++	/* Added for TTYrant, 2026-12-30: a stop asked for by dbrequestcancel. What the server
++	 * still sends is handed over, and not thrown away as in_cancel has it. */
++	volatile bool reads_on;
++	bool said_error;		/**< an error came since the last DONE */
++	bool ended_by_itself;		/**< see dbendedbyitself */
+ 	TDS_INT ret_status;     	/**< return status from store procedure */
  	TDS_STATE state;
  
  	TDS_INT query_timeout;
@@ -49,7 +58,7 @@
  	TDSDYNAMIC *cur_dyn;		/**< dynamic structure in use */
 --- a/include/freetds/utils/path.h
 +++ b/include/freetds/utils/path.h
-@@ -45,7 +45,10 @@ tds_dir_char *tds_dir_from_cstr(const char *path);
+@@ -45,7 +45,10 @@
  #define TDS_SDIR_SEPARATOR "/"
  typedef char tds_dir_char;
  
@@ -63,7 +72,7 @@
  #define tds_dir_len strlen
 --- a/include/sybdb.h
 +++ b/include/sybdb.h
-@@ -1248,6 +1248,13 @@ RETCODE dbsetlbool(LOGINREC * login, int value, int which);
+@@ -1248,6 +1248,14 @@
  RETCODE dbsetlshort(LOGINREC * login, int value, int which);
  RETCODE dbsetllong(LOGINREC * login, long value, int which);
  RETCODE dbsetlversion (LOGINREC * login, BYTE version);
@@ -72,6 +81,7 @@
 +RETCODE dbsetlcerthost(LOGINREC * login, const char *host);
 +RETCODE dbsetlaccesstoken(LOGINREC * login, const char *token);
 +RETCODE dbrequestcancel(DBPROCESS * dbproc);
++DBBOOL dbendedbyitself(DBPROCESS * dbproc);
 +DBINT dbdonecommand(DBPROCESS * dbproc);
 +DBBOOL dbcolhidden(DBPROCESS * dbproc, int column);
  
@@ -79,7 +89,7 @@
  #define DBSETLHOST(x,y)		dbsetlname((x), (y), DBSETHOST)
 --- a/src/dblib/dblib.c
 +++ b/src/dblib/dblib.c
-@@ -1843,6 +1843,10 @@ _dbresults(DBPROCESS * dbproc)
+@@ -1843,6 +1843,10 @@
  				case _DB_RES_RESULTSET_EMPTY:
  				case _DB_RES_RESULTSET_ROWS:
  					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
@@ -90,7 +100,7 @@
  					return SUCCEED;
  					break;
  				default:
-@@ -1860,10 +1864,18 @@ _dbresults(DBPROCESS * dbproc)
+@@ -1860,10 +1864,18 @@
  				case _DB_RES_INIT:  
  				case _DB_RES_NEXT_RESULT: 
  					dbproc->dbresults_state = _DB_RES_NEXT_RESULT;
@@ -109,7 +119,7 @@
  					return SUCCEED;
  					break;
  				case _DB_RES_NO_MORE_RESULTS:
-@@ -2182,14 +2194,18 @@ dbnextrow(DBPROCESS * dbproc)
+@@ -2182,14 +2194,18 @@
  
  	} else {
  		const int mask = TDS_STOPAT_ROWFMT|TDS_RETURN_DONE|TDS_RETURN_ROW|TDS_RETURN_COMPUTE;
@@ -132,7 +142,7 @@
  			if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
  				if (res_type == TDS_COMPUTE_RESULT)
  					computeid = tds->current_results->computeid;
-@@ -2203,25 +2219,18 @@ again:
+@@ -2203,25 +2219,18 @@
  #endif
  				break;
  			}
@@ -161,18 +171,20 @@
  	}
  
  	if (res_type == TDS_ROW_RESULT || res_type == TDS_COMPUTE_RESULT) {
-@@ -3462,6 +3471,10 @@ dbcancel(DBPROCESS * dbproc)
+@@ -3462,6 +3471,12 @@
  
  	tds_send_cancel(tds);
  	tds_process_cancel(tds);
 +	/* Added for TTYrant, 2026-12-29: a dbrequestcancel can come in just as the
 +	 * query ends and leave its mark, which would cancel the next query. */
-+	if (tds->state == TDS_IDLE)
++	if (tds->state == TDS_IDLE) {
 +		tds->in_cancel = 0;
++		tds->reads_on = false;
++	}
  
  	return SUCCEED;
  }
-@@ -4969,6 +4982,11 @@ dbsqlok(DBPROCESS * dbproc)
+@@ -4969,6 +4984,11 @@
  				return SUCCEED;
  				break;
  			case TDS_DONEINPROC_RESULT:
@@ -184,7 +196,16 @@
  				break;
  			case TDS_DONE_RESULT:
  			case TDS_DONEPROC_RESULT:
-@@ -8416,3 +8434,99 @@ _dblib_report_error(DBPROCESS *dbproc, DBINT msgno, long errnum, int severity, c
+@@ -7187,6 +7207,8 @@
+ 		fflush(dbproc->ftos);
+ 	}
+ 
++	/* Added for TTYrant, 2026-12-30. */
++	tds->said_error = tds->ended_by_itself = false;
+ 	if (TDS_FAILED(tds_submit_query(dbproc->tds_socket, (char *) dbproc->dbbuf))) {
+ 		return FAIL;
+ 	}
+@@ -8416,3 +8438,112 @@
  	return rc; /* not reached */
  }
  
@@ -240,7 +261,8 @@
 +/**
 + * Asks the server to stop, from another thread while one is in dbsqlok,
 + * dbresults or dbnextrow. It only marks the connection and wakes the reader;
-+ * that thread sends the attention at its next read and reads the acknowledgment.
++ * that thread sends the attention at its next read. It has to go on with dbresults and
++ * dbnextrow: they give what the server sent before it stopped, and FAIL at the acknowledgment.
 + * A batch that is still being sent goes out to its end first, and SQL Server closes
 + * the connection if that was more than some 4 MB.
 + * Before the next query, wait until this has returned and then call dbcancel:
@@ -256,10 +278,22 @@
 +	/* Not tds_send_cancel: it can write from this thread, and a dbcancel in the
 +	 * reading thread meanwhile leaves results pending or sends a second attention. */
 +	if (tds->state != TDS_IDLE) {
++		tds->reads_on = true;
 +		__sync_bool_compare_and_swap(&tds->in_cancel, 0, 1);
 +		tds_wakeup_send(&tds->conn->wakeup, 1);
 +	}
 +	return SUCCEED;
++}
++
++/**
++ * Whether the batch ran to its end, also when a stop was asked for: then that came too late.
++ * To be asked once dbresults has nothing more.
++ */
++DBBOOL
++dbendedbyitself(DBPROCESS * dbproc)
++{
++	CHECK_CONN(FALSE);
++	return dbproc->tds_socket->ended_by_itself ? TRUE : FALSE;
 +}
 +
 +/**
@@ -286,7 +320,7 @@
 +}
 --- a/src/tds/config.c
 +++ b/src/tds/config.c
-@@ -854,6 +854,19 @@ tds_config_login(TDSLOGIN * connection, TDSLOGIN * login)
+@@ -854,6 +854,19 @@
  	if (res)
  		res = tds_dstr_dup(&connection->new_password, &login->new_password);
  
@@ -308,7 +342,7 @@
  
 --- a/src/tds/login.c
 +++ b/src/tds/login.c
-@@ -717,7 +717,9 @@ reroute:
+@@ -717,7 +717,9 @@
  	if (TDS_FAILED(erc) || TDS_FAILED(tds_process_login_tokens(tds))) {
  		tdsdump_log(TDS_DBG_ERROR, "login packet %s\n", TDS_SUCCEED(erc)? "accepted":"rejected");
  		tds_close_socket(tds);
@@ -319,7 +353,7 @@
  		return -TDSEFCON;
  	}
  
-@@ -746,6 +748,13 @@ reroute:
+@@ -746,6 +748,13 @@
  		login->port = login->routing_port;
  		ret = tds_lookup_host_set(tds_dstr_cstr(&login->routing_address), &login->ip_addrs);
  		login->routing_port = 0;
@@ -333,7 +367,7 @@
  		tds_dstr_free(&login->routing_address);
  		if (TDS_FAILED(ret)) {
  			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
-@@ -887,6 +896,15 @@ tds_put_login_string(TDSSOCKET * tds, const char *buf, size_t n)
+@@ -887,6 +896,15 @@
  	tds_put_buf(tds, (const unsigned char *) buf, n, buf_len);
  }
  
@@ -349,7 +383,7 @@
  #define tds_put_login_string(tds, buf, n) do { \
  	TDS_COMPILE_CHECK(range, (n) > 0 && (n) < 256); \
  	tds_put_login_string(tds, buf, (n)); \
-@@ -925,6 +943,9 @@ tds_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+@@ -925,6 +943,9 @@
  	/* override lservname field for ASA servers */	
  	const char *lservname = getenv("ASA_DATABASE")? getenv("ASA_DATABASE") : tds_dstr_cstr(&login->server_name);
  
@@ -359,7 +393,7 @@
  	if (strchr(tds_dstr_cstr(&login->user_name), '\\') != NULL) {
  		tdsdump_log(TDS_DBG_ERROR, "NT login not supported using TDS 4.x or 5.0\n");
  		return TDS_FAIL;
-@@ -1123,6 +1144,9 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+@@ -1123,6 +1144,9 @@
  		"\x0a\x01\x00\x00\x00\x01"	/* Enable UTF-8 */
  		"\xff";
  	size_t ext_len = IS_TDS74_PLUS(tds->conn) ? sizeof(ext_data) - 1 : 0;
@@ -369,7 +403,7 @@
  
  	/* fields */
  	enum {
-@@ -1144,10 +1168,20 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+@@ -1144,10 +1168,20 @@
  		size_t pos, len, limit;
  	} data_fields[NUM_DATA_FIELDS], *field;
  
@@ -390,7 +424,7 @@
  	/* check ntlm */
  #ifdef HAVE_SSPI
  	if (strchr(user_name, '\\') != NULL || user_name_len == 0) {
-@@ -1194,7 +1228,7 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+@@ -1194,7 +1228,7 @@
  	/* setup data fields */
  	memset(data_fields, 0, sizeof(data_fields));
  	SET_FIELD_DSTR(HOST_NAME, login->client_host_name, 128);
@@ -399,7 +433,7 @@
  		SET_FIELD_DSTR(USER_NAME, login->user_name, 128);
  		SET_FIELD_DSTR(PASSWORD, login->password, 128);
  	}
-@@ -1372,8 +1406,18 @@ tds7_send_login(TDSSOCKET * tds, const TDSLOGIN * login)
+@@ -1372,8 +1406,18 @@
  	if (tds->conn->authentication)
  		tds_put_n(tds, tds->conn->authentication->packet, auth_len);
  
@@ -419,7 +453,7 @@
  
  	rc = tds_flush_packet(tds);
  
-@@ -1433,6 +1477,7 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+@@ -1433,6 +1477,7 @@
  	unsigned int start_pos = 21;
  	TDSRET ret;
  	bool mars_replied = false;
@@ -427,7 +461,7 @@
  
  #define START_POS 21
  #define UI16BE(n) ((n) >> 8), ((n) & 0xffu)
-@@ -1448,8 +1493,8 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+@@ -1448,8 +1493,8 @@
  		3, UI16BE(0), UI16BE(4),
  		/* MARS enables */
  		4, UI16BE(0), UI16BE(1),
@@ -438,7 +472,7 @@
  	};
  	static const TDS_UCHAR netlib8[] = { 8, 0, 1, 0x55, 0, 0 };
  	static const TDS_UCHAR netlib9[] = { 9, 0, 0,    0, 0, 0 };
-@@ -1474,6 +1519,23 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+@@ -1474,6 +1519,23 @@
  		SET_UI16BE(21, START_POS + 6 + 1 + instance_name_len + 4);
  	}
  
@@ -462,7 +496,7 @@
  	assert(start_pos >= 21 && start_pos <= sizeof(buf));
  	assert(buf[start_pos-1] == 0xff);
  
-@@ -1516,6 +1578,8 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+@@ -1516,6 +1578,8 @@
  #else
  		tds_put_byte(tds, 0);
  #endif
@@ -471,7 +505,7 @@
  	TDS_PROPAGATE(tds_flush_packet(tds));
  
  	/* now process reply from server */
-@@ -1548,6 +1612,8 @@ tds71_do_login(TDSSOCKET * tds, TDSLOGIN* login)
+@@ -1548,6 +1612,8 @@
  		if (type == 1 && len >= 1) {
  			crypt_flag = p[off];
  		}
@@ -482,7 +516,7 @@
  #if ENABLE_ODBC_MARS
 --- a/src/tds/mem.c
 +++ b/src/tds/mem.c
-@@ -888,10 +888,8 @@ tds_init_login(TDSLOGIN *login, TDSLOCALE * locale)
+@@ -888,10 +888,8 @@
  			if (!tds_dstr_copy(&login->server_charset, locale->server_charset))
  				return NULL;
  	}
@@ -495,7 +529,7 @@
  	memset(hostname, '\0', sizeof(hostname));
  	gethostname(hostname, sizeof(hostname));
  	hostname[sizeof(hostname) - 1] = '\0';	/* make sure it's terminated */
-@@ -1018,6 +1016,7 @@ tds_alloc_login(bool use_environment)
+@@ -1018,6 +1016,7 @@
  	tds_dstr_init(&login->password);
  	tds_dstr_init(&login->library);
  	tds_dstr_init(&login->new_password);
@@ -503,7 +537,7 @@
  
  	login->ip_addrs = NULL;
  
-@@ -1068,6 +1067,8 @@ tds_free_login(TDSLOGIN * login)
+@@ -1068,6 +1067,8 @@
  	tds_dstr_free(&login->password);
  	tds_dstr_zero(&login->new_password);
  	tds_dstr_free(&login->new_password);
@@ -514,7 +548,7 @@
  	tds_dstr_free(&login->server_charset);
 --- a/src/tds/net.c
 +++ b/src/tds/net.c
-@@ -656,7 +656,9 @@ tds_select(TDSSOCKET * tds, unsigned tds_sel, int timeout_seconds)
+@@ -656,7 +656,9 @@
  		fds[0].fd = tds_get_s(tds);
  		fds[0].events = tds_sel;
  		fds[0].revents = 0;
@@ -527,7 +561,7 @@
  		rc = poll(fds, 2, timeout);
 --- a/src/tds/tls.c
 +++ b/src/tds/tls.c
-@@ -1200,7 +1200,9 @@ tds_ssl_init(TDSSOCKET *tds, bool full)
+@@ -1200,7 +1200,9 @@
  	if (!tds_dstr_isempty(&tds->login->cafile)) {
  		tls_msg = "loading CA file";
  		if (strcasecmp(tds_dstr_cstr(&tds->login->cafile), "system") == 0)
@@ -538,7 +572,7 @@
  		else
  			ret = SSL_CTX_load_verify_locations(ctx, tds_dstr_cstr(&tds->login->cafile), NULL);
  		if (ret != 1)
-@@ -1277,6 +1279,9 @@ tds_ssl_init(TDSSOCKET *tds, bool full)
+@@ -1277,6 +1279,9 @@
  	if (ret != 0) {
  		tdsdump_log(TDS_DBG_ERROR, "handshake failed with %d %d %d\n",
  			    connect_ret, SSL_get_state(con), SSL_get_error(con, connect_ret));
@@ -548,7 +582,7 @@
  		goto cleanup;
  	}
  
-@@ -1291,10 +1296,15 @@ tds_ssl_init(TDSSOCKET *tds, bool full)
+@@ -1291,10 +1296,15 @@
  
  		cert = SSL_get_peer_certificate(con);
  		tls_msg = "checking hostname";
@@ -568,7 +602,17 @@
  	tdsdump_log(TDS_DBG_INFO1, "handshake succeeded!!\n");
 --- a/src/tds/token.c
 +++ b/src/tds/token.c
-@@ -1631,6 +1631,8 @@ tds7_get_data_info(TDSSOCKET * tds, TDSCOLUMN * curcol)
+@@ -891,7 +891,8 @@
+ 			return rc;
+ 		}
+ 
+-		cancel_seen |= tds->in_cancel;
++		if (!tds->reads_on)	/* Added for TTYrant, 2026-12-30: see dbrequestcancel */
++			cancel_seen |= tds->in_cancel;
+ 		if (cancel_seen) {
+ 			/* during cancel handle all tokens */
+ 			flag = TDS_HANDLE_ALL;
+@@ -1631,6 +1632,8 @@
  	curcol->column_writeable = (curcol->column_flags & 0x08) > 0;
  	curcol->column_identity = (curcol->column_flags & 0x10) > 0;
  	curcol->column_computed = (curcol->column_flags & 0x20) > 0;
@@ -577,7 +621,7 @@
  
  	TDS_GET_COLUMN_TYPE(curcol);	/* sets "cardinal" type */
  
-@@ -2218,7 +2220,8 @@ tds_process_end(TDSSOCKET * tds, int marker TDS_UNUSED, int *flags_parm)
+@@ -2218,7 +2221,8 @@
  
  	status = tds_get_usmallint(tds);
  
@@ -587,3 +631,29 @@
  
  	more_results = (status & TDS_DONE_MORE_RESULTS) != 0;
  	was_cancelled = (status & TDS_DONE_CANCELLED) != 0;
+@@ -2247,10 +2251,17 @@
+ 	rows_affected = IS_TDS72_PLUS(tds->conn) ? tds_get_int8(tds) : tds_get_int(tds);
+ 	tdsdump_log(TDS_DBG_FUNC, "                rows_affected = %" PRId64 "\n", rows_affected);
+ 
++	/* Added for TTYrant, 2026-12-30: a batch that a stop ended has a last DONE with the error flag
++	 * and no error to go with it. The one that acknowledges the stop comes after that. */
++	if (!was_cancelled)
++		tds->ended_by_itself = !more_results && (!error || tds->said_error);
++	tds->said_error = false;
++
+ 	if (was_cancelled || (!more_results && !tds->in_cancel)) {
+ 		tdsdump_log(TDS_DBG_FUNC, "tds_process_end() state set to TDS_IDLE\n");
+ 		/* reset of in_cancel should must done before setting IDLE */
+ 		tds->in_cancel = 0;
++		tds->reads_on = false;	/* Added for TTYrant, 2026-12-30 */
+ 		if (tds->bulk_query) {
+ 			tds->out_flag = TDS_BULK;
+ 			tds_set_state(tds, TDS_SENDING);
+@@ -2522,6 +2533,7 @@
+ 		msg.priv_msg_type = 0;
+ 		break;
+ 	case TDS_ERROR_TOKEN:
++		tds->said_error = true;	/* Added for TTYrant, 2026-12-30 */
+ 		msg.priv_msg_type = 1;
+ 		break;
+ 	default:
