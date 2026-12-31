@@ -146,7 +146,8 @@ import Testing
         let connection = try #require(tdsdbopen(login, "127.0.0.1:\(port)", 1))
         // For this connection only.
         #expect(dbsetopt(connection, DBSETTIME, "1", 1) == SUCCEED)
-        dbcmd(connection, String(repeating: " ", count: 20_000_000))
+        // More than the network holds, and little enough that sending it is not what keeps the processor busy.
+        dbcmd(connection, String(repeating: " ", count: 5_000_000))
 
         nonisolated(unsafe) let canceled = connection
         let hasCanceled = DispatchSemaphore(value: 0)
