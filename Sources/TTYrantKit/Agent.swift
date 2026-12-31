@@ -774,7 +774,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
     /// The sessions a `/clear` has ended since this Claude started. What
     /// their commands opened can be known only later. Not saved.
-    var sessionsBeforeClear: Set<String> = []
+    public internal(set) var sessionsBeforeClear: Set<String> = []
 
     /// Undo is over: every finished turn is one to clear again.
     mutating func forgetClearedTurns() {

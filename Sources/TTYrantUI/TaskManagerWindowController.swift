@@ -121,6 +121,10 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
     let outline = ProcessOutlineView()
     private(set) var rows: [ProcessRow] = []
     private var known: [ProcessRow.Key: ProcessRow] = [:]
+    /// The processes the user folded. A group starts folded, and all in it open.
+    private var folded: Set<ProcessRow.Key> = []
+    /// While the list is filled again, what opens and folds is not the user's doing.
+    private var isReloading = false
     private let appearance: AppearanceStore
     private let onReveal: (String) -> Void
     /// Asks the user before anything is stopped: what, why it matters, the button.
@@ -298,13 +302,23 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
             row.children = group.roots.map { made($0, group.id) }
             return row
         }
-        let new = kept.keys.filter { known[$0] == nil }
         known = kept
+        folded.formIntersection(kept.keys)
         sort()
+        isReloading = true
         outline.reloadData()
-        // A group starts folded, and what is in it open.
-        for key in new { if case .process = key, let row = kept[key], !row.children.isEmpty { outline.expandItem(row) } }
+        for row in rows where outline.isItemExpanded(row) { openInside(row) }
+        isReloading = false
         select(picked)
+    }
+
+    /// Opens what is in an open row, but for what the user folded. From the
+    /// top down: the list does not open a row that is in a folded one.
+    private func openInside(_ row: ProcessRow) {
+        for child in row.children where !child.children.isEmpty && !folded.contains(child.key) {
+            if !outline.isItemExpanded(child) { outline.expandItem(child) }
+            openInside(child)
+        }
     }
 
     private func select(_ keys: [ProcessRow.Key]) {
@@ -534,6 +548,17 @@ extension TaskManagerWindowController: NSOutlineViewDataSource, NSOutlineViewDel
             picture.heightAnchor.constraint(equalToConstant: TaskManagerModel.iconSize),
         ])
         return cell
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        guard !isReloading, let row = notification.userInfo?["NSObject"] as? ProcessRow else { return }
+        folded.remove(row.key)
+        openInside(row)
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard !isReloading, let row = notification.userInfo?["NSObject"] as? ProcessRow, row.process != nil else { return }
+        folded.insert(row.key)
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) { showSelection() }

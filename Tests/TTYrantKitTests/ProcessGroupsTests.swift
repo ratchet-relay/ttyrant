@@ -52,9 +52,39 @@ struct ProcessGroupsTests {
             [
                 process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A"),
                 process(22, under: 21, session: "before", pane: "A"), process(23, under: 22, "sleep"),
-            ], [terminal])
+            ], [ProcessTerminal(paneID: "A", shell: 20, sessionID: "now", earlierSessions: ["before"])])
         #expect(pids(found.first) == [20, 21])
         #expect(pids(found.last) == [22, 23])
+    }
+
+    @Test func aSessionInsideASessionIsNotTakenForEnded() {
+        let found = groups(
+            [
+                process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A"),
+                process(22, under: 21, "claude", session: "now", pane: "A"), process(23, under: 22, "swift-build", session: "nested"),
+            ], [terminal])
+        #expect(found.map(\.id) == [.terminal("A")])
+        #expect(pids(found.first) == [20, 21, 22, 23])
+    }
+
+    @Test func aClaudeThatDoesNotReportKeepsWhatItStarted() {
+        let found = groups(
+            [
+                process(40, under: Self.app, "zsh"), process(41, under: 40, "claude", pane: "B"),
+                process(42, under: 41, "node", session: "unknown", pane: "B"), process(43, under: 1, "mysqld", session: "unknown", pane: "B"),
+            ], [ProcessTerminal(paneID: "B", shell: 40)])
+        #expect(found.map(\.id) == [.terminal("B")])
+        #expect(pids(found.first) == [40, 41, 42, 43])
+    }
+
+    @Test func aTerminalBusyWithAProgramOfRootsIsNotIdle() {
+        let found = groups([process(40, under: Self.app, "zsh")], [ProcessTerminal(paneID: "B", shell: 40, isBusy: true)])
+        #expect(found.map(\.id) == [.terminal("B")])
+    }
+
+    @Test func aProgramThatSetItsTitleKeepsItsOrigin() throws {
+        let read = try #require(ProcessArguments(layout(2, ["dev-server", "", "", "", "", "TTYRANT_PANE_ID=A", "", "TTYRANT_PANE_ID=after"])))
+        #expect(read.origin == ProcessOrigin(paneID: "A"))
     }
 
     @Test func aSessionsOrphanIsUnderTheTerminalItIsInNow() {

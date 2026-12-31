@@ -84,7 +84,8 @@ import Testing
     @Test func withoutTheScriptsOnDiskOnlyThePaneIdIsAdded() {
         let integration = ShellIntegration(root: URL(fileURLWithPath: "/nonexistent/ttyrant"))
         let environment = integration.environment(
-            ["PATH": "/bin", "TTYRANT_SHELL_DIR": "/stale", "CLAUDECODE": "1"], shell: "/bin/zsh", paneID: "p")
+            ["PATH": "/bin", "TTYRANT_SHELL_DIR": "/stale", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s"], shell: "/bin/zsh", paneID: "p")
+        #expect(environment["CLAUDE_CODE_SESSION_ID"] == nil)
         #expect(environment == ["PATH": "/bin", "TTYRANT_PANE_ID": "p"])
     }
 

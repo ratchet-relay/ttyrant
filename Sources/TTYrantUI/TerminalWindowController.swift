@@ -2521,7 +2521,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let name = id.rawValue.uuidString
             let agent = app?.agents.roster[name]
             return ListedTerminal(
-                terminal: ProcessTerminal(paneID: name, shell: pane.shellPID, sessionID: agent?.sessionID),
+                terminal: ProcessTerminal(
+                    paneID: name, shell: pane.shellPID, sessionID: agent?.sessionID,
+                    earlierSessions: agent?.sessionsBeforeClear ?? [], isBusy: pane.isBusy),
                 title: agent?.title ?? panelTitle(ofPane: id))
         }
     }

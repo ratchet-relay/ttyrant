@@ -98,6 +98,33 @@ struct TaskManagerTests {
         }
     }
 
+    @Test func openingAGroupShowsAllInItButWhatTheUserFolded() throws {
+        let controller = made()
+        let outline = controller.outline
+        let group = controller.rows[0]
+        outline.toggle(group)
+        let shell = group.children[0], claude = shell.children[0]
+        #expect(outline.isItemExpanded(shell) && outline.isItemExpanded(claude))
+        outline.toggle(claude)
+        controller.reload()
+        #expect(!outline.isItemExpanded(claude))
+        outline.toggle(group)
+        outline.toggle(group)
+        #expect(outline.isItemExpanded(shell) && !outline.isItemExpanded(claude))
+    }
+
+    @Test func aRowOpensWhenItGetsItsFirstChild() {
+        let controller = made()
+        func show(_ found: [RunningProcess]) {
+            controller.model.show(found, terminals, app: Self.app, root: "/ours")
+            controller.reload()
+        }
+        show(processes.filter { $0.pid != 22 })
+        controller.outline.toggle(controller.rows[0])
+        show(processes)
+        #expect(controller.outline.isItemExpanded(controller.rows[0].children[0].children[0]))
+    }
+
     @Test func openingARowIsDoneAtOnce() {
         let controller = made()
         let outline = controller.outline

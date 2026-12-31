@@ -90,6 +90,8 @@ struct ProcessArguments {
             arguments.append(String(decoding: argument, as: UTF8.self))
         }
         var found = ProcessOrigin()
+        // A program that set a shorter title left zeros where its arguments were.
+        while start < rest.endIndex, rest[start] == 0 { start += 1 }
         // The kernel's own notes come after an empty one.
         while let variable = next(), !variable.isEmpty {
             func value(_ name: StaticString) -> String? {

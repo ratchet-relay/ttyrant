@@ -8,11 +8,20 @@ public struct ProcessTerminal: Hashable, Sendable {
     public var shell: pid_t?
     /// The Claude session in it now.
     public var sessionID: String?
+    /// The sessions it had before a `/clear`.
+    public var earlierSessions: Set<String>
+    /// Whether its shell runs something. That can be a program that is not
+    /// listed: `sudo` and `top` run as root.
+    public var isBusy: Bool
 
-    public init(paneID: String, shell: pid_t?, sessionID: String? = nil) {
+    public init(
+        paneID: String, shell: pid_t?, sessionID: String? = nil, earlierSessions: Set<String> = [], isBusy: Bool = false
+    ) {
         self.paneID = paneID
         self.shell = shell
         self.sessionID = sessionID
+        self.earlierSessions = earlierSessions
+        self.isBusy = isBusy
     }
 }
 
@@ -60,7 +69,7 @@ public struct ProcessGroup: Hashable, Sendable, Identifiable {
         for process in processes {
             if let owner = sorter.owner(of: process) { members[owner, default: []].append(process) }
         }
-        for terminal in terminals where terminal.sessionID == nil {
+        for terminal in terminals where terminal.sessionID == nil && !terminal.isBusy {
             let owner = Owner.terminal(terminal.paneID)
             guard let only = members[owner], only.count == 1, only[0].pid == terminal.shell else { continue }
             members[owner] = nil
@@ -103,6 +112,9 @@ private final class OwnerSorter {
     private let shells: [pid_t: String]
     private let panes: Set<String>
     private let paneOfSession: [String: String]
+    private let earlierSessions: Set<String>
+    /// The terminals where a Claude runs that has not said which session it is.
+    private var silentPanes: Set<String> = []
     private var owners: [pid_t: Owner?] = [:]
     private let root: String
     /// Whether Docker was opened from a terminal of this app. launchd starts
@@ -119,6 +131,13 @@ private final class OwnerSorter {
         shells = Dictionary(terminals.compactMap { terminal in terminal.shell.map { ($0, terminal.paneID) } }) { $1 }
         panes = Set(terminals.map(\.paneID))
         paneOfSession = Dictionary(terminals.compactMap { terminal in terminal.sessionID.map { ($0, terminal.paneID) } }) { $1 }
+        earlierSessions = terminals.reduce(into: []) { $0.formUnion($1.earlierSessions) }
+        let unnamed = Set(terminals.filter { $0.sessionID == nil }.map(\.paneID))
+        for process in processes where process.name == "claude" {
+            if case .terminal(let pane) = owner(of: process), unnamed.contains(pane) { silentPanes.insert(pane) }
+        }
+        // Found before it was known which terminals are silent.
+        owners = [:]
     }
 
     func owner(of process: RunningProcess) -> Owner? {
@@ -138,10 +157,16 @@ private final class OwnerSorter {
         if case .app = above { return above }
         guard let origin = process.origin else { return above }
         // Another TTYrant's, such as the installed app's in a development build.
-        guard origin.root == root else { return nil }
+        guard origin.root == root else { return origin.root == nil ? above : nil }
         if process.parent == 1, let bundle = origin.bundleID, !bundle.hasPrefix(Self.ownBundle) { return .app(bundle) }
         if let session = origin.sessionID {
-            return paneOfSession[session].map(Owner.terminal) ?? .endedSession(session)
+            if let pane = paneOfSession[session] { return .terminal(pane) }
+            if earlierSessions.contains(session) { return .endedSession(session) }
+            // Not known, so not taken for ended while what started it still
+            // runs: a `claude -p` in a session has one of its own, and tells nobody.
+            if let above { return above }
+            if let pane = origin.paneID, silentPanes.contains(pane) { return .terminal(pane) }
+            return .endedSession(session)
         }
         if let above { return above }
         guard let pane = origin.paneID else { return nil }
