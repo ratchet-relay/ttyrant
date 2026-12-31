@@ -130,6 +130,13 @@ private struct ViewServer: DatabaseDriver {
             == "BEGIN;\nDROP m;\nCREATE m AS\nselect 1 -- why\n;\nCREATE INDEX i;\nGRANT x;\nCOMMIT;\n")
     }
 
+    @Test func aBatchSeparatorIsNoPartOfAQuery() throws {
+        for text in ["select 1\nGO", "select 1\ngo\ndrop table t"] {
+            #expect(throws: DatabaseError.self) { try QueryText.viewQuery(text, dialect: .sqlServer) }
+        }
+        #expect(try QueryText.viewQuery("select '\nGO\n' a", dialect: .sqlServer) == "select '\nGO\n' a")
+    }
+
     // MARK: Saving
 
     @Test func aNewViewNeedsOnlyAName() async throws {
@@ -221,7 +228,6 @@ private struct ViewServer: DatabaseDriver {
             let sql = "REPLACE\n-- all\nSELECT 1, nope\nCHECKED\n;\n"
             let position = sql.unicodeScalars.distance(from: sql.startIndex, to: try #require(sql.range(of: statement)).lowerBound) + 1
             server.state.withLock { $0.failure = DatabaseError(kind: .query, message: "Invalid", position: position) }
-            editor.setProblems([], from: "run")
             controller.saveActiveQuery()
             let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
             await waitFor { model.canSave }
@@ -230,6 +236,15 @@ private struct ViewServer: DatabaseDriver {
             #expect(editor.problems.shown.map { (editor.string as NSString).substring(with: $0.range) } == marked)
             model.cancel()
         }
+        // Saved, it has nothing wrong.
+        editor.setProblems([CodeProblem(range: NSRange(location: 0, length: 2), message: "old", version: editor.version)], from: "run")
+        server.state.withLock { $0.failure = nil }
+        controller.saveActiveQuery()
+        let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+        await waitFor { model.canSave }
+        model.save()
+        await waitFor { !pane.isEdited }
+        #expect(editor.problems.shown.isEmpty)
     }
 
     @Test func aViewAsItsAuthorWroteItIsNotFormatted() {
@@ -258,6 +273,16 @@ private struct ViewServer: DatabaseDriver {
         model.save()
         await waitFor { pane.title == "late" }
         #expect(ran == ["CREATE VIEW shop.late AS\nselect 1\n;\n"] && server.state.withLock(\.schemas).isEmpty)
+    }
+
+    @Test func aNewViewMovedToAnotherDatabaseForgetsItsSchema() async throws {
+        defer { controller.window?.close() }
+        server.state.withLock { $0.canSetSchema = false }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        pane.choose(database: "other")
+        await waitFor { pane.database == "other" }
+        #expect(pane.viewTab != nil && pane.viewTab?.schema == nil)
     }
 
     // MARK: The tab

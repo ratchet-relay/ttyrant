@@ -1615,6 +1615,8 @@ final class QueryPane: NSObject, Pane {
         schema = nil
         sessionDatabase = nil
         sessionSchema = nil
+        // Where a new view was to go is not there, or is another.
+        if viewTab?.name == nil { viewTab?.schema = nil }
         lastRun = nil
         forgetNames()
         forgetMissing()
@@ -1732,6 +1734,7 @@ final class QueryPane: NSObject, Pane {
         model.onSaved = { [weak self] in self?.viewWasSaved($0) }
         let version = editor.version
         model.onFailed = { [weak self] error in
+            self?.clearErrorMark()
             guard let self, editor.version == version, let position = error.position,
                 let mark = QueryText.mark(position, of: query, in: editor.string)
             else { return }
@@ -1743,6 +1746,7 @@ final class QueryPane: NSObject, Pane {
 
     private func viewWasSaved(_ tab: ViewTab) {
         let (name, isNew) = (tab.name ?? "", viewTab?.name == nil)
+        clearErrorMark()
         unedited = editor.string
         wasEdited = false
         viewTab = tab

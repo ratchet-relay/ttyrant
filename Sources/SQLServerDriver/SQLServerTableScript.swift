@@ -397,13 +397,14 @@ struct SQLServerTableWriter {
     /// What makes the indexes of a view again, each statement a batch: changing the view drops them. Throws where one could not be written.
     func viewIndexes() throws -> [String] {
         let name = parts.name
-        guard plainIndexes.allSatisfy(isWritten), parts.about["fulltext_indexes"] == "0" else {
+        guard plainIndexes.allSatisfy({ isWritten($0) && $0["compression"] == $0["most_compression"] }), parts.about["fulltext_indexes"] == "0" else {
             throw DatabaseError(
                 kind: .query, message: "\(name) has an index that cannot be made again here, and changing the view would drop it.")
         }
         var script = SQLServerScript()
+        plainIndexes.compactMap(statement).forEach { script.add($0) }
+        // Only now: none can be made once the clustered one is disabled.
         for index in plainIndexes {
-            if let statement = statement(index) { script.add(statement) }
             if Self.isOn(index, "is_disabled") { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(self.name) DISABLE") }
             script.add(comment: index["comment"], on: [("SCHEMA", parts.schema), ("VIEW", name), ("INDEX", index["name"] ?? "")])
         }

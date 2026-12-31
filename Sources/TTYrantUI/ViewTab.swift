@@ -59,6 +59,9 @@ extension ViewDefinition {
 extension QueryText {
     /// The one query a view can be made of, without the semicolon after it.
     static func viewQuery(_ text: String, dialect: SQLDialect) throws -> String {
+        guard !SQLScript.hasSeparator(text, dialect: dialect) else {
+            throw DatabaseError(kind: .query, message: "A view is one query. Take out the \(dialect.batchSeparator?.uppercased() ?? "") lines.")
+        }
         let found = statements(in: text, dialect: dialect)
         guard let query = found.first, found.count == 1 else {
             throw DatabaseError(

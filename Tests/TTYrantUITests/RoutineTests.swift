@@ -25,10 +25,11 @@ private struct ServerDriver: DatabaseDriver {
         /// What running does.
         var next: [String: String]?
         var open = 0
+        var isEncrypted = false
     }
     let id = "server"
     let name = "Server"
-    let dialect = SQLDialect(keywords: [])
+    var dialect = SQLDialect(keywords: [])
     let connectionFields: [ConnectionField] = []
     let databaseField: String? = "db"
     var isAtomic = true
@@ -69,6 +70,7 @@ private struct ServerDriver: DatabaseDriver {
         func ddl(for object: CatalogObject) async throws -> String { try await routine(object).sql }
         func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
             try state.withLock {
+                if $0.isEncrypted { throw DatabaseError(kind: .query, message: "It is encrypted.") }
                 guard let sql = $0.routines[object.signature ?? ""] else {
                     throw DatabaseError(kind: .query, message: "There is no function.")
                 }
@@ -130,6 +132,53 @@ private final class FieldWindow: NSWindow {
         model.onReview = { shown = $0 }
         model.review()
         return try #require(shown)
+    }
+
+    /// The server will not give it back, so the text here is all there is.
+    @Test func whatCannotBeReadBackStaysInTheTab() async throws {
+        let driver = ServerDriver()
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION shop.sum(a int) hidden"
+        let review = try review(model)
+        // Encrypted by the statement itself.
+        let perform = review.perform
+        review.perform = { willSend in
+            try await perform(willSend)
+            driver.state.withLock { $0.isEncrypted = true }
+        }
+        review.run()
+        await waitFor { model.notice?.isWarning == true }
+        #expect(model.phase == .ready && model.text == "CREATE FUNCTION shop.sum(a int) hidden" && model.isEdited)
+        #expect(model.notice?.text.contains("It is encrypted.") == true)
+        var asked: [String] = []
+        model.confirm = { question, _ in asked.append(question); return false }
+        model.reload()
+        #expect(asked.count == 1 && model.phase == .ready)
+    }
+
+    @Test func aBatchSeparatorIsRefused() async throws {
+        var driver = ServerDriver()
+        driver.dialect = .sqlServer
+        let model = await loaded(driver)
+        model.onReview = { _ in Issue.record("reviewed") }
+        model.text = "CREATE FUNCTION shop.sum(a int) two\nGO"
+        model.review()
+        #expect(model.problem?.contains("GO") == true)
+    }
+
+    @Test func aNameInAnotherCaseIsLeftToTheDatabase() async throws {
+        var driver = ServerDriver()
+        driver.dialect = .sqlServer
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION SHOP.Sum(a int) two"
+        _ = try review(model)
+        #expect(model.problem == nil)
+        // It goes by the name it was read with.
+        driver.state.withLock { $0.routines = ["a int": "CREATE FUNCTION Shop.SUM(a int) two"] }
+        model.confirm = { _, _ in true }
+        model.reload()
+        await waitFor { model.phase == .ready && model.name == "SUM" }
+        #expect(model.place.routine.schema == "Shop")
     }
 
     @Test func savingShowsTheSQLAndRunsItOnlyWhenTold() async throws {

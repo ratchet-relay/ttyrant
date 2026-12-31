@@ -21,9 +21,12 @@ import Testing
         #expect(plain.head == "create view [as].v (a, [as]) with schemabinding /* as */ as")
         #expect(plain.query == "select 1 as a, 2 as b" && plain.tail.isEmpty)
         let checked = try #require(SQLServerModule.view("create view v as select a from t -- with check option\nWITH CHECK  OPTION;"))
-        #expect(checked.query == "select a from t -- with check option" && checked.tail == "WITH CHECK  OPTION;")
+        #expect(checked.query == "select a from t -- with check option\nWITH CHECK  OPTION" && checked.tail.isEmpty)
         let ended = try #require(SQLServerModule.view("create view v as select ';' x; -- why; not\n;"))
-        #expect(ended.query == "select ';' x" && ended.tail == "-- why; not")
+        #expect(ended.query == "select ';' x -- why; not" && ended.tail.isEmpty)
+        // In less than minutes.
+        let comment = "/* " + String(repeating: "and so on ", count: 20_000) + "*/"
+        #expect(try #require(SQLServerModule.view("create view v as select 1 a " + comment + " , 2 b;")).query.hasSuffix(", 2 b"))
         #expect(SQLServerModule.view("create procedure p as select 1") == nil)
     }
 
@@ -176,7 +179,7 @@ struct SQLServerModuleTests {
                 #expect(String(text.unicodeScalars.dropFirst(place.position - 1)).hasPrefix("selec 2"))
             }
             #expect(try await connection.routine(object(.procedure, "p")) == old)
-            for wrong in ["create or alter proc p as select 1", "create or alter proc sales.p as select 1\nGO\ndrop table sales.t"] {
+            for wrong in ["create or alter proc p as select 1", "create or alter proc sales.scalar as select 1"] {
                 await #expect(throws: DatabaseError.self) { try await connection.prepare(changing: object(.procedure, "p"), from: old, to: wrong) }
             }
         }
@@ -187,12 +190,17 @@ struct SQLServerModuleTests {
             let view = object(.view, "v")
             let definition = try await connection.viewDefinition(of: view)
             // The server keeps the name it had before.
-            #expect(definition.head == "create or alter view [sales].[v] as" && definition.tail == "with check option")
-            #expect(definition.query == "select id from sales.t where id > 0" && definition.closing == nil)
+            #expect(definition.head == "create or alter view [sales].[v] as" && definition.tail.isEmpty)
+            #expect(definition.query == "select id from sales.t where id > 0 with check option" && definition.closing == nil)
+            // Saved twice, nothing is added.
+            for _ in 0..<2 {
+                let again = try await connection.viewDefinition(of: view)
+                #expect(again.query == definition.query)
+                _ = try await connection.run(again.statement(with: again.query), rowLimit: 1)
+            }
             _ = try await connection.run(definition.statement(with: "select id, n from sales.t where id > 1 -- two"), rowLimit: 1)
             #expect(try await value(connection, "select n from sales.v") == "20")
             #expect(try await connection.viewDefinition(of: view).query == "select id, n from sales.t where id > 1 -- two")
-            #expect(try await connection.viewDefinition(of: view).tail.hasPrefix("with check option"))
             #expect(try await value(connection, "select count(*) from sys.database_permissions where major_id = object_id('sales.v')") == "1")
             #expect(try await connection.ddl(for: view).contains("N'the view'"))
         }
@@ -213,6 +221,38 @@ struct SQLServerModuleTests {
             await #expect(throws: DatabaseError.self) { try await connection.run(definition.statement(with: "select id from sales.t"), rowLimit: 1) }
             _ = try await connection.run("if @@trancount > 0 rollback", rowLimit: 1)
             #expect(try await indexes().indexes == before.indexes)
+        }
+    }
+
+    @Test(arguments: Servers.all) func aViewKeepsItsDisabledIndexes(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run("alter index ix on sales.indexed disable", rowLimit: 1)
+            let definition = try await connection.viewDefinition(of: object(.view, "indexed"))
+            _ = try await connection.run(definition.statement(with: definition.query), rowLimit: 1)
+            #expect(try await value(connection, "select count(*) from sys.indexes where object_id = object_id('sales.indexed') and is_disabled = 1") == "2")
+        }
+    }
+
+    @Test(arguments: Servers.all) func compressionThatDiffersIsNotLost(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                """
+                create partition function pf (int) as range right for values (2)
+                create partition scheme ps as partition pf all to ([primary])
+                GO
+                create view sales.parted with schemabinding as select id, n from sales.t
+                GO
+                create unique clustered index ix on sales.parted (id) with (data_compression = page on partitions (1)) on ps (id)
+                """, rowLimit: 1)
+            await #expect(throws: DatabaseError.self) { try await connection.viewDefinition(of: object(.view, "parted")) }
+        }
+    }
+
+    /// The database's collation says whether it is the same name.
+    @Test(arguments: Servers.all) func aNameInAnotherCaseIsTheSameOne(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            try await save(connection, object(.procedure, "p")) { $0.replacingOccurrences(of: "sales.p", with: "SALES.P") }
+            #expect(try await connection.routine(object(.procedure, "p")).sql.contains("[sales].[p]"))
         }
     }
 

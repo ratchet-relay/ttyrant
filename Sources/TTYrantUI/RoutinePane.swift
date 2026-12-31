@@ -56,6 +56,8 @@ final class RoutineModel {
     /// The old one was dropped and the new one not made: the text here is
     /// all there is of it.
     private(set) var isHalfApplied = false
+    /// It was saved and could not be read back, as one the server encrypts: the text here may be all there is of it.
+    private(set) var isUnreadable = false
     /// Why the review could not be shown, until something is edited.
     private(set) var problem: String?
 
@@ -110,7 +112,7 @@ final class RoutineModel {
     }
     /// `function` or `procedure`.
     var kind: String { place.routine.kind.rawValue }
-    var isEdited: Bool { phase == .ready && (isHalfApplied || text != (isNew ? template : original.sql)) }
+    var isEdited: Bool { phase == .ready && (isHalfApplied || isUnreadable || text != (isNew ? template : original.sql)) }
     /// A template can be saved as it is.
     var canReview: Bool { phase == .ready && (isNew || isEdited) }
 
@@ -253,21 +255,45 @@ final class RoutineModel {
                 }
                 original = read
                 text = read.sql
+                takeName(from: read.sql)
                 isHalfApplied = false
+                isUnreadable = false
                 problem = nil
                 phase = .ready
                 self.notice = notice
             } catch {
-                self?.phase = .failed(ConnectionStore.describe(error))
+                guard let self else { return }
+                if let notice {
+                    isHalfApplied = false
+                    isUnreadable = true
+                    phase = .ready
+                    self.notice = Notice(
+                        text: "\(notice.text) It could not be read back, so keep a copy of its text before you close this tab: "
+                            + ConnectionStore.describe(error), isWarning: true)
+                } else {
+                    phase = .failed(ConnectionStore.describe(error))
+                }
             }
             self?.onChange()
         }
     }
 
+    /// The database can have the name in another case than it was written in.
+    private func takeName(from sql: String) {
+        guard let read = driver?.dialect.routineCreated(by: sql), read.kind == place.routine.kind, isSame(read.name, place.routine.name) else { return }
+        place.routine.name = read.name
+        if let schema = read.schema, let own = place.routine.schema, isSame(schema, own) { place.routine.schema = schema }
+    }
+
+    /// Whether two names can be one. Where the case may not count, `prepare` asks the database.
+    private func isSame(_ one: String, _ other: String) -> Bool {
+        one == other || (driver?.dialect.bareNamesKeepCase == true && one.caseInsensitiveCompare(other) == .orderedSame)
+    }
+
     /// Back to what the database has, once the user agrees to lose the edits.
     func reload() {
         guard phase != .loading else { return }
-        if isHalfApplied {
+        if isHalfApplied || isUnreadable {
             guard confirm("The \(kind) “\(name)” is only here now. Discard it?", "Discard") else { return }
         } else if isEdited {
             guard confirm("Discard the changes to “\(name)”?", "Discard") else { return }
@@ -287,12 +313,12 @@ final class RoutineModel {
                 : "This has to be the CREATE \(kind.uppercased()) statement of “\(name)”."
         }
         let home = hasSchemas ? place.routine.schema : place.database
-        let isElsewhere = made.schema != nil && home != nil && made.schema != home
+        let isElsewhere = made.schema.flatMap { made in home.map { !isSame(made, $0) } } ?? false
         let other = [made.schema, made.name].compactMap { $0 }.joined(separator: ".")
         if isNew {
             return isElsewhere && !hasSchemas ? "This makes “\(other)”, in another database than this tab is on." : nil
         }
-        guard made.kind != place.routine.kind || made.name != name || isElsewhere else { return nil }
+        guard made.kind != place.routine.kind || !isSame(made.name, name) || isElsewhere else { return nil }
         return "This makes the \(made.kind.rawValue) “\(other)”, and this tab changes the \(kind) “\(name)”. "
             + "To make another, use New \(made.kind.rawValue.capitalized)… in the Connections panel."
     }
@@ -302,7 +328,9 @@ final class RoutineModel {
         guard canReview, let driver, let store else { return NSSound.beep() }
         mark = nil
         let made = driver.dialect.routineCreated(by: text)
-        problem = mismatch(made, hasSchemas: driver.hasSchemas)
+        problem = SQLScript.hasSeparator(text, dialect: driver.dialect)
+            ? "The definition has to be one batch. Take out the \(driver.dialect.batchSeparator?.uppercased() ?? "") lines."
+            : mismatch(made, hasSchemas: driver.hasSchemas)
         guard problem == nil, let made else { return }
         if isNew { create(made, driver, store) } else { change(driver, store) }
     }
@@ -348,7 +376,7 @@ final class RoutineModel {
     }
 
     private func change(_ driver: any DatabaseDriver, _ store: ConnectionStore) {
-        let (place, original, text, wasGone) = (place, original, text, isHalfApplied)
+        let (place, original, text, wasGone) = (place, original, text, isHalfApplied || isUnreadable)
         let review = TableDesignReview(
             name: name, place: whereItIs, isNew: false, script: driver.script(changing: place.routine, to: text),
             warnings: wasGone ? [] : original.warnings, noun: kind)

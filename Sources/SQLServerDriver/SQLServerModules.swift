@@ -105,26 +105,19 @@ enum SQLServerModule {
         // The columns and the attributes before it have no such word but in quotes.
         guard let start = range(of: #"\bas\b"#, in: bare, from: NSMaxRange(NSRange(name, in: definition))) else { return nil }
         let bodyStart = NSMaxRange(start)
-        var end = text.length
-        var tail = ""
-        if let check = range(of: #"\bwith\s+check\s+option[\s;]*$"#, in: bare, from: bodyStart) {
-            end = check.location
-            tail = text.substring(from: end)
-        } else if let last = range(of: #"[\s;]*$"#, in: bare, from: bodyStart) {
-            // What is a comment here stays, but not the semicolon before it, which would end the query.
-            let semicolons = (last.location..<text.length).filter { bare.character(at: $0) == 0x3B }
-            if let first = semicolons.first {
-                end = first
-                let kept = NSMutableString(string: text as String)
-                for place in semicolons.reversed() { kept.deleteCharacters(in: NSRange(location: place, length: 1)) }
-                tail = kept.substring(from: first)
-            }
+        // The semicolons at its end would end the query, and those behind them are comments, which stay. `WITH CHECK OPTION` is the
+        // query's, for the user to see it and take it out.
+        let query = NSMutableString(string: text.substring(from: bodyStart))
+        var place = text.length - 1
+        while place >= bodyStart, bare.character(at: place) == 0x3B || isSpace(bare.character(at: place)) {
+            if bare.character(at: place) == 0x3B { query.deleteCharacters(in: NSRange(location: place - bodyStart, length: 1)) }
+            place -= 1
         }
-        func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
         return ViewDefinition(
-            head: text.substring(to: bodyStart), query: trimmed(text.substring(with: NSRange(location: bodyStart, length: end - bodyStart))),
-            tail: tail.isEmpty ? "" : trimmed(tail), isAsWritten: true)
+            head: text.substring(to: bodyStart), query: (query as String).trimmingCharacters(in: .whitespacesAndNewlines), isAsWritten: true)
     }
+
+    private static func isSpace(_ unit: UInt16) -> Bool { UnicodeScalar(unit)?.properties.isWhitespace ?? false }
 }
 
 extension SQLServerConnection {
@@ -148,13 +141,18 @@ extension SQLServerConnection {
     }
 
     func prepare(changing routine: CatalogObject, from original: RoutineDefinition, to definition: String) async throws {
-        guard SQLServerBatch.batches(in: definition).map(\.count) == [1] else {
-            throw DatabaseError(kind: .query, message: "The definition has to be one batch. Take out the GO lines.")
-        }
+        let made = SQLDialect.sqlServer.routineCreated(by: definition)
         // Without a schema it goes to the login's own, whatever the tab is on.
-        if let schema = routine.schema, SQLDialect.sqlServer.routineCreated(by: definition)?.schema == nil {
+        if let schema = routine.schema, made?.schema == nil {
             throw DatabaseError(
                 kind: .query, message: "Write the schema before the name, as in \(Self.qualified(schema, routine.name)).")
+        }
+        // The database's collation says whether another case is another name.
+        if let made, made.name != routine.name || made.schema != routine.schema {
+            func id(_ object: CatalogObject) -> String { "object_id(\(SQLServerDriver.quoted(Self.qualified(object.schema, object.name), prefix: "N")))" }
+            guard try await read("select case when \(id(made)) = \(id(routine)) then 1 else 0 end").first?.rows.first?.first == "1" else {
+                throw DatabaseError(kind: .query, message: "This makes another \(routine.kind.rawValue) than \(Self.qualified(routine.schema, routine.name)).")
+            }
         }
         for setting in original.settings { _ = try await run(setting, rowLimit: 1) }
     }
