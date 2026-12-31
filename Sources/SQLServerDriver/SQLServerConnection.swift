@@ -400,6 +400,17 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         (try? await onQueue { self.connection != nil && self.session.transactions > 0 }) ?? false
     }
 
+    /// The server says most of it at the end, so it is handed over then. What it finds wrong with a table comes as
+    /// errors, of which the first is thrown and the others are messages.
+    func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
+        do {
+            for message in try await run(sql, rowLimit: 1).flatMap(\.messages) { onMessage(message) }
+        } catch let error as DatabaseError {
+            for message in error.resultsBefore.flatMap(\.messages) { onMessage(message) }
+            throw error
+        }
+    }
+
     private static func notYet(_ what: String) -> DatabaseError {
         DatabaseError(kind: .query, message: "\(what) not available for SQL Server yet.")
     }

@@ -261,7 +261,7 @@ extension ConnectionsPanelModel {
         var items: [ConnectionsMenuItem] = []
         var names: Set<String> = []
         for maintenance in offered where names.insert(maintenance.name).inserted {
-            let title = "\(maintenance.name) Table"
+            let title = "\(maintenance.name) \(maintenance.object)"
             let variants = offered.filter { $0.name == maintenance.name }
             items.append(
                 variants.count == 1

@@ -266,7 +266,7 @@ struct SQLServerCatalogTests {
             func column(_ name: String) throws -> TableDescription.Column { try #require(orders.columns.first { $0.name == name }) }
             #expect(orders.columns.count == 26)
             #expect(try column("id") == .init(name: "id", type: "bigint", isNullable: false, generation: .identity(always: false)))
-            #expect(try column("odd ] name") == .init(name: "odd ] name", type: "nvarchar(50)", defaultValue: "N'it''s'", collation: "Latin1_General_BIN2", comment: "It's odd"))
+            #expect(try column("odd ] name") == .init(name: "odd ] name", type: "nvarchar(50)", defaultValue: "N'it''s'", collation: "Latin1_General_BIN2", comment: "It's odd", defaultName: "df odd"))
             #expect(try column("doubled").generation == .expression("[amount]*(2)", isStored: true))
             #expect(try column("phone").type == "[sales].[Phone]")
             #expect(try column("amount").defaultValue == "0")

@@ -4,6 +4,7 @@ import Foundation
 import MySQLDriver
 import os
 import PostgresDriver
+import SQLServerDriver
 import SwiftUI
 import Testing
 import TTYrantKit
@@ -45,6 +46,9 @@ private struct ServerDriver: DatabaseDriver {
     var scripts: (any DatabaseDriver)?
     func script(for draft: TableDraft) throws -> TableScript {
         try scripts?.script(for: draft) ?? TableScript(statements: ["one", "two"], isAtomic: isAtomic)
+    }
+    func template(creatingTrigger name: String, on table: String) -> String {
+        (scripts ?? MySQLDriver()).template(creatingTrigger: name, on: table)
     }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.open += 1 }
@@ -1306,6 +1310,67 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.fixedFunction(ofTrigger: 1) == "suppress_redundant_updates_trigger()")
         model.addTrigger()
         #expect(model.pickedTrigger.map { model.runsItsFunction(trigger: $0.id) == true && model.fixedFunction(ofTrigger: $0.id) == nil } == true)
+    }
+
+    /// What the designer offers follows the driver, and an error in a trigger is found between the `GO` lines.
+    @Test func aSQLServerTableIsDesigned() async throws {
+        var driver = ServerDriver()
+        (driver.scripts, driver.capabilities, driver.dialect) = (SQLServerDriver(), SQLServerDriver().capabilities, .sqlServer)
+        let store = store(driver)
+        kept.append(store)
+        let model = TableDesignModel(place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), store: store)
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        #expect(model.sources(0).contains(.identityByDefault) && !model.sources(0).contains(.identityAlways))
+        #expect(model.isOrdered("clustered") && !model.isOrdered("nonclustered columnstore"))
+        let start = try #require(model.design[1])
+        model.type("nvarchar(max)", in: .type, of: 1, from: start)
+        #expect(!model.preview.sql.isEmpty && model.preview.note == nil)
+        model.type("20", in: .length, of: 1, from: try #require(model.design[1]))
+        #expect(model.design[1]?.type == "nvarchar(20)")
+        model.type("varchar", in: .type, of: 1, from: .init(name: "note", type: "int"))
+        #expect(model.design[1]?.type == "varchar(255)")
+
+        model.page = .triggers
+        model.addTrigger()
+        let text = "CREATE TRIGGER shop.new_trigger ON shop.orders AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND"
+        #expect(model.design[trigger: 0]?.definition == text)
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        let review = try #require(shown)
+        #expect(review.script.sql.hasPrefix("BEGIN TRANSACTION\nGO\n") && review.script.sql.hasSuffix("\nGO\nCOMMIT\nGO\n"))
+        let place = try #require(review.script.statements.firstIndex(of: text))
+        let failure = DatabaseError(kind: .query, message: "no", position: review.script.position(8, inStatement: place))
+        driver.state.withLock { $0.failure = failure }
+        review.run()
+        await waitFor { review.failure != nil }
+        review.cancel()
+        #expect(model.mark?.text == text && model.mark?.message == "no")
+
+        // A body's last semicolon is sent, and the text is still found.
+        model.edit { $0[trigger: 0]?.definition = text + ";" }
+        model.review()
+        let second = try #require(shown)
+        #expect(second !== review && second.script.statements.contains(text + ";"))
+        second.run()
+        await waitFor { second.failure != nil }
+        second.cancel()
+        #expect(model.mark?.text == text + ";")
+
+        // What the driver warns of is in the review, and a table it cannot change says so at once.
+        driver.state.withLock {
+            $0.table = TableDescription(columns: [.init(name: "note", type: "nvarchar(20)")])
+            $0.table?.fixedReason = "It is in memory."
+        }
+        model.edit { $0 = TableDesign(editing: $0.table, TableDescription(columns: [.init(name: "note", type: "nvarchar(20)")])) }
+        model.edit { $0[0]?.type = "varchar(20)" }
+        model.review()
+        #expect(try #require(shown).warnings.count == 1)
+        model.edit { $0[0]?.type = "nvarchar(20)" }
+        model.load()
+        await waitFor { model.phase == .ready }
+        #expect(model.problem == "It is in memory.")
     }
 
     /// The sheet is gone once the statements ran: the tab says they did, and

@@ -83,6 +83,13 @@ private struct ServerDriver: DatabaseDriver {
         return (model, { closed })
     }
 
+    @Test func itSaysWhatOfTheTableItIsDoneTo() {
+        let model = TableMaintenanceModel(
+            maintenance: .init("Rebuild", object: "Indexes", statement: "ALTER INDEX ALL ON", end: " REBUILD"),
+            table: CatalogObject(kind: .table, schema: "shop", name: "orders"), place: "On S", dialect: driver.dialect)
+        #expect(model.title == "Rebuild Indexes of “orders”" && model.sql == "ALTER INDEX ALL ON shop.orders REBUILD")
+    }
+
     @Test func itReportsAllTheServerSaidInOrder() async {
         // Each takes a turn on the main thread, as each look of `waitUntil` does: fewer than its 100 looks.
         driver.state.withLock { $0.says = (1...50).map { ServerMessage(text: "INFO: \($0)") } }

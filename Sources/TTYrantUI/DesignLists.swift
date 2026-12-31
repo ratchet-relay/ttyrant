@@ -107,7 +107,7 @@ struct IndexList: DesignList {
     func text(in field: IndexField, of id: Int) -> String { index(id).map { model.text(in: field, of: $0) } ?? "" }
     func has(_ field: IndexField, _ id: Int) -> Bool {
         guard let index = index(id), !index.isForConstraint else { return false }
-        return field != .unique || index.value.isUnique || TableDesignModel.isOrdered(index.value.method)
+        return field != .unique || index.value.isUnique || model.isOrdered(index.value.method)
     }
     func type(_ text: String, in field: IndexField, of id: Int) {
         guard field == .name else { return }

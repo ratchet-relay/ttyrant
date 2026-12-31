@@ -526,7 +526,7 @@ public struct TableDesign: Equatable, Sendable {
                 if let column = droppedColumn(of: constraint) {
                     return "\(constraint.label) uses the column \(column), which is dropped."
                 }
-                if constraint.value.columns.isEmpty { return "\(constraint.label) needs a column." }
+                if key(of: constraint).columns.isEmpty { return "\(constraint.label) needs a column." }
             case .check:
                 if constraint.value.expression.isBlank { return "\(constraint.label) needs an expression." }
             }
@@ -546,8 +546,15 @@ public struct TableDesign: Equatable, Sendable {
         var key = TableDescription.Key(name: "", columns: [])
         if case .unique(let original)? = constraint.original { key = original }
         key.name = constraint.value.name.isBlank ? "" : constraint.value.name
-        key.columns = constraint.value.columns.compactMap { self[$0]?.name }
+        key.columns = names(of: constraint.value.columns, since: constraint.start?.columns, of: key.columns)
         return key
+    }
+
+    /// What a key's columns are called now, with those that only the server knows: a graph table's own have no row here.
+    private func names(of columns: [Row.ID], since start: [Row.ID]?, of before: [String]) -> [String] {
+        let rows = Dictionary(self.rows.compactMap { row in row.original.map { ($0.name, row.column.name) } }, uniquingKeysWith: { first, _ in first })
+        if columns == start { return before.map { rows[$0] ?? $0 } }
+        return before.filter { rows[$0] == nil } + columns.compactMap { self[$0]?.name }
     }
 
     private func check(of constraint: Constraint) -> TableDescription.Check {
@@ -607,7 +614,8 @@ public struct TableDesign: Equatable, Sendable {
         for index in kept where index.isChanged {
             if index.original != nil, index.value.name.isBlank { return "An index has no name." }
             if let column = droppedColumn(of: index) { return "\(index.label) uses the column \(column), which is dropped." }
-            if index.value.parts.isEmpty { return "\(index.label) needs a column." }
+            // One of the whole table has none to begin with.
+            if index.value.parts.isEmpty, index.original?.parts.isEmpty != true || index.original?.method != index.value.method { return "\(index.label) needs a column." }
             let name = index.value.name
             guard !name.isBlank else { continue }
             if kept.contains(where: { $0.id != index.id && $0.value.name == name }) { return "Two indexes are called \(name)." }
@@ -634,7 +642,8 @@ public struct TableDesign: Equatable, Sendable {
             }
             return .init(term, isDescending: part.isDescending, prefixLength: part.prefixLength)
         }
-        made.includedColumns = index.included.compactMap { self[$0]?.name }
+        let known = Set(original?.columns.map(\.name) ?? [])
+        made.includedColumns = index.included.compactMap { self[$0]?.name } + made.includedColumns.filter { !known.contains($0) }
         made.isUnique = value.isUnique
         made.method = value.method
         return made
@@ -678,7 +687,8 @@ public struct TableDesign: Equatable, Sendable {
             if trigger.value.name.isBlank {
                 return trigger.value.definition.isBlank ? "A trigger has no name." : "A trigger's statement does not say its name."
             }
-            if trigger.value.definition.isBlank { return "\(trigger.label) needs its CREATE TRIGGER statement." }
+            // The server does not give that of an encrypted one, which can be switched off all the same.
+            if trigger.value.definition.isBlank, trigger.original?.definition.isBlank != true { return "\(trigger.label) needs its CREATE TRIGGER statement." }
         }
         var names: Set<String> = []
         if let twice = kept.map(\.value.name).first(where: { !$0.isBlank && !names.insert($0).inserted }) {
@@ -818,7 +828,9 @@ public struct TableDesign: Equatable, Sendable {
             }
         }
 
-        if key.isEmpty {
+        // One of only a graph table's own columns has no row to be in `key`, and is not dropped for that.
+        let isHidden = originalKey.isEmpty && original.primaryKey != nil
+        if key.isEmpty, !isHidden {
             draft.primaryKey = nil
         } else if let old = original.primaryKey, keyIndexes(of: old).contains(where: { index in
             index.includedColumns.contains(where: dropped.contains)
@@ -826,7 +838,7 @@ public struct TableDesign: Equatable, Sendable {
             // Made anew, not changed: the old one's definition includes a column that is gone.
             draft.primaryKey = .init(.init(name: old.name, columns: keyColumns, comment: old.comment))
         } else if draft.primaryKey != nil {
-            draft.primaryKey?.value.columns = keyColumns
+            draft.primaryKey?.value.columns = names(of: key, since: originalKey, of: original.primaryKey?.columns ?? [])
         } else {
             draft.primaryKey = .init(.init(name: "", columns: keyColumns))
         }

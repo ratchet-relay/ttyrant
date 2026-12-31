@@ -77,6 +77,10 @@ import Testing
         let chain = TableChanges.renames([("a", "b"), ("b", "c")])
         #expect(chain.map(\.old) == ["b", "a"] && chain.map(\.new) == ["c", "b"])
         var names = ["a": 1, "b": 2]
+        // To a server that ignores case, `Name` is taken until `name` is gone.
+        let cased = TableChanges.renames([("title", "Name"), ("name", "old")], ignoringCase: true)
+        #expect(cased.map(\.new) == ["old", "Name"])
+        #expect(TableChanges.renames([("name", "Name")], ignoringCase: true).map(\.new) == ["Name"])
         for step in TableChanges.renames([("a", "b"), ("b", "a")]) {
             #expect(names[step.new] == nil)
             names[step.new] = names.removeValue(forKey: step.old)

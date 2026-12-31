@@ -55,6 +55,8 @@ public struct TableDescription: Equatable, Sendable {
         public var isNullable: Bool
         /// The default as an SQL expression, a string in its quotes.
         public var defaultValue: String?
+        /// What the default is called where it is a constraint, which is then dropped by that name.
+        public var defaultName: String?
         public var generation: Generation?
         /// What an update that does not name the column sets it to: MySQL's
         /// `ON UPDATE CURRENT_TIMESTAMP`.
@@ -69,8 +71,9 @@ public struct TableDescription: Equatable, Sendable {
         public init(
             name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil,
             generation: Generation? = nil, onUpdate: String? = nil, collation: String? = nil, comment: String? = nil,
-            attributes: String? = nil
+            attributes: String? = nil, defaultName: String? = nil
         ) {
+            self.defaultName = defaultName
             self.name = name
             self.type = type
             self.isNullable = isNullable
@@ -131,6 +134,7 @@ public struct TableDescription: Equatable, Sendable {
         /// `NO ACTION`, `RESTRICT`, `CASCADE`, `SET NULL` or `SET DEFAULT`.
         public var onDelete: String
         public var onUpdate: String
+        public var isEnforced: Bool
         /// As `Key.definition`.
         public var definition: String?
         public var comment: String?
@@ -138,8 +142,9 @@ public struct TableDescription: Equatable, Sendable {
         public init(
             name: String, columns: [String], referencedSchema: String? = nil, referencedTable: String,
             referencedColumns: [String], onDelete: String = "NO ACTION", onUpdate: String = "NO ACTION",
-            definition: String? = nil, comment: String? = nil
+            isEnforced: Bool = true, definition: String? = nil, comment: String? = nil
         ) {
+            self.isEnforced = isEnforced
             self.comment = comment
             self.name = name
             self.columns = columns
@@ -226,12 +231,26 @@ public struct TableDescription: Equatable, Sendable {
         /// The other triggers that run that function, on this table or any
         /// other, each as `name on table`: they change when it does.
         public var functionUsers: [String]
+        /// What to set in the session before it is made, and after, for it to be as it was, each a statement.
+        public var settings: [Setting]
         public var comment: String?
+
+        public struct Setting: Equatable, Sendable {
+            public var before: String
+            public var after: String
+
+            public init(before: String, after: String) {
+                self.before = before
+                self.after = after
+            }
+        }
 
         public init(
             name: String, definition: String, isEnabled: Bool = true, function: CatalogObject? = nil,
-            functionDefinition: String? = nil, functionUsers: [String] = [], comment: String? = nil
+            functionDefinition: String? = nil, functionUsers: [String] = [], settings: [Setting] = [],
+            comment: String? = nil
         ) {
+            self.settings = settings
             self.comment = comment
             self.functionDefinition = functionDefinition
             self.functionUsers = functionUsers
@@ -258,6 +277,22 @@ public struct TableDescription: Equatable, Sendable {
         }
     }
 
+    /// Something the server has on a part of the table, such as a permission on a column, in the driver's own terms.
+    public struct Detail: Equatable, Sendable {
+        public var kind: String
+        /// The name of the part.
+        public var part: String
+        public var columns: [String]
+        public var values: [String: String]
+
+        public init(kind: String, part: String, columns: [String] = [], values: [String: String] = [:]) {
+            self.kind = kind
+            self.part = part
+            self.columns = columns
+            self.values = values
+        }
+    }
+
     public var columns: [Column]
     public var primaryKey: Key?
     public var uniqueConstraints: [Key]
@@ -268,6 +303,10 @@ public struct TableDescription: Equatable, Sendable {
     public var triggers: [Trigger]
     public var comment: String?
     public var options: [Option]
+    /// What else the driver has to put back when it makes a part again. Nothing shows or edits these.
+    public var details: [Detail] = []
+    /// Why nothing about the table can be changed here, where that is so.
+    public var fixedReason: String?
 
     public init(
         columns: [Column], primaryKey: Key? = nil, uniqueConstraints: [Key] = [], checks: [Check] = [],
@@ -339,6 +378,10 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var foreignKeyActions: [String]
     /// The methods an index can be made with, the usual one first.
     public var indexMethods: [String]
+    /// Those that keep their columns in order: only such an index can be unique, or have a column descending.
+    public var orderedIndexMethods: Set<String>
+    /// Whether an identity column can be made to refuse a value always.
+    public var hasIdentityAlways: Bool
     /// Whether a unique index of whole columns is a unique constraint, and
     /// is described as one.
     public var uniqueIndexesAreConstraints: Bool
@@ -386,6 +429,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
+        orderedIndexMethods: Set<String> = ["btree"], hasIdentityAlways: Bool = true,
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
@@ -412,6 +456,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.typesWithDecimals = typesWithDecimals
         self.foreignKeyActions = foreignKeyActions
         self.indexMethods = indexMethods
+        self.orderedIndexMethods = orderedIndexMethods
+        self.hasIdentityAlways = hasIdentityAlways
         self.uniqueIndexesAreConstraints = uniqueIndexesAreConstraints
         self.canDisableTriggers = canDisableTriggers
         self.hasTriggerComments = hasTriggerComments

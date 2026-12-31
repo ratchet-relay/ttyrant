@@ -49,7 +49,8 @@ final class TableMaintenanceModel {
     }
 
     var title: String {
-        "\(maintenance.name) “\(table.name)”" + (maintenance.variant.map { " (\($0))" } ?? "")
+        let what = maintenance.object == "Table" ? "" : "\(maintenance.object) of "
+        return "\(maintenance.name) \(what)“\(table.name)”" + (maintenance.variant.map { " (\($0))" } ?? "")
     }
     var isOver: Bool { [.succeeded, .warned, .denied, .failed].contains(phase) }
     /// The statement and all the server said to it.
