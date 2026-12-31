@@ -19,6 +19,11 @@ name: CI
 # and not the workflow: a skipped job counts as passed, while a workflow that never starts leaves
 # its checks waiting for good. If `changes` fails, all of them run.
 #
+# Most of the time goes to compiling, so the jobs start from what cache.yml kept of main. The
+# app's compilations are looked up by all that went into them. The tests are built on top of
+# main's build, which is only as right as the build system is, so the merge queue does not do
+# that: what lands was built from nothing.
+#
 # `report` comments on a pull request whose run in the merge queue failed, with what failed
 # (Tools/ci-report.sh): the queue takes it out with no word of why.
 #
@@ -87,8 +92,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Get the build of an earlier commit
+        if: github.event_name != 'merge_group'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: tests-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Vendor/**', 'Package.swift', 'Package.resolved', 'Tools/ci-file-dates.py') }}-${{ github.sha }}
+          restore-keys: tests-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Vendor/**', 'Package.swift', 'Package.resolved', 'Tools/ci-file-dates.py') }}-
+
       - name: Build the package and its tests
-        run: swift build --build-tests
+        run: Tools/ci-build-tests.sh
 
       - name: Run this part of the UI tests
         run: Tools/ci-ui-tests.py "${{ matrix.part }}" "${{ strategy.job-total }}"
@@ -136,8 +149,16 @@ jobs:
       - name: Prove that the check for security releases of our libraries finds them
         run: python3 Tools/check-vendored.py --prove
 
+      - name: Get the build of an earlier commit
+        if: github.event_name != 'merge_group'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: tests-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Vendor/**', 'Package.swift', 'Package.resolved', 'Tools/ci-file-dates.py') }}-${{ github.sha }}
+          restore-keys: tests-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Vendor/**', 'Package.swift', 'Package.resolved', 'Tools/ci-file-dates.py') }}-
+
       - name: Build the package and its tests
-        run: swift build --build-tests
+        run: Tools/ci-build-tests.sh
 
       - name: Run all but the UI tests
         run: swift test --skip-build --skip '^TTYrantUITests\.'
@@ -233,11 +254,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Get the compilations of an earlier commit
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/compilations
+          key: app-${{ matrix.arch }}-${{ env.DEVELOPER_DIR }}-${{ github.sha }}
+          restore-keys: app-${{ matrix.arch }}-${{ env.DEVELOPER_DIR }}-
+
       - name: Build the Release app
         run: |
           xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath .build/xcode \
-            ARCHS="$ARCH" ONLY_ACTIVE_ARCH=NO -quiet build
+            ARCHS="$ARCH" ONLY_ACTIVE_ARCH=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$PWD/.build/compilations" -quiet build
           test -d .build/xcode/Build/Products/Release/TTYrant.app
 
       # Xcode keeps a lockfile apart from the package's own, and the build rewrites it when a

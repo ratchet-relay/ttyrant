@@ -1,0 +1,74 @@
+name: Cache
+
+# Builds main from nothing and keeps the results, for the jobs of ci.yml to start from. Pull
+# requests can read what main keeps and nothing can write it but this. GitHub throws out the
+# oldest when all caches of the repository are over its limit.
+#
+# The key of the tests' build has all that the build system does not notice: a changed header in
+# Vendor failed the next build. The dates of the files have to be those that ci.yml gives them
+# (Tools/ci-file-dates.py).
+#
+# A manual run on a branch keeps them for that branch only, to try a change of this.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, and of those that wait only the last.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  tests:
+    name: tests
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the package and its tests
+        run: Tools/ci-build-tests.sh
+
+      - name: Keep the build
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: tests-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Vendor/**', 'Package.swift', 'Package.resolved', 'Tools/ci-file-dates.py') }}-${{ github.sha }}
+
+  app:
+    name: app (${{ matrix.arch }})
+    runs-on: xcode-27
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the Release app
+        run: |
+          xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath .build/xcode \
+            ARCHS="$ARCH" ONLY_ACTIVE_ARCH=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$PWD/.build/compilations" -quiet build
+
+      - name: Keep the compilations
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/compilations
+          key: app-${{ matrix.arch }}-${{ env.DEVELOPER_DIR }}-${{ github.sha }}
