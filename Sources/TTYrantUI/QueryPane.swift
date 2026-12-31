@@ -477,11 +477,11 @@ final class QueryPane: NSObject, Pane {
             switch QueryText.atCursor(selection.location, in: text, dialect: driver.dialect) {
             case .statement(let found, let start, let range): (sql, offset, flashed) = (found, start, range)
             case .unclear:
-                say("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
+                refuse("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
                 NSSound.beep()
                 return nil
             case .partOfBatch:
-                say("Please highlight the query to run.")
+                refuse("\(unclear). Please highlight the query to run.")
                 NSSound.beep()
                 return nil
             case nil:
@@ -1089,6 +1089,9 @@ final class QueryPane: NSObject, Pane {
 
     /// The line under the grid.
     private func say(_ text: String) { show([.init(text: text)], leadsToMessages: false) }
+
+    /// The same in red, for why a key did nothing.
+    private func refuse(_ text: String) { show([.init(kind: .error, text: text)], leadsToMessages: false) }
 
     /// `leadsToMessages` for a line about what they are of: a click on any other would only lose it.
     private func show(_ parts: [QueryText.Part], leadsToMessages: Bool) {
