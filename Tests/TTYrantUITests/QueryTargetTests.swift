@@ -29,13 +29,32 @@ private final class ServerLog: @unchecked Sendable {
         get { lock.withLock { listing } }
         set { lock.withLock { listing = newValue } }
     }
+    /// What was dropped, and whether the server answers at all.
+    private var goneNames: Set<String> = []
+    var gone: Set<String> {
+        get { lock.withLock { goneNames } }
+        set { lock.withLock { goneNames = newValue } }
+    }
+    private var down = false
+    var isDown: Bool {
+        get { lock.withLock { down } }
+        set { lock.withLock { down = newValue } }
+    }
     func add(_ line: String) { lock.withLock { entries.append(line) } }
     /// Apart from the lines: tabs read catalogs when they like.
     private var catalogs = 0
     var catalogReads: Int { lock.withLock { catalogs } }
     private var opened = 0
     var connections: Int { lock.withLock { opened } }
-    func countConnection() { lock.withLock { opened += 1 } }
+    private var places: [String] = []
+    /// The databases connected to, in order.
+    var opens: [String] { lock.withLock { places } }
+    func countConnection(to database: String) {
+        lock.withLock {
+            opened += 1
+            places.append(database)
+        }
+    }
     func countCatalog() { lock.withLock { catalogs += 1 } }
     func clear() { lock.withLock { entries = [] } }
 }
@@ -53,10 +72,18 @@ private struct FakeServer: DatabaseDriver {
     var dialect = SQLDialect(keywords: [])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
+    var serverDatabase: String?
     func isSystemSchema(_ name: String) -> Bool { name == "sys" }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        log.countConnection()
-        return Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
+        log.countConnection(to: settings["db"] ?? "app")
+        if log.isDown { throw DatabaseError(kind: .connection, message: "no answer") }
+        let database = settings["db"] ?? "app"
+        if log.gone.contains(database) {
+            var error = DatabaseError(kind: .connection, message: "no database \(database)")
+            error.refusesOnlyDatabase = true
+            throw error
+        }
+        return Connection(database: database, hasSchemas: hasSchemas, log: log)
     }
 
     actor Connection: DatabaseConnection {
@@ -106,9 +133,11 @@ private struct FakeServer: DatabaseDriver {
         nonisolated func cancel() {}
         func databases() async throws -> [String] {
             if let error = log.listingError { throw error }
-            return ["app", "other"]
+            return ["app", "other"].filter { !log.gone.contains($0) }
         }
-        func schemas() async throws -> [String] { hasSchemas ? ["public", "sales", "sys"] : [] }
+        func schemas() async throws -> [String] {
+            hasSchemas ? ["public", "sales", "sys"].filter { !log.gone.contains($0) } : []
+        }
         func currentSchema() async -> String? { hasSchemas ? schema : nil }
         func currentDatabase() async -> String? { now }
         /// `sales` is looked in after `public`, and nothing after another.
@@ -834,5 +863,217 @@ private struct FakeServer: DatabaseDriver {
         #expect(place("t/app/sales/Tables/orders") == ["t", "app", "sales"])
         #expect(place("t/app//Queries/sales") == ["t", "app", nil])
         #expect(place("f/app/Tables/orders") == ["f", "app", nil])
+    }
+
+    // MARK: A database or schema that is gone
+
+    /// A tab as it comes back after a restart.
+    private func restored(_ settings: [String: String]) -> QueryPane {
+        QueryPane(
+            settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: Appearance(), connections: store, checksPlace: true)
+    }
+
+    @Test func aTabThatComesBackSaysItsDatabaseIsGone() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other", "schema": "sales"])
+        #expect(log.connections == 0 && !pane.isPlaceMissing)
+        // Never laid out, as at launch.
+        pane.viewDidAttach()
+        await wait { pane.isPlaceMissing }
+        #expect(pane.databasePicker.itemTitles == ["other (not available)", "app"])
+        #expect(pane.databasePicker.titleOfSelectedItem == "other (not available)" && pane.databasePicker.itemArray.first?.isEnabled == false)
+        #expect(!pane.schemaPicker.isEnabled && pane.databasePicker.isEnabled)
+        #expect(pane.footer.stringValue == "There is no database “other” here that you may use. Choose another one above.")
+        // It stays where it was saved, and a run goes nowhere else.
+        #expect(pane.savedSettings?["database"] == "other" && pane.savedSettings?["schema"] == "sales")
+        await run("q", in: pane)
+        await wait { !pane.isCheckingPlace }
+        #expect(log.runs.isEmpty && pane.isPlaceMissing && !pane.schemaPicker.isEnabled)
+
+        pane.choose(database: "app")
+        await settle(pane)
+        #expect(!pane.isPlaceMissing && pane.schemaPicker.isEnabled && pane.footer.stringValue.hasPrefix("⌘↩"))
+        await wait { pane.databasePicker.itemTitles.contains("app") && pane.schemaPicker.titleOfSelectedItem == "public" }
+        await run("q", in: pane)
+        #expect(log.runs == ["q @ app.public"])
+        pane.terminate()
+    }
+
+    @Test func aTabThatComesBackSaysItsSchemaIsGone() async {
+        log.gone = ["sales"]
+        let pane = restored(["connection": "t", "schema": "sales"])
+        pane.viewDidAttach()
+        await wait { pane.isPlaceMissing }
+        #expect(pane.schemaPicker.itemTitles == ["sales (not available)", "public"] && pane.schemaPicker.isEnabled)
+        #expect(pane.footer.stringValue == "There is no schema “sales” here that you may use. Choose another one above.")
+        pane.choose(schema: "public")
+        await settle(pane)
+        #expect(!pane.isPlaceMissing && pane.schemaPicker.itemTitles == ["public"])
+        await run("q", in: pane)
+        #expect(log.runs == ["q @ app.public"])
+        pane.terminate()
+    }
+
+    /// One that was made again is there like any other.
+    @Test func aDatabaseThatIsBackIsNoLongerMissing() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other"])
+        pane.viewDidAttach()
+        await wait { pane.isPlaceMissing }
+        log.gone = []
+        pane.databasePicker.onOpen?()
+        await wait { !pane.isPlaceMissing }
+        #expect(pane.databasePicker.itemTitles == ["app", "other"] && pane.databasePicker.titleOfSelectedItem == "other")
+        #expect(pane.schemaPicker.isEnabled)
+    }
+
+    /// It may have been made again elsewhere, as in the Connections panel.
+    @Test func aMarkedTabLooksAgainWhenItShows() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other", "schema": "sales"])
+        pane.viewDidAttach()
+        await wait { pane.isPlaceMissing }
+        log.gone = ["sales"]
+        pane.viewDidAttach()
+        await wait { !pane.isCheckingPlace }
+        // The database is back without its schema.
+        #expect(pane.databasePicker.titleOfSelectedItem == "other" && pane.schemaPicker.itemTitles == ["sales (not available)", "public"])
+        log.gone = []
+        pane.viewDidAttach()
+        await wait { !pane.isPlaceMissing }
+        #expect(pane.schemaPicker.titleOfSelectedItem == "sales" && pane.footer.stringValue.hasPrefix("⌘↩"))
+    }
+
+    /// A look that failed is not made again by itself: it would ask for the
+    /// password each time, or have a wrong one refused until the login is locked.
+    @Test func aLookThatFailedWaitsForAnotherConnection() async {
+        let pane = restored(["connection": "t", "database": "other", "schema": "sales"])
+        let hint = pane.footer.stringValue
+        log.isDown = true
+        pane.viewDidAttach()
+        await wait { !pane.isCheckingPlace }
+        for _ in 0..<3 { pane.viewDidAttach() }
+        #expect(!pane.isCheckingPlace && log.connections == 1 && !pane.isPlaceMissing && pane.footer.stringValue == hint)
+        // A run that is refused in the same way is no reason, either.
+        await run("q", in: pane)
+        #expect(!pane.isCheckingPlace && log.connections == 2)
+        // The connection is corrected.
+        log.isDown = false
+        store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "app", "host": "right"]))
+        pane.viewDidAttach()
+        await wait { pane.schemaPicker.itemTitles == ["public", "sales"] }
+        #expect(log.connections == 3)
+        pane.viewDidAttach()
+        #expect(!pane.isCheckingPlace)
+    }
+
+    /// Refused, and the list is not to be had.
+    @Test func withoutTheServersListNothingIsMarked() async {
+        log.gone = ["other"]
+        log.listingError = DatabaseError(kind: .query, message: "denied")
+        let pane = restored(["connection": "t", "database": "other"])
+        pane.viewDidAttach()
+        await wait { !pane.isCheckingPlace }
+        #expect(!pane.isPlaceMissing && log.opens == ["other", "app"])
+    }
+
+    @Test func anAnswerFromBeforeTheConnectionWasEditedIsDropped() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other"])
+        pane.viewDidAttach()
+        store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "app", "host": "right"]))
+        await wait { !pane.isCheckingPlace }
+        #expect(!pane.isPlaceMissing)
+        pane.viewDidAttach()
+        await wait { pane.isPlaceMissing }
+    }
+
+    /// The login may be allowed only one connection.
+    @Test func aRunTakesThePlaceOfALook() async {
+        // Without a catalog, no names are read after the run.
+        store.save(SavedConnection(id: "b", name: "Bare", driver: "bare", values: ["db": "app"]))
+        let pane = restored(["connection": "b", "database": "other"])
+        pane.viewDidAttach()
+        #expect(pane.isCheckingPlace)
+        await run("q", in: pane)
+        #expect(log.opens == ["other"] && log.runs == ["q @ other.public"] && !pane.isCheckingPlace)
+        pane.terminate()
+    }
+
+    /// A run that finds the database gone says so in the bar, too.
+    @Test func aRunThatIsRefusedTheDatabaseHasTheTabLook() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other"])
+        pane.viewDidAttach()
+        await run("q", in: pane)
+        await wait { pane.isPlaceMissing }
+        #expect(log.opens == ["other", "other", "app"] && log.runs.isEmpty)
+    }
+
+    /// To connect to a paused Azure database wakes it.
+    @Test func aDatabaseTheServerListsIsNotConnectedTo() async {
+        let store = ConnectionStore(
+            registry: DriverRegistry([
+                FakeServer(id: "own", capabilities: DriverCapabilities(canSetSchema: false), log: log, serverDatabase: "master")
+            ]), secrets: NoSecrets(), fileURL: folder.appendingPathComponent("own.json"))
+        store.save(SavedConnection(id: "o", name: "Own", driver: "own", values: ["db": "app"]))
+        func look(at database: String) async -> QueryPane {
+            let pane = QueryPane(
+                settings: ["connection": "o", "database": database], appearance: Appearance(), connections: store, checksPlace: true)
+            pane.viewDidAttach()
+            await wait { !pane.isCheckingPlace }
+            return pane
+        }
+        #expect(await !look(at: "other").isPlaceMissing)
+        #expect(log.opens == ["master"])
+        // The list can leave out one that is there.
+        #expect(await !look(at: "hidden").isPlaceMissing)
+        #expect(log.opens == ["master", "master", "hidden"])
+        log.gone = ["other"]
+        #expect(await look(at: "other").isPlaceMissing)
+    }
+
+    /// The answer is about where the tab was.
+    @Test func aTabThatMovedMeanwhileIsNotMarked() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other"])
+        pane.viewDidAttach()
+        pane.choose(database: "app")
+        await settle(pane)
+        await wait { pane.schemaPicker.titleOfSelectedItem == "public" }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(!pane.isPlaceMissing && pane.databasePicker.titleOfSelectedItem == "app")
+    }
+
+    @Test func onlyATabFromBeforeIsChecked() async {
+        let new = pane(["connection": "t", "database": "other"])
+        new.viewDidAttach()
+        let nowhere = restored(["connection": "t"])
+        nowhere.viewDidAttach()
+        #expect(!new.isCheckingPlace && !nowhere.isCheckingPlace && log.connections == 0)
+    }
+
+    /// The tab the app starts on is looked at without a click, and the others wait for theirs.
+    @Test func atLaunchOnlyTheTabThatShowsIsChecked() throws {
+        let app = AppDelegate()
+        // Nothing listens there.
+        app.connections.save(
+            SavedConnection(id: "p", name: "P", driver: "postgres", values: ["host": "127.0.0.1", "port": "1", "dbname": "app"]))
+        let (shown, behind) = (PaneID(), PaneID())
+        var layout = WindowLayout()
+        layout.insert(Tab(pane: behind))
+        layout.insert(Tab(pane: shown))
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        let settings = ["connection": "p", "database": "other", "text": "q"]
+        #expect(controller.restore(
+            SavedState.Window(
+                frame: .init(x: 0, y: 0, width: 800, height: 600), layout: layout,
+                panes: [shown, behind].map { SavedState.Pane(id: $0, directory: nil, kind: QueryPane.kind, settings: settings) })))
+        let first = try #require(controller.panes[shown] as? QueryPane)
+        let second = try #require(controller.panes[behind] as? QueryPane)
+        #expect(first.isCheckingPlace && !second.isCheckingPlace)
+        controller.selectTab(offset: 1)
+        #expect(second.isCheckingPlace)
     }
 }

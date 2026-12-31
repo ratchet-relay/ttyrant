@@ -461,15 +461,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // Only a row that can be seen.
         let place = layout.isShowing(Self.connectionsPanel) ? connectionsModel.selectedPlace : nil
         let isInTree = place != nil && keyboardPanels[Self.connectionsPanel]?.hasKeyboard == true
-        if !isInTree, let settings = (activePane as? QueryPane)?.settingsForAnotherTab { return openQueryTab(settings) }
+        if !isInTree, let pane = activePane as? QueryPane, let settings = pane.settingsForAnotherTab {
+            return openQueryTab(settings, checksPlace: pane.isPlaceMissing)
+        }
         if let place { return newQueryTab(connection: place.connection, database: place.database, schema: place.schema) }
         return newQueryTab()
     }
 
     @discardableResult
-    private func openQueryTab(_ settings: [String: String], runs: Bool = false) -> QueryPane {
+    private func openQueryTab(_ settings: [String: String], runs: Bool = false, checksPlace: Bool = false) -> QueryPane {
         let id = PaneID()
-        let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
+        let pane = QueryPane(
+            settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections, checksPlace: checksPlace)
         panes[id] = pane
         wire(pane, id)
         jump { layout.insert(Tab(pane: id)) }
@@ -498,7 +501,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             var settings = ["connection": query.connection, "text": text, QueryPane.uneditedKey: "true"]
             if !query.database.isEmpty { settings["database"] = query.database }
             settings["schema"] = store.queries.schema(of: query)
-            return openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 })
+            return openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 }, checksPlace: true)
         } catch {
             queryPrompts.failed("“\(query.name)” could not be opened.", error.localizedDescription)
             store.queries.reload()
@@ -1552,7 +1555,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if was?.kind == QueryPane.kind {
             return QueryPane(
                 settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
-                connections: app?.connections)
+                connections: app?.connections, checksPlace: true)
         }
         if was?.kind == TableDesignPane.kind,
             let design = TableDesignPane(
