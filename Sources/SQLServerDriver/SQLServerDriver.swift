@@ -44,7 +44,7 @@ public struct SQLServerDriver: DatabaseDriver {
     public var dialect: SQLDialect { .sqlServer }
     public var capabilities: DriverCapabilities {
         DriverCapabilities(
-            hasTransactionalDDL: true, canDisableTriggers: true, hasTriggerComments: true,
+            replaceableKinds: [.view], hasTransactionalDDL: true, canDisableTriggers: true, hasTriggerComments: true, canEditRoutines: true,
             databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
     }
     public var urlSchemes: [String] { ["sqlserver", "mssql"] }

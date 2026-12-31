@@ -705,7 +705,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                     ViewTab(
                         name: view.name, database: database, schema: view.schema,
                         isMaterialized: view.kind == .materializedView, definition: definition),
-                    text: SQLFormatter.format(definition.query, dialect: driver.dialect), on: connection)
+                    text: definition.text(driver.dialect), on: connection)
             } catch {
                 Confirm.tell("Could not read the view “\(view.name)”.", detail: ConnectionStore.describe(error))
             }

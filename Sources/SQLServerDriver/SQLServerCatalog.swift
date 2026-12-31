@@ -253,6 +253,33 @@ extension SQLServerConnection {
 
     // MARK: Definitions
 
+    /// A view, a function or a procedure as the catalog has it, and its parameters. Throws for one without a definition to show.
+    func module(_ object: CatalogObject) async throws -> (module: Record, parameters: [Record]) {
+        guard Self.kinds.values.contains(object.kind) else { throw DatabaseError(kind: .query, message: "SQL Server has no \(object.kind.rawValue)s.") }
+        let results = try await read(
+            Self.finding(object) + """
+                select o.name, s.name schema_name, m.definition, m.uses_ansi_nulls, m.uses_quoted_identifier,
+                       objectproperty(@id, 'IsEncrypted') is_encrypted, (select count(*) from sys.crypt_properties where class = 1 and major_id = @id) signatures, case when o.type in ('PC', 'FS', 'FT') then 1 else 0 end is_assembly, \(Self.comment(1, "@id"))
+                from sys.all_objects o join sys.schemas s on s.schema_id = o.schema_id left join sys.all_sql_modules m on m.object_id = o.object_id
+                where o.object_id = @id;
+                select p.name, \(Self.comment(2, "@id", "p.parameter_id")) from sys.all_parameters p where p.object_id = @id and p.parameter_id > 0 order by p.parameter_id;
+                """
+        ).map(Self.records)
+        guard results.count == 2 else { throw Self.unreadable }
+        guard let module = results[0].first else { throw Self.missing(object) }
+        guard module["definition"] != nil else {
+            let reason =
+                module["is_assembly"] == "1"
+                ? "is code of an assembly, and has no SQL to show" : module["is_encrypted"] == "1" ? "is encrypted: the server does not give its definition"
+                : "has a definition this login may not see"
+            throw DatabaseError(kind: .query, message: "\(module["name"] ?? object.name) \(reason).")
+        }
+        return (module, results[1])
+    }
+
+    /// The words a `CREATE` statement has for a kind.
+    static func words(for kind: CatalogObject.Kind) -> Set<String> { kind == .procedure ? ["PROC", "PROCEDURE"] : [kind.rawValue.uppercased()] }
+
     /// What makes an object again. A table comes with its keys, checks, indexes, triggers and comments. What a table refers to, such as
     /// other tables, types and filegroups, must be there. Not written: owners, permissions, extended properties other than comments,
     /// statistics, change tracking and the order of its triggers; and, with a comment that says so, what `SQLServerTableWriter.leftOut` has.
@@ -264,32 +291,15 @@ extension SQLServerConnection {
             }
             return SQLServerTableWriter(parts).script
         }
-        guard Self.kinds.values.contains(object.kind) else { throw DatabaseError(kind: .query, message: "SQL Server has no \(object.kind.rawValue)s.") }
-        let results = try await read(
-            Self.finding(object) + """
-                select o.name, s.name schema_name, m.definition, m.uses_ansi_nulls, m.uses_quoted_identifier,
-                       objectproperty(@id, 'IsEncrypted') is_encrypted, case when o.type in ('PC', 'FS', 'FT') then 1 else 0 end is_assembly, \(Self.comment(1, "@id"))
-                from sys.all_objects o join sys.schemas s on s.schema_id = o.schema_id left join sys.all_sql_modules m on m.object_id = o.object_id
-                where o.object_id = @id;
-                select p.name, \(Self.comment(2, "@id", "p.parameter_id")) from sys.all_parameters p where p.object_id = @id and p.parameter_id > 0 order by p.parameter_id;
-                """
-        ).map(Self.records)
-        guard results.count == 2 else { throw Self.unreadable }
-        guard let module = results[0].first, let schema = module["schema_name"], let name = module["name"] else { throw Self.missing(object) }
-        guard let definition = module["definition"] else {
-            let reason =
-                module["is_assembly"] == "1"
-                ? "is code of an assembly, and has no SQL to show" : module["is_encrypted"] == "1" ? "is encrypted: the server does not give its definition"
-                : "has a definition this login may not see"
-            throw DatabaseError(kind: .query, message: "\(name) \(reason).")
-        }
+        let (module, parameters) = try await self.module(object)
+        let (schema, name, definition) = (module["schema_name"] ?? "", module["name"] ?? "", module["definition"] ?? "")
         var script = SQLServerScript()
         let word = object.kind.rawValue.uppercased()
-        let renamed = SQLServerScript.renamed(definition, to: (schema, name), kinds: object.kind == .procedure ? ["PROC", "PROCEDURE"] : [word])
+        let renamed = SQLServerScript.renamed(definition, to: (schema, name), kinds: Self.words(for: object.kind))
         if renamed == nil { script.add(note: SQLServerScript.unrenamed(name)) }
         script.add(module: renamed ?? definition, module)
         script.add(comment: module["comment"], on: [("SCHEMA", schema), (word, name)])
-        for parameter in results[1] { script.add(comment: parameter["comment"], on: [("SCHEMA", schema), (word, name), ("PARAMETER", parameter["name"] ?? "")]) }
+        for parameter in parameters { script.add(comment: parameter["comment"], on: [("SCHEMA", schema), (word, name), ("PARAMETER", parameter["name"] ?? "")]) }
         if object.kind == .view {
             let writer = SQLServerTableWriter(try await parts(of: object))
             writer.addRest(to: &script)

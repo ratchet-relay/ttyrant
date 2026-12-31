@@ -313,10 +313,7 @@ final class RoutineModel {
         if !driver.hasSchemas { routine.schema = nil }
         let review = TableDesignReview(
             name: made.name, place: whereItIs, isNew: true,
-            script: TableScript(
-                statements: [text.withoutLastSemicolon], isAtomic: driver.capabilities.hasTransactionalDDL,
-                start: driver.dialect.transactionStart),
-            warnings: [], noun: made.kind.rawValue)
+            script: driver.script(creatingRoutine: text), warnings: [], noun: made.kind.rawValue)
         /// The arguments of those that had the name already.
         var before: Set<String> = []
         review.perform = { willSend in

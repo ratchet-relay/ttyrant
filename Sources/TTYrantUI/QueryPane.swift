@@ -1723,7 +1723,8 @@ final class QueryPane: NSObject, Pane {
         let model = ViewSaveModel(
             tab: viewTab, connection: savedConnectionID,
             database: isNew ? (driver.databaseField == nil ? nil : knownDatabase) : viewTab.database,
-            schema: isNew ? schema ?? sessionSchema : viewTab.schema, query: query, text: editor.string,
+            schema: isNew ? schema ?? (driver.capabilities.canSetSchema ? nil : viewTab.schema) ?? sessionSchema : viewTab.schema,
+            query: query, text: editor.string,
             savedText: unedited ?? "", driver: driver, store: connections)
         viewSheet = DialogSheet.show(
             ViewSaveSheet(model: model), titled: isNew ? "New View" : "Save View", on: window)
@@ -1732,6 +1733,14 @@ final class QueryPane: NSObject, Pane {
             self?.viewSheet = nil
         }
         model.onSaved = { [weak self] in self?.viewWasSaved($0) }
+        let version = editor.version
+        model.onFailed = { [weak self] error in
+            guard let self, editor.version == version, let position = error.position,
+                let mark = QueryText.mark(position, of: query, in: editor.string)
+            else { return }
+            editor.setProblems([CodeProblem(range: mark, message: error.message, version: version)], from: Self.running)
+            editor.scrollRangeToVisible(mark)
+        }
         model.readIfNeeded()
     }
 
@@ -1768,7 +1777,7 @@ final class QueryPane: NSObject, Pane {
             // Typed in meanwhile: that is not to be lost unasked.
             case .success where editor.string != before: say("You changed the query meanwhile, so it was left as it is.")
             case .success(let definition):
-                let text = SQLFormatter.format(definition.query, dialect: driver.dialect)
+                let text = definition.text(driver.dialect)
                 clearProblem()
                 self.viewTab?.definition = definition
                 unedited = text

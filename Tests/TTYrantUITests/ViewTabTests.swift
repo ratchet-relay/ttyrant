@@ -22,13 +22,16 @@ private struct ViewServer: DatabaseDriver {
         var open = 0
         var failure: DatabaseError?
         var waits = false
+        var canSetSchema = true
     }
     let id = "views"
     let name = "Views"
     let dialect = SQLDialect(keywords: ["create", "select"])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
-    let capabilities = DriverCapabilities(replaceableKinds: [.view])
+    var capabilities: DriverCapabilities {
+        DriverCapabilities(replaceableKinds: [.view], canSetSchema: state.withLock(\.canSetSchema))
+    }
     let state = OSAllocatedUnfairLock(initialState: State())
 
     func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -204,6 +207,57 @@ private struct ViewServer: DatabaseDriver {
         #expect(model.phase == .stopping && closed == 0)
         await waitFor { closed == 1 }
         #expect(ran.isEmpty)
+    }
+
+    /// The database counts from the start of the statement, and the user sees only the query.
+    @Test func anErrorIsMarkedInTheQuery() async throws {
+        defer { controller.window?.close() }
+        controller.editView("s", database: "app", late)
+        await waitFor { controller.activePane is QueryPane }
+        let pane = try #require(controller.activePane as? QueryPane)
+        let editor = try #require(pane.keyView as? CodeTextView)
+        type("-- all\nSELECT 1, nope", in: pane)
+        for (statement, marked) in [("nope", ["nope"]), ("CHECKED", [])] as [(String, [String])] {
+            let sql = "REPLACE\n-- all\nSELECT 1, nope\nCHECKED\n;\n"
+            let position = sql.unicodeScalars.distance(from: sql.startIndex, to: try #require(sql.range(of: statement)).lowerBound) + 1
+            server.state.withLock { $0.failure = DatabaseError(kind: .query, message: "Invalid", position: position) }
+            editor.setProblems([], from: "run")
+            controller.saveActiveQuery()
+            let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+            await waitFor { model.canSave }
+            model.save()
+            await waitFor { model.failure == "Invalid" }
+            #expect(editor.problems.shown.map { (editor.string as NSString).substring(with: $0.range) } == marked)
+            model.cancel()
+        }
+    }
+
+    @Test func aViewAsItsAuthorWroteItIsNotFormatted() {
+        #expect(ViewDefinition(head: "", query: "select  a\n  from t", isAsWritten: true).text(.sqlServer) == "select  a\n  from t")
+        #expect(ViewDefinition(head: "", query: "select a from t").text(.sqlServer) != "select a from t")
+    }
+
+    /// What goes around it is saved with the tab, and a tab of an older version has none.
+    @Test func aDefinitionIsSavedWhole() throws {
+        let definition = ViewDefinition(head: "H", query: "q", opening: "BEGIN;\nGO\n", closing: "GO\nCOMMIT;\n")
+        #expect(definition.statement(with: "x") == "BEGIN;\nGO\nH\nx\n;\nGO\nCOMMIT;\n")
+        #expect(try JSONDecoder().decode(ViewDefinition.self, from: JSONEncoder().encode(definition)) == definition)
+        #expect(try JSONDecoder().decode(ViewDefinition.self, from: Data(#"{"head":"H","query":"q","tail":""}"#.utf8)).opening == nil)
+    }
+
+    /// It cannot change a session's schema, and says so with an error. The view still goes where New View was chosen.
+    @Test func aServerWithAFixedSchemaIsNotAskedToChangeIt() async throws {
+        defer { controller.window?.close() }
+        server.state.withLock { $0.canSetSchema = false }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        controller.saveActiveQuery()
+        let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+        model.name = "late"
+        model.save()
+        await waitFor { pane.title == "late" }
+        #expect(ran == ["CREATE VIEW shop.late AS\nselect 1\n;\n"] && server.state.withLock(\.schemas).isEmpty)
     }
 
     // MARK: The tab

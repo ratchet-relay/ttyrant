@@ -51,6 +51,11 @@ struct ViewTab: Codable, Equatable {
     }
 }
 
+extension ViewDefinition {
+    /// The query as a tab shows it.
+    func text(_ dialect: SQLDialect) -> String { isAsWritten == true ? query : SQLFormatter.format(query, dialect: dialect) }
+}
+
 extension QueryText {
     /// The one query a view can be made of, without the semicolon after it.
     static func viewQuery(_ text: String, dialect: SQLDialect) throws -> String {
