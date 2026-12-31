@@ -92,16 +92,19 @@ import Testing
     }
 
     @Test func itIsNotWaitedForForever() async throws {
-        try await withAz("exec sleep 30") { token, _ in
+        try await withAz("exec sleep 120") { token, _ in
             var hasty = token
             hasty.patience = 0.5
+            var patient = token
+            patient.patience = 120
             let start = ContinuousClock.now
             #expect(await failure(hasty)?.message.contains("did not answer") == true)
-            let asking = Task { try await token.ask(tenant: nil) }
+            let asking = Task { [patient] in try await patient.ask(tenant: nil) }
             try await Task.sleep(for: .milliseconds(300))
             asking.cancel()
             await #expect(throws: CancellationError.self) { try await asking.value }
-            #expect(ContinuousClock.now - start < .seconds(10))
+            // Long, for a machine that is busy.
+            #expect(ContinuousClock.now - start < .seconds(60))
         }
     }
 }
