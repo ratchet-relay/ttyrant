@@ -21,6 +21,10 @@ import Testing
         }
     }
 
+    private func textView(in view: NSView) -> NSTextView? {
+        view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
+    }
+
     /// The review's box is typed in as soon as it opens; the others wait for a click.
     @Test(arguments: [true, false]) func itHasTheKeyboardAtOnceOnlyWhenAsked(takesFocus: Bool) async throws {
         _ = NSApplication.shared
@@ -33,7 +37,12 @@ import Testing
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
         page.isWriting = true
-        for _ in 0..<30 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await waitUntil { window.contentView.flatMap(textView) != nil })
+        if takesFocus {
+            await waitUntil { window.firstResponder is NSTextView }
+        } else {
+            try await Task.sleep(for: .milliseconds(300))
+        }
         #expect((window.firstResponder is NSTextView) == takesFocus)
     }
 
@@ -49,19 +58,22 @@ import Testing
                 .frame(width: 300, height: 100))
         window.orderBack(nil)
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
-        func textView(in view: NSView) -> NSTextView? {
-            view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
-        }
+        await waitUntil { window.contentView.flatMap(textView) != nil }
         let text = try #require(window.contentView.flatMap(textView))
         window.makeFirstResponder(text)
-        try await Task.sleep(for: .milliseconds(100))
-        for (flags, expected) in [(NSEvent.ModifierFlags(), 0), (.command, 1)] {
+        func pressReturn(_ flags: NSEvent.ModifierFlags) throws {
             let event = try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
             window.sendEvent(event)
-            #expect(submits == expected)
         }
+        // Until the box knows that it has the keyboard, it hears of no key. So this comes first, and again until it does.
+        try await waitUntil {
+            try pressReturn(.command)
+            return submits > 0
+        }
+        #expect(submits == 1)
+        try pressReturn([])
+        #expect(submits == 1)
     }
 }
