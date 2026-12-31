@@ -72,6 +72,9 @@ public protocol DatabaseDriver: Sendable {
     /// The statement that drops a database and all it holds.
     func statement(droppingDatabase name: String) -> String
 
+    /// The statements that make a new function or procedure.
+    func script(creatingRoutine definition: String) -> TableScript
+
     /// The statements that put an edited definition in the place of a function
     /// or a procedure there is.
     func script(changing routine: CatalogObject, to definition: String) -> TableScript
@@ -134,7 +137,8 @@ extension DatabaseDriver {
         "DROP DATABASE \(dialect.identifier(name))"
     }
 
-    public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+    public func script(changing routine: CatalogObject, to definition: String) -> TableScript { script(creatingRoutine: definition) }
+    public func script(creatingRoutine definition: String) -> TableScript {
         TableScript(
             statements: [definition.withoutLastSemicolon], isAtomic: capabilities.hasTransactionalDDL, start: dialect.transactionStart)
     }
@@ -153,10 +157,27 @@ extension DatabaseDriver {
     }
 }
 
+/// Who a connection is signed in as, where, and to what. The database is not
+/// in it, as a session can move to another.
+public struct ServerPlace: Equatable, Sendable {
+    /// `sa@127.0.0.1:1433`
+    public var login: String
+    /// `SQL Server 2025`
+    public var product: String
+
+    public init(login: String, product: String) {
+        self.login = login
+        self.product = product
+    }
+}
+
 /// One open connection. It runs one thing at a time, in the order asked.
 public protocol DatabaseConnection: Sendable {
     /// Where it is connected, in a line: who, where and to what server.
     var summary: String { get }
+
+    /// The same without the database, or nil for a driver that has only the line.
+    var place: ServerPlace? { get }
 
     /// Runs what was typed, which may be several statements, and gives a
     /// result for each one that ran. No result holds more than `rowLimit`
@@ -318,6 +339,7 @@ extension DatabaseConnection {
     }
     public func columnsRefusingValues(in table: String) async throws -> Set<String>? { nil }
     public var database: String? { nil }
+    public var place: ServerPlace? { nil }
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }
     public func isInTransaction() async -> Bool { false }

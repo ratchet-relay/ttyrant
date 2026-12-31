@@ -56,6 +56,10 @@ final class RoutineModel {
     /// The old one was dropped and the new one not made: the text here is
     /// all there is of it.
     private(set) var isHalfApplied = false
+    /// It was saved and could not be read back, as one the server encrypts: the text here may be all there is of it.
+    private(set) var isUnreadable = false
+    /// The definition that was last saved, as it was sent.
+    @ObservationIgnored private var sent = ""
     /// Why the review could not be shown, until something is edited.
     private(set) var problem: String?
 
@@ -110,7 +114,7 @@ final class RoutineModel {
     }
     /// `function` or `procedure`.
     var kind: String { place.routine.kind.rawValue }
-    var isEdited: Bool { phase == .ready && (isHalfApplied || text != (isNew ? template : original.sql)) }
+    var isEdited: Bool { phase == .ready && (isHalfApplied || isUnreadable || text != (isNew ? template : original.sql)) }
     /// A template can be saved as it is.
     var canReview: Bool { phase == .ready && (isNew || isEdited) }
 
@@ -237,11 +241,22 @@ final class RoutineModel {
         guard phase != .loading else { return }
         phase = .loading
         let (place, store) = (place, store)
+        // With overloads, whoever saved it has looked for that.
+        let looksForSignature = notice != nil && driver?.capabilities.hasOverloads == false
+        let ignoresCase = driver?.dialect.bareNamesKeepCase == true
         Task { [weak self] in
             do {
                 guard let store else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
                 let read = try await store.withConnection(place.connection, database: place.database) {
-                    try await $0.routine(place.routine)
+                    var routine = place.routine
+                    if looksForSignature {
+                        let signatures = try? await Self.signatures(of: place.routine, on: $0, ignoringCase: ignoresCase)
+                        if let signature = signatures?.first {
+                            routine.signature = signature
+                            self?.place.routine.signature = signature
+                        }
+                    }
+                    return try await $0.routine(routine)
                 }
                 guard let self else { return }
                 var notice = notice
@@ -253,21 +268,45 @@ final class RoutineModel {
                 }
                 original = read
                 text = read.sql
+                takeName(from: read.sql)
                 isHalfApplied = false
+                isUnreadable = false
                 problem = nil
                 phase = .ready
                 self.notice = notice
             } catch {
-                self?.phase = .failed(ConnectionStore.describe(error))
+                guard let self else { return }
+                if let notice {
+                    isHalfApplied = false
+                    isUnreadable = true
+                    phase = .ready
+                    self.notice = Notice(
+                        text: "\(notice.text) It could not be read back, so keep a copy of its text before you close this tab: "
+                            + ConnectionStore.describe(error), isWarning: true)
+                } else {
+                    phase = .failed(ConnectionStore.describe(error))
+                }
             }
             self?.onChange()
         }
     }
 
+    /// The database can have the name in another case than it was written in.
+    private func takeName(from sql: String) {
+        guard let read = driver?.dialect.routineCreated(by: sql), read.kind == place.routine.kind, isSame(read.name, place.routine.name) else { return }
+        place.routine.name = read.name
+        if let schema = read.schema, let own = place.routine.schema, isSame(schema, own) { place.routine.schema = schema }
+    }
+
+    /// Whether two names can be one. Where the case may not count, `prepare` asks the database.
+    private func isSame(_ one: String, _ other: String) -> Bool {
+        one == other || (driver?.dialect.bareNamesKeepCase == true && one.caseInsensitiveCompare(other) == .orderedSame)
+    }
+
     /// Back to what the database has, once the user agrees to lose the edits.
     func reload() {
         guard phase != .loading else { return }
-        if isHalfApplied {
+        if isHalfApplied || isUnreadable {
             guard confirm("The \(kind) “\(name)” is only here now. Discard it?", "Discard") else { return }
         } else if isEdited {
             guard confirm("Discard the changes to “\(name)”?", "Discard") else { return }
@@ -287,12 +326,12 @@ final class RoutineModel {
                 : "This has to be the CREATE \(kind.uppercased()) statement of “\(name)”."
         }
         let home = hasSchemas ? place.routine.schema : place.database
-        let isElsewhere = made.schema != nil && home != nil && made.schema != home
+        let isElsewhere = made.schema.flatMap { made in home.map { !isSame(made, $0) } } ?? false
         let other = [made.schema, made.name].compactMap { $0 }.joined(separator: ".")
         if isNew {
             return isElsewhere && !hasSchemas ? "This makes “\(other)”, in another database than this tab is on." : nil
         }
-        guard made.kind != place.routine.kind || made.name != name || isElsewhere else { return nil }
+        guard made.kind != place.routine.kind || !isSame(made.name, name) || isElsewhere else { return nil }
         return "This makes the \(made.kind.rawValue) “\(other)”, and this tab changes the \(kind) “\(name)”. "
             + "To make another, use New \(made.kind.rawValue.capitalized)… in the Connections panel."
     }
@@ -302,21 +341,20 @@ final class RoutineModel {
         guard canReview, let driver, let store else { return NSSound.beep() }
         mark = nil
         let made = driver.dialect.routineCreated(by: text)
-        problem = mismatch(made, hasSchemas: driver.hasSchemas)
+        problem = SQLScript.hasSeparator(text, dialect: driver.dialect)
+            ? "The definition has to be one batch. Take out the \(driver.dialect.batchSeparator?.uppercased() ?? "") lines."
+            : mismatch(made, hasSchemas: driver.hasSchemas)
         guard problem == nil, let made else { return }
         if isNew { create(made, driver, store) } else { change(driver, store) }
     }
 
     private func create(_ made: CatalogObject, _ driver: any DatabaseDriver, _ store: ConnectionStore) {
-        let place = place
+        let (place, text) = (place, text)
         var routine = made
         if !driver.hasSchemas { routine.schema = nil }
         let review = TableDesignReview(
             name: made.name, place: whereItIs, isNew: true,
-            script: TableScript(
-                statements: [text.withoutLastSemicolon], isAtomic: driver.capabilities.hasTransactionalDDL,
-                start: driver.dialect.transactionStart),
-            warnings: [], noun: made.kind.rawValue)
+            script: driver.script(creatingRoutine: text), warnings: [], noun: made.kind.rawValue)
         /// The arguments of those that had the name already.
         var before: Set<String> = []
         review.perform = { willSend in
@@ -327,8 +365,9 @@ final class RoutineModel {
                     before = try await Self.signatures(of: routine, on: connection)
                 })
         }
-        review.onFailed = { [weak self, text] in self?.show($0, of: review.script, in: text) }
+        review.onFailed = { [weak self] in self?.show($0, of: review.script, in: text) }
         review.onApplied = { [weak self] in
+            self?.sent = driver.script(changing: routine, to: text).statements.last ?? ""
             // Not to be made a second time while it is looked up.
             self?.phase = .loading
             Task { await self?.becomeEditor(of: routine, before: before) }
@@ -351,7 +390,8 @@ final class RoutineModel {
     }
 
     private func change(_ driver: any DatabaseDriver, _ store: ConnectionStore) {
-        let (place, original, text, wasGone) = (place, original, text, isHalfApplied)
+        let (place, original, text, wasGone) = (place, original, text, isHalfApplied || isUnreadable)
+        let lastSent = isUnreadable ? sent : nil
         let review = TableDesignReview(
             name: name, place: whereItIs, isNew: false, script: driver.script(changing: place.routine, to: text),
             warnings: wasGone ? [] : original.warnings, noun: kind)
@@ -362,6 +402,12 @@ final class RoutineModel {
             try await store.change(
                 place.connection, database: place.database, sql: review.script.sql, willSend: willSend,
                 check: { connection in
+                    // It may be readable by now. As it is written there, it can differ from what was sent in more than what somebody
+                    // changed: then the user has to look.
+                    if let lastSent, let now = try? await connection.routine(place.routine).sql,
+                        driver.script(changing: place.routine, to: now).statements.last != lastSent {
+                        throw TableDesignReview.Outdated()
+                    }
                     if !wasGone, try await connection.routine(place.routine).sql != original.sql {
                         throw TableDesignReview.Outdated()
                     }
@@ -382,6 +428,7 @@ final class RoutineModel {
         }
         review.onApplied = { [weak self] in
             guard let self else { return }
+            sent = review.script.statements.last ?? ""
             guard hasOverloads else { return load(saying: saved) }
             Task { await self.follow(from: before) }
         }
@@ -395,8 +442,12 @@ final class RoutineModel {
 
     /// Marks where the database points, if that is in the definition.
     private func show(_ error: DatabaseError, of script: TableScript, in text: String) {
-        guard let place = error.position.flatMap(script.statement), script.statements[place.index] == text.withoutLastSemicolon,
-            let range = QueryText.mark(place.position, of: script.statements[place.index], in: text)
+        // The definition is the last. A driver can send it with other words at its start.
+        let sent = text.withoutLastSemicolon
+        guard let place = error.position.flatMap(script.statement), place.index == script.statements.count - 1,
+            let position = DatabaseError(kind: .query, message: "", position: place.position)
+                .moved(from: script.statements[place.index], to: sent).position,
+            let range = QueryText.mark(position, of: sent, in: text)
         else { return }
         mark = .init(text: text, range: range, message: error.message)
     }
@@ -424,13 +475,16 @@ final class RoutineModel {
     }
 
     private static func signatures(
-        of routine: CatalogObject, on connection: any DatabaseConnection
+        of routine: CatalogObject, on connection: any DatabaseConnection, ignoringCase: Bool = false
     ) async throws -> Set<String> {
+        /// Those of the very name, and where there are none those in another case.
+        func named(_ name: String, _ nodes: [CatalogNode]) -> [CatalogNode] {
+            let exact = nodes.filter { $0.name == name }
+            return exact.isEmpty && ignoringCase ? nodes.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame } : exact
+        }
         let all = try await connection.catalog()
-        let nodes = routine.schema.map { schema in
-            all.first { $0.kind == "schema" && $0.name == schema }?.children ?? []
-        } ?? all
-        return Set(nodes.filter { $0.kind == routine.kind.rawValue && $0.name == routine.name }.compactMap(\.signature))
+        let nodes = routine.schema.map { named($0, all.filter { $0.kind == "schema" }).first?.children ?? [] } ?? all
+        return Set(named(routine.name, nodes.filter { $0.kind == routine.kind.rawValue }).compactMap(\.signature))
     }
 }
 

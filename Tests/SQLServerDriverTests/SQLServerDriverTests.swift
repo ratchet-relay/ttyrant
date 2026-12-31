@@ -142,6 +142,7 @@ struct SQLServerDriverTests {
     @Test(arguments: Servers.all) func aConnectionSaysWhereItIs(_ server: String) async throws {
         let connection = try await connect(server)
         #expect(connection.summary.hasPrefix("sa@\(server)/master, SQL Server 20"))
+        #expect(connection.place?.login == "sa@\(server)" && connection.place?.product.hasPrefix("SQL Server 20") == true)
         #expect(connection.database == "master")
         #expect(try await connection.databases().contains("tempdb"))
         _ = try await connection.run("use tempdb", rowLimit: 1)

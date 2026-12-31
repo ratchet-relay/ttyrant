@@ -44,7 +44,7 @@ public struct SQLServerDriver: DatabaseDriver {
     public var dialect: SQLDialect { .sqlServer }
     public var capabilities: DriverCapabilities {
         DriverCapabilities(
-            hasTransactionalDDL: true, canDesignTables: true,
+            replaceableKinds: [.view], hasTransactionalDDL: true, canDesignTables: true,
             identityTypes: ["tinyint", "smallint", "int", "bigint", "decimal", "numeric"],
             collatedTypes: ["char", "varchar", "nchar", "nvarchar", "text", "ntext"],
             columnTypes: [
@@ -65,7 +65,7 @@ public struct SQLServerDriver: DatabaseDriver {
             typesWithDecimals: ["decimal", "numeric"], foreignKeyActions: ["NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"],
             indexMethods: ["nonclustered", "clustered", "nonclustered columnstore"], orderedIndexMethods: ["nonclustered", "clustered"],
             // It refuses a value too, but for a session that asks to give one.
-            hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, maintenance: Self.maintenance,
+            hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, canEditRoutines: true, maintenance: Self.maintenance,
             databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
     }
 

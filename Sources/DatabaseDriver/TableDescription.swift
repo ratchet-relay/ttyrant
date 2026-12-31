@@ -483,6 +483,11 @@ public struct ViewDefinition: Codable, Equatable, Sendable {
     public var tail: String
     /// For one that no statement can replace, as a materialized view.
     public var recreation: Recreation?
+    /// What is run before and after the statement, such as what gives a view its indexes back, all in one transaction.
+    public var opening: String?
+    public var closing: String?
+    /// Whether the query is as its author wrote it, and not as the server writes one: it is then shown as it is.
+    public var isAsWritten: Bool?
 
     /// What goes around the statement that makes it, all in one transaction.
     public struct Recreation: Codable, Equatable, Sendable {
@@ -496,17 +501,23 @@ public struct ViewDefinition: Codable, Equatable, Sendable {
         }
     }
 
-    public init(head: String, query: String, tail: String = "", recreation: Recreation? = nil) {
+    public init(
+        head: String, query: String, tail: String = "", recreation: Recreation? = nil, opening: String? = nil, closing: String? = nil,
+        isAsWritten: Bool? = nil
+    ) {
         self.head = head
         self.query = query
         self.tail = tail
         self.recreation = recreation
+        self.opening = opening
+        self.closing = closing
+        self.isAsWritten = isAsWritten
     }
 
     /// The statement with another query in it. The query may end in a line
     /// comment, so what follows is on a line of its own.
     public func statement(with query: String) -> String {
-        let create = [head, query, tail].filter { !$0.isEmpty }.joined(separator: "\n") + "\n;\n"
+        let create = (opening ?? "") + [head, query, tail].filter { !$0.isEmpty }.joined(separator: "\n") + "\n;\n" + (closing ?? "")
         guard let recreation else { return create }
         return "BEGIN;\n\(recreation.drop);\n" + create + recreation.restore.map { $0 + ";\n" }.joined() + "COMMIT;\n"
     }

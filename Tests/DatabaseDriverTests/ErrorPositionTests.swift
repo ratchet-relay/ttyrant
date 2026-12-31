@@ -27,6 +27,12 @@ import Testing
         if isAtomic { #expect(script.statement(at: 2) == nil) }
     }
 
+    @Test func aStatementThatIsAtomicByItselfHasNothingAroundIt() throws {
+        let script = TableScript(statements: ["CREATE it"], isAtomic: true, start: "")
+        #expect(script.sql == "CREATE it;\n" && script.position(3, inStatement: 0) == 3)
+        #expect(try #require(script.statement(at: 3)) == (0, 3))
+    }
+
     @Test func anErrorMovesToTheStatementItStandsFor() {
         func moved(_ position: Int?) -> Int? {
             DatabaseError(kind: .query, message: "", position: position)
