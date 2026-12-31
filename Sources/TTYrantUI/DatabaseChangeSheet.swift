@@ -187,9 +187,8 @@ struct DatabaseChangeSheet: View {
                 if model.hasNoChoices { DialogNote("The server's choices could not be read.") }
             }
             // Its line is kept while there is nothing to show.
-            Text(model.sql ?? " ")
+            CodeText(sql: model.sql ?? " ", dialect: model.driver.dialect)
                 .font(.system(.callout, design: .monospaced))
-                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { nameHasFocus = true }

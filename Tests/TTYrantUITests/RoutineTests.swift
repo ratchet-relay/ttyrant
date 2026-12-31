@@ -253,7 +253,7 @@ private final class FieldWindow: NSWindow {
 
     /// A comment or a string that began lines before still colors a line.
     @Test func theChangesAreColoredByLine() {
-        let tokens = RoutineChanges.tokens("select 1\n/* a\nb */ select", SQLDialect(keywords: ["select"]))
+        let tokens = DefinitionChanges.tokens("select 1\n/* a\nb */ select", SQLDialect(keywords: ["select"]))
         #expect(tokens[1] == [
             .init(kind: .keyword, range: NSRange(location: 0, length: 6)), .init(kind: .number, range: NSRange(location: 7, length: 1)),
         ])

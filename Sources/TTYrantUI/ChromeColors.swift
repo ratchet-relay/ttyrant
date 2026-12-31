@@ -18,6 +18,8 @@ final class ChromeColors {
     private(set) var panel = NSColor.black
     /// Whether the panels are light: system parts in them turn light too.
     private(set) var isLight = false
+    /// What code is colored with in the dialogs.
+    private(set) var code = CodeColors(Theme.standard.dark, on: .panel)
     /// Every part on every background, worked out once for a theme: rows ask often.
     private var parts: [ThemeSurface: [ThemePart: PartColor]] = [:]
     @ObservationIgnored private var colors: Theme.Colors?
@@ -49,6 +51,7 @@ final class ChromeColors {
             for part in ThemePart.allCases { parts[surface, default: [:]][part] = colors.drawnColor(of: part, on: surface) }
         }
         self.parts = parts
+        code = CodeColors(colors, on: .panel)
         rows = [:]
         readSystemAccent()
     }

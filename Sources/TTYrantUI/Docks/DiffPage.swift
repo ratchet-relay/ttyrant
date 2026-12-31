@@ -116,8 +116,9 @@ struct CodeColors: Equatable {
     /// The colors are made for the terminal's background. On a surface that is
     /// light when that one is dark, or the other way around, they are moved as
     /// far as it takes to read there.
-    init(_ appearance: Appearance, on surface: ThemeSurface = .center) {
-        let theme = appearance.colors
+    init(_ appearance: Appearance, on surface: ThemeSurface = .center) { self.init(appearance.colors, on: surface) }
+
+    init(_ theme: Theme.Colors, on surface: ThemeSurface) {
         let background = theme.background(of: surface)
         let isTurnedOver = background.isLight != theme.background(of: .center).isLight
         let ink = background.isLight ? RGB(red: 0, green: 0, blue: 0) : RGB(red: 255, green: 255, blue: 255)
@@ -272,35 +273,7 @@ struct DiffLineRow: View {
     private var code: AttributedString {
         guard !line.text.isEmpty else { return AttributedString(" ") }
         guard let tokens, !tokens.isEmpty else { return AttributedString(line.text) }
-        let text = line.text
-        let length = text.utf16.count
-        var result = AttributedString()
-        var position = 0
-        func piece(_ start: Int, _ end: Int) -> AttributedString {
-            let from = String.Index(utf16Offset: start, in: text)
-            let to = String.Index(utf16Offset: end, in: text)
-            return AttributedString(String(text[from..<to]))
-        }
-        for token in tokens {
-            let start = max(token.range.location, position)
-            let end = min(token.range.location + token.range.length, length)
-            guard start < end else { continue }
-            if start > position { result += piece(position, start) }
-            var colored = piece(start, end)
-            colored.foregroundColor = colors.color(token.kind)
-            if let style = colors.styles[token.kind] {
-                var intent: InlinePresentationIntent = []
-                if style.contains(.italic) { intent.insert(.emphasized) }
-                if style.contains(.bold) { intent.insert(.stronglyEmphasized) }
-                if !intent.isEmpty { colored.inlinePresentationIntent = intent }
-                if style.contains(.underline) { colored.underlineStyle = .single }
-                if style.contains(.strikethrough) { colored.strikethroughStyle = .single }
-            }
-            result += colored
-            position = end
-        }
-        if position < length { result += piece(position, length) }
-        return result
+        return CodeText.colored(line.text, tokens, colors)
     }
 
     var body: some View {

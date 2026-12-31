@@ -354,7 +354,7 @@ final class RoutineModel {
         if !driver.hasSchemas { routine.schema = nil }
         let review = TableDesignReview(
             name: made.name, place: whereItIs, isNew: true,
-            script: driver.script(creatingRoutine: text), warnings: [], noun: made.kind.rawValue)
+            script: driver.script(creatingRoutine: text), warnings: [], noun: made.kind.rawValue, dialect: driver.dialect)
         /// The arguments of those that had the name already.
         var before: Set<String> = []
         review.perform = { willSend in
@@ -394,7 +394,7 @@ final class RoutineModel {
         let lastSent = isUnreadable ? sent : nil
         let review = TableDesignReview(
             name: name, place: whereItIs, isNew: false, script: driver.script(changing: place.routine, to: text),
-            warnings: wasGone ? [] : original.warnings, noun: kind)
+            warnings: wasGone ? [] : original.warnings, noun: kind, dialect: driver.dialect)
         let hasOverloads = driver.capabilities.hasOverloads
         /// The arguments of every one of this name, before and after.
         var before: Set<String> = []
@@ -703,7 +703,7 @@ private struct RoutineChangesHalf: View {
     let model: RoutineModel
 
     var body: some View {
-        RoutineChanges(
+        DefinitionChanges(
             original: model.original.sql, text: model.text, dialect: model.driver?.dialect,
             font: model.font, codeFont: model.codeFont, textColor: model.textColor, background: model.background,
             sqlColors: model.sqlColors)
@@ -711,7 +711,7 @@ private struct RoutineChangesHalf: View {
 }
 
 /// What saving a definition would change, as it is typed.
-struct RoutineChanges: View {
+struct DefinitionChanges: View {
     /// What the database has.
     let original: String
     let text: String

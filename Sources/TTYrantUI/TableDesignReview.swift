@@ -30,6 +30,7 @@ final class TableDesignReview {
     let warnings: [String]
     /// What is changed, in a word.
     let noun: String
+    let dialect: SQLDialect?
     private(set) var phase = Phase.asking
     private(set) var failure: String?
     /// What the database said was wrong with the statements, while that is shown.
@@ -44,14 +45,18 @@ final class TableDesignReview {
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    init(name: String, place: String, isNew: Bool, script: TableScript, warnings: [String], noun: String = "table") {
+    init(name: String, place: String, isNew: Bool, script: TableScript, warnings: [String], noun: String = "table", dialect: SQLDialect?) {
         self.name = name
         self.place = place
         self.isNew = isNew
         self.script = script
         self.warnings = warnings
         self.noun = noun
+        self.dialect = dialect
     }
+
+    /// A table's is a script of statements; a routine is one thing that is saved.
+    var action: String { noun == "table" ? "Run" : "Save" }
 
     func run() {
         guard phase == .asking else { return }
@@ -132,15 +137,7 @@ struct TableDesignReviewSheet: View {
                 .foregroundStyle(Color.part(.warning))
                 .fixedSize(horizontal: false, vertical: true)
             }
-            ScrollView {
-                Text(model.script.sql)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-            }
-            .frame(height: 260)
-            .background(Color.part(.card), in: RoundedRectangle(cornerRadius: 6))
+            DialogSQL(sql: model.script.sql, dialect: model.dialect)
             Text(
                 model.script.isAtomic
                     ? "It runs in one transaction: all of it is done, or none."
@@ -163,7 +160,7 @@ struct TableDesignReviewSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.phase == .stopping)
                 if model.phase != .halfApplied {
-                    Button("Run") { model.run() }
+                    Button(model.action) { model.run() }
                         .accentButton()
                         .keyboardShortcut(.defaultAction)
                         .disabled(model.phase != .asking)

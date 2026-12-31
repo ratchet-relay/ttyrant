@@ -115,7 +115,7 @@ enum LinkDialog {
         let alert = alert(
             "Run this command from a link?",
             detail: "Any web page can make such a link. Run the command only if you know what it does.",
-            text: command, note: "In \(folder)", buttons: ["Type It in a New Tab", "Run"])
+            text: command, isCommand: true, note: "In \(folder)", buttons: ["Type It in a New Tab", "Run"])
         return switch alert.runModal() {
         case .alertSecondButtonReturn: .type
         case .alertThirdButtonReturn: .run
@@ -123,7 +123,9 @@ enum LinkDialog {
         }
     }
 
-    static func alert(_ message: String, detail: String, text: String, note: String?, buttons: [String]) -> NSAlert {
+    static func alert(
+        _ message: String, detail: String, text: String, isCommand: Bool = false, note: String?, buttons: [String]
+    ) -> NSAlert {
         let alert = NSAlert.ttyrant()
         alert.messageText = message
         alert.informativeText = detail
@@ -131,7 +133,7 @@ enum LinkDialog {
         let cancel = alert.addButton(withTitle: "Cancel")
         cancel.keyEquivalent = "\r"
         for title in buttons { alert.addButton(withTitle: title).keyEquivalent = "" }
-        alert.accessoryView = LinkTextView(text: text, note: note, cancel: cancel)
+        alert.accessoryView = LinkTextView(text: text, isCommand: isCommand, note: note, cancel: cancel)
         alert.layout()
         alert.window.initialFirstResponder = cancel
         return alert
@@ -145,19 +147,24 @@ final class LinkTextView: NSView {
     let scroll = NSScrollView()
     private weak var cancel: NSButton?
 
-    init(text: String, note: String?, cancel: NSButton) {
+    init(text: String, isCommand: Bool = false, note: String?, cancel: NSButton) {
         self.cancel = cancel
         super.init(frame: .zero)
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 0))
         view.isEditable = false
         view.isRichText = false
         view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        view.textColor = .textColor
-        view.backgroundColor = .textBackgroundColor
+        view.textColor = .part(.text)
+        view.backgroundColor = ChromeColors.shared.panel
         view.textContainerInset = NSSize(width: 4, height: 6)
         view.isVerticallyResizable = true
         view.autoresizingMask = [.width]
         view.string = text
+        if isCommand {
+            for token in BashSyntax().read(text) {
+                view.textStorage?.addAttribute(.foregroundColor, value: NSColor(ChromeColors.shared.code.color(token.kind)), range: token.range)
+            }
+        }
         scroll.documentView = view
         scroll.hasVerticalScroller = true
         scroll.borderType = .lineBorder
