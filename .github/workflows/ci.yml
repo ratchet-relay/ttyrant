@@ -5,15 +5,15 @@ name: CI
 # longest and share one main thread, so they are divided over several machines
 # (Tools/ci-ui-tests.py). All others are in one job, which installs PostgreSQL and MySQL so the
 # driver tests run against servers of their own instead of skipping. The `app (...)` jobs build
-# the app for one architecture each, as a release does. They wait for the merge
-# queue, except on a pull request that touches what most often breaks them or that goes to
-# release/*, which has no queue. Turn the queue off and nothing builds the app before a merge.
+# the app for one architecture each, as a release does. They wait for the merge queue, except
+# on a pull request that touches what most often breaks them or that goes to release/*, which
+# has no queue. Turn the queue off and nothing builds the app before a merge.
 #
 # `test` and `app` say whether all of their jobs passed. They are the required checks on main
-# and release/*, so the jobs can change without the rules. `changes` lets them skip what cannot affect
-# them, such as docs (Tools/ci-changes.sh). It skips the jobs and not the workflow: a skipped
-# job counts as passed, while a workflow that never starts leaves its checks waiting for good.
-# If `changes` fails, both run.
+# and release/*, so the jobs can change without the rules. `changes` lets them skip what cannot
+# affect them, such as docs (Tools/ci-changes.sh). It skips the jobs and not the workflow: a
+# skipped job counts as passed, while a workflow that never starts leaves its checks waiting
+# for good. If `changes` fails, all run.
 #
 # `report` comments on a pull request whose run in the merge queue failed, with what failed
 # (Tools/ci-report.sh): the queue takes it out with no word of why.
