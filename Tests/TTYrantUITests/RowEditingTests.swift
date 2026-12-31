@@ -520,6 +520,36 @@ private struct RowServer: DatabaseDriver {
         finish()
     }
 
+    /// Text of several lines goes on from the cell to the popover.
+    @Test func undoAfterLinesWereAddedInACellTakesBackOnlyThem() async throws {
+        await run()
+        pane.grid.setValue(.text("Bo"), row: 1, column: 1)
+        pane.grid.undo()
+        pane.grid.edit(row: 0, column: 1)
+        type("def")
+        nextEvent()
+        press(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
+        let view = try #require(pane.grid.popover?.contentViewController?.view.descendants(NSTextView.self).first)
+        #expect(field == nil && view.string == "def\n" && view.selectedRange() == NSRange(location: 4, length: 0))
+        // Neither ends the typing, nor what there is to redo in the grid.
+        menu("redo:", from: view)
+        #expect(view.string == "def\n" && pane.grid.edits?.canRedo == true && pane.grid.edits?.isEmpty == true)
+        view.insertText("x", replacementRange: view.selectedRange())
+        menu("undo:", from: view)
+        #expect(view.string == "def\n")
+        menu("undo:", from: view)
+        #expect(view.string == "def" && pane.grid.edits?.isEmpty == true)
+        menu("redo:", from: view)
+        #expect(view.string == "def\n")
+        menu("undo:", from: view)
+        // What was typed in the cell is the step before it.
+        menu("undo:", from: view)
+        #expect(pane.grid.edits?.isEmpty == true)
+        pane.grid.redo()
+        #expect(pane.grid.edits?.value(row: 0, column: 1) == .text("def"))
+        finish()
+    }
+
     @Test func undoTakesBackThatRowsAreToBeDeleted() async throws {
         await run()
         window.makeFirstResponder(table)
