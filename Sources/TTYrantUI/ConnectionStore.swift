@@ -652,11 +652,28 @@ final class ConnectionStore {
         try await withConnection(id, database: database) { opened in
             try Task.checkCancellation()
             willSend()
-            let (messages, incoming) = AsyncStream.makeStream(of: ServerMessage.self)
+            // All that wait are handed over in one turn of the main thread. A
+            // stream of the messages would take a turn for each, and a server
+            // that says a lot would seem to run on long after it was done.
+            let waiting = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+            let (news, incoming) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
             // Not a child of this task: canceled, it would drop the last ones.
-            let reading = Task { @MainActor in for await message in messages { onMessage(message) } }
+            let reading = Task { @MainActor in
+                for await _ in news {
+                    let messages = waiting.withLock { waiting in
+                        defer { waiting = [] }
+                        return waiting
+                    }
+                    messages.forEach(onMessage)
+                }
+            }
             do {
-                try await Self.runStoppably(on: opened) { try await opened.maintain(sql) { incoming.yield($0) } }
+                try await Self.runStoppably(on: opened) {
+                    try await opened.maintain(sql) { message in
+                        waiting.withLock { $0.append(message) }
+                        incoming.yield()
+                    }
+                }
             } catch {
                 incoming.finish()
                 await reading.value

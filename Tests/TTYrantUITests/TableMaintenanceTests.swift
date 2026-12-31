@@ -15,6 +15,7 @@ private struct State {
     var ran: [String] = []
     var says: [ServerMessage] = []
     var failure: DatabaseError?
+    var hasSaidAll = false
     var waits = false
     var isStopped = false
     var open = 0
@@ -40,6 +41,7 @@ private struct ServerDriver: DatabaseDriver {
         func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
             state.withLock { $0.ran.append(sql) }
             state.withLock { $0.says }.forEach(onMessage)
+            state.withLock { $0.hasSaidAll = true }
             while state.withLock({ $0.waits }) {
                 if state.withLock({ $0.isStopped }) { throw DatabaseError(kind: .canceled, message: "stopped") }
                 try? await Task.sleep(for: .milliseconds(5))
@@ -94,6 +96,32 @@ private struct ServerDriver: DatabaseDriver {
         #expect(closed() == 0)
         model.cancel()
         #expect(closed() == 1)
+    }
+
+    /// Each turn of a busy main thread can take long, so many messages must not take one each.
+    @Test func messagesThatWaitAreHandedOverTogether() async throws {
+        driver.state.withLock { $0.says = (1...200).map { ServerMessage(text: "\($0)") } }
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "server", values: [:]))
+        var turn = 0
+        let others = Task {
+            while !Task.isCancelled {
+                turn += 1
+                await Task.yield()
+            }
+        }
+        defer { others.cancel() }
+        var heard: [String] = []
+        var turns: Set<Int> = []
+        try await store.maintain("s", database: nil, sql: "VACUUM") { message in
+            // Holds the main thread at the first one until all the others wait.
+            while !driver.state.withLock({ $0.hasSaidAll }) { usleep(100) }
+            heard.append(message.text)
+            turns.insert(turn)
+        }
+        #expect(heard == (1...200).map(String.init))
+        // The first ones, and all that came while those were handed over.
+        #expect(turns.count <= 2)
     }
 
     @Test(arguments: [
