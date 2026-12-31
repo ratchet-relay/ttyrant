@@ -2517,6 +2517,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             .map(\.rawValue.uuidString)
     }
 
+    /// The window's terminals, in the order of their tabs, for the Task Manager.
+    var listedTerminals: [ListedTerminal] {
+        layout.workspaces.flatMap(\.panes).compactMap { id in
+            guard let pane = panes[id] as? TerminalPane else { return nil }
+            let name = id.rawValue.uuidString
+            let agent = app?.agents.roster[name]
+            return ListedTerminal(
+                terminal: ProcessTerminal(
+                    paneID: name, shell: pane.shellPID, sessionID: agent?.sessionID,
+                    earlierSessions: agent?.sessionsBeforeClear ?? [], isBusy: pane.isBusy),
+                title: agent?.title ?? panelTitle(ofPane: id))
+        }
+    }
+
     /// The programs a workspace's shells run, by name, each once, in tab
     /// order, and the hosts its `ssh` connects to. Claude is told apart as an
     /// agent, not listed here. An `ssh` whose host cannot be read is a program.
@@ -2538,8 +2552,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// A tab as the Workspaces panel lists it. A shell is its folder, from
     /// home, and the program it runs if any: the title the shell sets,
     /// `user@host:path`, says little more and is too long for the panel.
-    private func panelTitle(of tab: Tab) -> String {
-        let id = tab.activePane
+    private func panelTitle(of tab: Tab) -> String { panelTitle(ofPane: tab.activePane) }
+
+    private func panelTitle(ofPane id: PaneID) -> String {
         guard let pane = panes[id] as? TerminalPane, app?.agents.roster[id.rawValue.uuidString] == nil,
             let directory = pane.currentDirectory
         else { return panes[id]?.title ?? "Shell" }

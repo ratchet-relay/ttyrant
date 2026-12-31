@@ -770,6 +770,20 @@ final class AgentStore {
     /// With `now` false, not within 15 seconds of the last read, unless the
     /// session has no name yet and its transcript has grown: a long command
     /// or an open permission request may be the turn's last event for a while.
+    /// How long each pane's transcript was when it was last read.
+    @ObservationIgnored private var readSizes: [String: Int] = [:]
+
+    /// Reads the transcripts that grew while their session was not at work.
+    /// Claude writes a new name there at once, and no hook tells of it.
+    func lookForNewNames() {
+        for agent in roster.agents where agent.state != .working {
+            guard let transcript = agent.transcriptPath, let size = Self.size(ofFile: transcript),
+                size != readSizes[agent.paneID]
+            else { continue }
+            loadUsage(pane: agent.paneID, now: true, at: Date())
+        }
+    }
+
     private func loadUsage(pane: String, now: Bool, at date: Date) {
         guard let agent = roster[pane], let transcript = agent.transcriptPath else { return }
         let size = agent.sessionName == nil ? Self.size(ofFile: transcript) : nil
@@ -778,6 +792,7 @@ final class AgentStore {
         { return }
         usageAsked[pane] = date
         usageSizes[pane] = size
+        readSizes[pane] = Self.size(ofFile: transcript)
         let previous = usageReads[pane]
         usageReads[pane] = Task.detached(priority: .utility) { [weak self] in
             // After the last read is done, so this one goes on from there.

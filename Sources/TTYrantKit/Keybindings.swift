@@ -47,6 +47,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case newAgent = "agent.new"
     case nextWaitingAgent = "agent.nextWaiting"
     case clearFinishedTurns = "agent.clearFinishedTurns"
+    case showTaskManager = "window.taskManager"
     case splitRight = "pane.splitRight"
     case splitDown = "pane.splitDown"
     case broadcastInput = "pane.broadcastInput"
@@ -118,6 +119,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .newAgent: "New Agent…"
         case .nextWaitingAgent: "Go to Next Agent That Needs You"
         case .clearFinishedTurns: "Clear Finished Turns…"
+        case .showTaskManager: "Task Manager"
         case .splitRight: "Split Right"
         case .splitDown: "Split Down"
         case .broadcastInput: "Broadcast to Panes"
@@ -192,6 +194,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
         case .clearFinishedTurns: nil
+        case .showTaskManager: nil
         case .splitRight: "cmd+d"
         case .splitDown: "cmd+shift+d"
         case .broadcastInput: "cmd+opt+i"
@@ -256,7 +259,7 @@ extension ActionID {
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt, .showContextMenu]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.search, .goBack, .goForward, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleAgentDetail]),
-        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab] + showTab + [.showLastTab, .nextWaitingAgent]),
+        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab] + showTab + [.showLastTab, .nextWaitingAgent, .showTaskManager]),
     ]
 }
 
