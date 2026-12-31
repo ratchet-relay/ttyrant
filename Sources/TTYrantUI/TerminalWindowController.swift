@@ -461,15 +461,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // Only a row that can be seen.
         let place = layout.isShowing(Self.connectionsPanel) ? connectionsModel.selectedPlace : nil
         let isInTree = place != nil && keyboardPanels[Self.connectionsPanel]?.hasKeyboard == true
-        if !isInTree, let settings = (activePane as? QueryPane)?.settingsForAnotherTab { return openQueryTab(settings) }
+        if !isInTree, let pane = activePane as? QueryPane, let settings = pane.settingsForAnotherTab {
+            return openQueryTab(settings, checksPlace: pane.isPlaceMissing)
+        }
         if let place { return newQueryTab(connection: place.connection, database: place.database, schema: place.schema) }
         return newQueryTab()
     }
 
     @discardableResult
-    private func openQueryTab(_ settings: [String: String], runs: Bool = false) -> QueryPane {
+    private func openQueryTab(_ settings: [String: String], runs: Bool = false, checksPlace: Bool = false) -> QueryPane {
         let id = PaneID()
-        let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
+        let pane = QueryPane(
+            settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections, checksPlace: checksPlace)
         panes[id] = pane
         wire(pane, id)
         jump { layout.insert(Tab(pane: id)) }
@@ -498,7 +501,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             var settings = ["connection": query.connection, "text": text, QueryPane.uneditedKey: "true"]
             if !query.database.isEmpty { settings["database"] = query.database }
             settings["schema"] = store.queries.schema(of: query)
-            return openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 })
+            return openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 }, checksPlace: true)
         } catch {
             queryPrompts.failed("“\(query.name)” could not be opened.", error.localizedDescription)
             store.queries.reload()
@@ -1552,7 +1555,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if was?.kind == QueryPane.kind {
             return QueryPane(
                 settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
-                connections: app?.connections)
+                connections: app?.connections, checksPlace: true)
         }
         if was?.kind == TableDesignPane.kind,
             let design = TableDesignPane(
@@ -2514,6 +2517,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             .map(\.rawValue.uuidString)
     }
 
+    /// The window's terminals, in the order of their tabs, for the Task Manager.
+    var listedTerminals: [ListedTerminal] {
+        layout.workspaces.flatMap(\.panes).compactMap { id in
+            guard let pane = panes[id] as? TerminalPane else { return nil }
+            let name = id.rawValue.uuidString
+            let agent = app?.agents.roster[name]
+            return ListedTerminal(
+                terminal: ProcessTerminal(
+                    paneID: name, shell: pane.shellPID, sessionID: agent?.sessionID,
+                    earlierSessions: agent?.sessionsBeforeClear ?? [], isBusy: pane.isBusy),
+                title: agent?.title ?? panelTitle(ofPane: id))
+        }
+    }
+
     /// The programs a workspace's shells run, by name, each once, in tab
     /// order, and the hosts its `ssh` connects to. Claude is told apart as an
     /// agent, not listed here. An `ssh` whose host cannot be read is a program.
@@ -2535,8 +2552,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// A tab as the Workspaces panel lists it. A shell is its folder, from
     /// home, and the program it runs if any: the title the shell sets,
     /// `user@host:path`, says little more and is too long for the panel.
-    private func panelTitle(of tab: Tab) -> String {
-        let id = tab.activePane
+    private func panelTitle(of tab: Tab) -> String { panelTitle(ofPane: tab.activePane) }
+
+    private func panelTitle(ofPane id: PaneID) -> String {
         guard let pane = panes[id] as? TerminalPane, app?.agents.roster[id.rawValue.uuidString] == nil,
             let directory = pane.currentDirectory
         else { return panes[id]?.title ?? "Shell" }

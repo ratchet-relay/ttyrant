@@ -63,6 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scrollbackOver: { [weak self] limit in
             self?.controllers.reduce(0) { $0 + $1.scrollbackLines(over: limit) } ?? 0
         })
+    private(set) lazy var taskManager = TaskManagerWindowController(
+        model: TaskManagerModel(
+            terminals: { [weak self] in
+                self?.agents.lookForNewNames()
+                return self?.controllers.flatMap(\.listedTerminals) ?? []
+            },
+            sessionName: { [weak self] in await self?.agents.pastSession(id: $0)?.name }),
+        appearance: appearanceStore, onReveal: { [weak self] in _ = self?.reveal(pane: $0) })
     /// The tickets read for the agents.
     let tickets: AgentTickets
     private let searchPanel = SearchPanel()
@@ -253,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.integration.check()
                 self.reportIntegrationProblem()
                 self.agents.look(atPanesRunningClaude: self.controllers.flatMap(\.panesRunningClaude))
+                self.agents.lookForNewNames()
             }
         }
         timer.tolerance = 2
@@ -889,7 +898,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// text, and what leaves the window alone.
     private static let actionsUnderSheet: Set<ActionID> = [
         .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .showContextMenu,
-        .newWindow, .openSettings, .newShortcut, .openKeybindings, .quit,
+        .newWindow, .openSettings, .newShortcut, .openKeybindings, .showTaskManager, .quit,
     ]
 
     /// What works in the search panel's field. Anything else closes the panel first.
@@ -1020,6 +1029,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .checkForUpdates: Updater.shared.checkNow()
         case .newShortcut: newShortcut()
         case .openSettings: settings.show()
+        case .showTaskManager: taskManager.show()
         case .openKeybindings:
             store.ensureFileExists()
             openInTextEditor(KeybindingStore.fileURL)
@@ -1244,7 +1254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "Window",
             [
                 .focusNextPane, .focusPreviousPane, nil, .nextTab, .previousTab, nil,
-                .nextWorkspace, .previousWorkspace, .nextWaitingAgent, nil, .renameWorkspace, .closeWorkspace,
+                .nextWorkspace, .previousWorkspace, .nextWaitingAgent, nil, .renameWorkspace, .closeWorkspace, nil,
+                .showTaskManager,
             ])
         main.addItem(window)
         NSApp.mainMenu = main

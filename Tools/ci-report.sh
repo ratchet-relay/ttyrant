@@ -26,6 +26,8 @@ echo "If the failure has nothing to do with the change, add it to the queue agai
 
 gh api --paginate "repos/$repo/actions/runs/$run/jobs?per_page=100" --jq '
     .jobs[] | select(.conclusion | IN("failure", "cancelled", "timed_out"))
+    # These two only say that one of the others failed.
+    | select(.name | IN("test", "app") | not)
     | [.id, .name, .conclusion, .html_url,
        ([.steps[]? | select(.conclusion | IN("failure", "cancelled", "timed_out")) | .name] | join(", "))]
     | join("\u001f")' |
