@@ -38,7 +38,7 @@ final class QueryPane: NSObject, Pane {
     private(set) var schema: String?
     /// Where the session is, as last heard from the server: what the bar
     /// shows when nothing was chosen.
-    private var sessionDatabase: String?
+    private var sessionDatabase: String? { didSet { onStatusChange?() } }
     private var sessionSchema: String?
     /// The names the bar's menus list, once asked for; nil until then.
     private var databaseNames: [String]?
@@ -78,7 +78,20 @@ final class QueryPane: NSObject, Pane {
     private var readFor: (target: QueryTarget, connection: SavedConnection)?
     /// Closes the connection once it has sat unused long enough.
     private var idleClose: Task<Void, Never>?
-    private var connection: (any DatabaseConnection)?
+    private var connection: (any DatabaseConnection)? { didSet { onStatusChange?() } }
+    /// Whether that connection had a transaction open after the last run.
+    private(set) var isInTransaction = false {
+        didSet {
+            guard isInTransaction != oldValue else { return }
+            onStatusChange?()
+            // Its tab is marked while it is.
+            onTitleChange?()
+        }
+    }
+    /// What the status bar says while there is no connection.
+    private var whyNotConnected = "Not connected" { didSet { onStatusChange?() } }
+    /// Why an unused connection was not closed, until the next run.
+    private var keptOpen: String? { didSet { onStatusChange?() } }
     /// What the connection line said when the connection was made.
     private var connectedTo: String?
     private var running: Task<Void, Never>?
@@ -143,6 +156,8 @@ final class QueryPane: NSObject, Pane {
     var title: String { (viewTab?.title ?? file?.name).map { (isEdited ? "• " : "") + $0 } ?? source }
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
+    /// What the window's status bar says of the tab is something else now.
+    var onStatusChange: (() -> Void)?
     var onClose: (() -> Void)?
     /// A run on a saved connection reached the database: the connection's
     /// id, the database, the names the SQL wrote before a dot, and the
@@ -190,13 +205,8 @@ final class QueryPane: NSObject, Pane {
     private var resultsTable: StackedView?
     private let resultPicker = NSPopUpButton()
     let footer = StatusText()
-    private let statusLabel = NSTextField(labelWithString: "")
-    /// Turns while a run has gone on longer than a second.
-    private let spinner = NSProgressIndicator()
     /// What a run is waiting on, `Connecting…` or `Running…`, and since when.
-    private var waiting: (label: String, since: ContinuousClock.Instant)?
-    /// Counts the seconds of a run in the footer, once it has taken one.
-    private var ticker: Task<Void, Never>?
+    private var waiting: (label: String, since: ContinuousClock.Instant)? { didSet { onStatusChange?() } }
     /// Shows the rows of a run or its messages, when it has both.
     let viewSwitch = NSSegmentedControl(labels: ["Results", "Messages"], trackingMode: .selectOne, target: nil, action: nil)
     private let exportButton = ToolbarButton(icon: .export, help: "Export Results…")
@@ -222,6 +232,28 @@ final class QueryPane: NSObject, Pane {
         return .query(
             title: title, kind: viewTab == nil ? "Query" : "View", place: place,
             waiting: waiting.map { ($0.label, ContinuousClock.now - $0.since) }, lastRun: lastRun)
+    }
+    /// Where it is connected, for the window's status bar.
+    var status: QueryStatus {
+        guard let connection else { return QueryStatus(place: whyNotConnected) }
+        let place = connection.place.map {
+            [sessionDatabase, $0.login, $0.product].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        // An open transaction has a mark of its own there.
+        let note = isInTransaction ? nil : keptOpen.map { "\($0), kept open" }
+        return QueryStatus(
+            place: [place ?? connection.summary, note].compactMap { $0 }.joined(separator: " · "), isConnected: true,
+            isInTransaction: isInTransaction)
+    }
+    /// Whether it waits on a server, which the status bar counts the seconds of.
+    var isWaiting: Bool { waiting != nil }
+    /// What it waits on and for how long, as a terminal's command says it.
+    var runSummary: CommandStatus.Summary? {
+        guard let waiting else { return nil }
+        let seconds = TimeInterval((ContinuousClock.now - waiting.since).components.seconds)
+        guard seconds >= CommandStatus.quietStart else { return nil }
+        let label = waiting.label.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+        return .init(kind: .running, text: "\(label) · \(CommandStatus.duration(seconds))")
     }
     var isBusy: Bool { running != nil }
     var busyWith: String? { running != nil ? "a query" : nil }
@@ -338,10 +370,9 @@ final class QueryPane: NSObject, Pane {
         looksForPlace = checksPlace && savedConnectionID != nil && viewTab?.name == nil && (database ?? schema) != nil
         apply(appearance)
         if let driver {
-            sayStatus("Not connected")
             sayHint(driver)
         } else {
-            sayStatus("Unavailable")
+            whyNotConnected = "Unavailable"
             say("This tab was made for “\(driverID)”, which this build of TTYrant has no driver for.")
         }
     }
@@ -387,8 +418,6 @@ final class QueryPane: NSObject, Pane {
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
         exportButton.style(text: text)
-        statusLabel.font = appearance.appFont
-        statusLabel.textColor = text.withAlphaComponent(0.7)
         footer.apply(font: appearance.appFont, text: text.withAlphaComponent(0.7))
         connectionField.font = appearance.font
         showTarget()
@@ -415,6 +444,9 @@ final class QueryPane: NSObject, Pane {
         reportedDatabase = nil
         // Closing rolls it back.
         uncommitted = CatalogChanges()
+        isInTransaction = false
+        keptOpen = nil
+        whyNotConnected = "Not connected"
         guard let old = connection else { return nil }
         connection = nil
         connectedTo = nil
@@ -434,13 +466,13 @@ final class QueryPane: NSObject, Pane {
             guard !Task.isCancelled, let self, running == nil, let connection = self.connection else { return }
             if let reason = await connection.reasonToStayOpen() {
                 guard !Task.isCancelled else { return }
-                sayStatus("\(connection.summary) · \(reason), kept open")
+                keptOpen = reason
                 scheduleIdleClose()
                 return
             }
             guard !Task.isCancelled, running == nil, self.connection != nil else { return }
             dropConnection()
-            sayStatus("Disconnected after \(Self.describe(timeout)) unused; the next run connects again")
+            whyNotConnected = "Disconnected after \(Self.describe(timeout)) unused; the next run connects again"
         }
     }
 
@@ -452,6 +484,7 @@ final class QueryPane: NSObject, Pane {
     func releaseOwner() {
         onTitleChange = nil
         onDirectoryChange = nil
+        onStatusChange = nil
         onClose = nil
     }
 
@@ -583,7 +616,6 @@ final class QueryPane: NSObject, Pane {
             }
             await opened.close()
             try Task.checkCancellation()
-            // The ticker would say `Planning…` over it.
             waiting = nil
             show(plan)
             // Asked after, and not for long: a session that is gone does not answer.
@@ -737,6 +769,7 @@ final class QueryPane: NSObject, Pane {
     /// `before` is what the editor has before `sql`, for pointing at an error.
     private func run(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
         idleClose?.cancel()
+        keptOpen = nil
         var mayBeGone = false
         defer {
             running = nil
@@ -780,6 +813,9 @@ final class QueryPane: NSObject, Pane {
             if (error as? DatabaseError)?.resultsBefore.isEmpty == false { uncommitted.merge(changes) }
             show(error, sql: sql, after: before)
         }
+        let isOpen = await connection.isInTransaction()
+        // It may have been closed meanwhile, from the Connections panel.
+        isInTransaction = isOpen && self.connection != nil
         let schema = await connection.currentSchema()
         shownSchema = schema
         follow(database: await connection.currentDatabase(), schema: schema, driver)
@@ -1017,7 +1053,6 @@ final class QueryPane: NSObject, Pane {
         let key = try connectionKey(driver, target)
         if let connection, connectedTo == key { return connection }
         dropConnection()
-        sayStatus("Connecting…")
         wait(for: "Connecting…")
         isConnecting = true
         defer { isConnecting = false }
@@ -1045,7 +1080,6 @@ final class QueryPane: NSObject, Pane {
                 reportedDatabase = .some(opened.database)
                 connections?.sessionOpened(savedConnectionID, database: opened.database)
             }
-            sayStatus(opened.summary)
             // `user@host:port/database, PostgreSQL 18`: the part before the comma names the tab.
             // A tab on a saved connection keeps that connection's name.
             if savedConnectionID == nil {
@@ -1054,13 +1088,11 @@ final class QueryPane: NSObject, Pane {
             }
             return opened
         } catch {
-            sayStatus("Not connected")
             throw Task.isCancelled ? CancellationError() : error
         }
     }
 
     private func show(_ results: [QueryResult], error: DatabaseError? = nil, sql: String, after before: String, note: String? = nil, elapsed: Duration) {
-        // It is over: the ticker is not to say otherwise.
         waiting = nil
         self.results = results
         self.elapsed = elapsed
@@ -1114,7 +1146,6 @@ final class QueryPane: NSObject, Pane {
         if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
             dropConnection()
-            sayStatus("Not connected")
         }
         mark(error, in: sql, after: before)
     }
@@ -1157,13 +1188,6 @@ final class QueryPane: NSObject, Pane {
         relayoutBottom()
     }
 
-    /// Where the tab is connected, at the right of that line.
-    private func sayStatus(_ text: String) {
-        statusLabel.stringValue = text
-        statusLabel.toolTip = text
-        relayoutBottom()
-    }
-
     /// The bottom row's height follows what it says.
     private func relayoutBottom() {
         bottomRow?.needsLayout = true
@@ -1184,40 +1208,14 @@ final class QueryPane: NSObject, Pane {
         connectionField.isEnabled = !isRunning
         enablePickers(!isRunning)
         showViewBar()
-        ticker?.cancel()
-        ticker = nil
-        if isRunning {
-            // Nothing turns for a run that is over within the second.
-            ticker = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                while !Task.isCancelled {
-                    self?.tick()
-                    try? await Task.sleep(for: .seconds(1))
-                }
-            }
-        } else {
-            waiting = nil
-            spinner.stopAnimation(nil)
-            spinner.isHidden = true
-            relayoutBottom()
-        }
+        if !isRunning { waiting = nil }
     }
 
-    /// Says what the run waits on now, counted from now.
+    /// Has the status bar say what the run waits on now, counted from now.
+    /// The line under the grid says nothing until there is a result.
     private func wait(for label: String) {
         waiting = (label, ContinuousClock.now)
-        say(label)
-        if !spinner.isHidden { tick() }
-    }
-
-    private func tick() {
-        guard let waiting else { return }
-        if spinner.isHidden {
-            spinner.isHidden = false
-            spinner.startAnimation(nil)
-        }
-        let elapsed = ContinuousClock.now - waiting.since
-        say(elapsed < .seconds(1) ? waiting.label : "\(waiting.label) \(QueryText.waited(elapsed))")
+        say("")
     }
 
     // MARK: Where it runs
@@ -1571,7 +1569,7 @@ final class QueryPane: NSObject, Pane {
             pane.nameSource()
             if saysHint, let driver = pane.driver { pane.sayHint(driver) }
             pane.sql.dialect = pane.driver?.dialect
-            pane.sayStatus(pane.driver == nil ? "Unavailable" : "Not connected")
+            if pane.driver == nil { pane.whyNotConnected = "Unavailable" }
             pane.onTitleChange?()
         }
     }
@@ -1587,7 +1585,6 @@ final class QueryPane: NSObject, Pane {
             pane.clearErrorMark()
             pane.database = name
             pane.nameSource()
-            pane.sayStatus("Not connected")
             pane.onTitleChange?()
             pane.readSchemas()
         }
@@ -1886,10 +1883,6 @@ final class QueryPane: NSObject, Pane {
         resultPicker.action = #selector(resultPicked)
         resultPicker.setContentHuggingPriority(.required, for: .horizontal)
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusLabel.lineBreakMode = .byTruncatingMiddle
-        statusLabel.alignment = .right
-        statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
-        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         exportButton.target = grid
         exportButton.action = #selector(ResultGrid.exportResults)
@@ -1913,12 +1906,7 @@ final class QueryPane: NSObject, Pane {
             rowHeight: exportButton.fittingSize.height)
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-        spinner.isHidden = true
-        spinner.sizeToFit()
-        let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [statusLabel], spacing: 10)
+        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [], spacing: 10)
 
         planOutline.scrollView.isHidden = true
         messages.scrollView.isHidden = true
@@ -2692,7 +2680,7 @@ extension QueryPane: SavedConnectionUser {
         connection?.cancel()
         running?.cancel()
         let closing = dropConnection()
-        sayStatus("Disconnected from the Connections panel; the next run connects again")
+        whyNotConnected = "Disconnected from the Connections panel; the next run connects again"
         return closing
     }
 }

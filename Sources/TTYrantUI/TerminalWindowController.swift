@@ -972,6 +972,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         pane.onClose = { [weak self] in self?.remove(id) }
         if let query = pane as? QueryPane {
+            query.onStatusChange = { [weak self] in self?.showCommandStatus() }
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
             query.onNeedsNames = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: $2) }
         }
@@ -1182,13 +1183,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// The active pane's command in the status bar, and the clock that counts it up.
+    /// The active pane's command or query in the status bar, and the clock that counts it up.
     private func showCommandStatus() {
+        let query = activePane as? QueryPane
+        statusBar.show(query: query?.status)
         let pane = activePane as? TerminalPane
         // Claude's time counts from its conversation, which `/clear` starts again.
         let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
-        statusBar.show(command: pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
-        let running = if case .running = pane?.command.phase { true } else { false }
+        statusBar.show(
+            command: query?.runSummary
+                ?? pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
+        let running = if case .running = pane?.command.phase { true } else { query?.isWaiting == true }
         if running, commandClock == nil {
             commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showCommandStatus() }
@@ -2458,8 +2463,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return layout.tabs.map {
             TabBarItem(
                 id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind(of: $0), attention: calls($0),
-                command: commandMark(of: $0))
+                command: commandMark(of: $0), hasTransaction: hasTransaction($0))
         }
+    }
+
+    /// Whether a query in one of a tab's panes has a transaction open.
+    private func hasTransaction(_ tab: Tab) -> Bool {
+        tab.panes.contains { (panes[$0] as? QueryPane)?.isInTransaction == true }
     }
 
     /// How a command ended in one of a tab's panes while it was out of view, a failure first.
@@ -2479,7 +2489,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 WorkspacesPanelModel.TabRow(
                     id: tab.id, title: panelTitle(of: tab), kind: kind(of: tab),
                     attention: tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max(),
-                    command: commandMark(of: tab),
+                    command: commandMark(of: tab), hasTransaction: hasTransaction(tab),
                     isSelected: tab.id == workspace.selectedTab)
             }
             let agents = workspace.panes.compactMap { roster?[$0.rawValue.uuidString] }
@@ -3120,8 +3130,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 let calls = tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max()
                 return SearchableTab(
                     pane: tab.activePane.rawValue.uuidString, title: self.panes[tab.activePane]?.title ?? "Shell",
-                    kind: kind(of: tab), dot: calls?.color ?? commandMark(of: tab)?.color, workspace: workspace.title,
-                    directories: directories)
+                    kind: kind(of: tab), dot: calls?.color ?? commandMark(of: tab)?.color ?? (hasTransaction(tab) ? .part(.warning) : nil),
+                    workspace: workspace.title, directories: directories)
             }
         }
     }

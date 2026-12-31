@@ -15,6 +15,8 @@ final class WorkspacesPanelModel {
         var attention: Attention?
         /// How a command ended in the tab while it was out of view.
         var command: CommandOutcome?
+        /// A query in the tab has a transaction open.
+        var hasTransaction = false
         /// The tab its workspace shows.
         var isSelected: Bool
     }
@@ -610,11 +612,13 @@ private struct TabRowView: View {
                 // A path's end says most.
                 .truncationMode(tab.kind == .terminal ? .head : .tail)
             Spacer(minLength: 2)
-            if let dot = tab.attention?.part ?? tab.command?.part {
+            let item = TabBarItem(
+                id: tab.id, title: "", attention: tab.attention, command: tab.command, hasTransaction: tab.hasTransaction)
+            if let dot = item.dot {
                 Circle()
                     .fill(Color.part(dot, on: surface))
                     .frame(width: 6, height: 6)
-                    .accessibilityLabel(TabBarItem(id: tab.id, title: "", attention: tab.attention, command: tab.command).dotMeaning ?? "")
+                    .accessibilityLabel(item.dotMeaning ?? "")
             }
         }
         .font(.system(size: max(model.font.pointSize - 1, 9)))

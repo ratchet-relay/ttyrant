@@ -25,11 +25,16 @@ struct TabBarItem: Equatable {
     var attention: Attention?
     /// How a command ended in one of the tab's panes while the tab was out of view.
     var command: CommandOutcome?
+    /// A query in one of the tab's panes has a transaction open.
+    var hasTransaction = false
 
-    /// The dot before the title: an agent calling first, then a finished command.
+    /// The dot before the title: an agent calling first, then a finished command,
+    /// then an open transaction.
+    var dot: ThemePart? { attention?.part ?? command?.part ?? (hasTransaction ? .warning : nil) }
+
     /// The selected tab is one shape with the app's border.
     @MainActor func dotColor(isSelected: Bool) -> NSColor? {
-        (attention?.part ?? command?.part).map { .part($0, on: isSelected ? .border : .panel) }
+        dot.map { .part($0, on: isSelected ? .border : .panel) }
     }
 
     /// What the dot says, for VoiceOver.
@@ -38,7 +43,7 @@ struct TabBarItem: Equatable {
         return switch command {
         case .succeeded: "A command finished"
         case .failed: "A command failed"
-        case nil: nil
+        case nil: hasTransaction ? "A transaction is open" : nil
         }
     }
 }

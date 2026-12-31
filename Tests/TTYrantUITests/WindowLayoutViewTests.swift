@@ -762,6 +762,31 @@ import TTYrantKit
         #expect(bar.shownBranch == nil)
     }
 
+    @Test func anOpenTransactionKeepsItsRoomInANarrowBar() {
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 320, height: StatusBarView.height))
+        bar.show(query: QueryStatus(place: "warehouse · someone@db.example.com:5432 · PostgreSQL 18.1", isConnected: true))
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.queryFrames.place.minX == DockAreaView.stripWidth && bar.queryFrames.place.maxX <= 310)
+        bar.show(query: QueryStatus(
+            place: "warehouse · someone@db.example.com:5432 · PostgreSQL 18.1", isConnected: true, isInTransaction: true))
+        bar.layoutSubtreeIfNeeded()
+        let (place, transaction) = bar.queryFrames
+        #expect(place.width > 0 && place.maxX < transaction.minX && transaction.maxX <= 310 && transaction.width > 100)
+        bar.show(query: nil)
+        #expect(bar.shownQuery == nil)
+    }
+
+    @Test func aCallOrACommandComesBeforeATransactionOnATab() {
+        var item = TabBarItem(id: TabID(), title: "Query")
+        #expect(item.dot == nil && item.dotMeaning == nil)
+        item.hasTransaction = true
+        #expect(item.dot == .warning && item.dotMeaning == "A transaction is open")
+        item.command = .failed
+        #expect(item.dot == .failure && item.dotMeaning == "A command failed")
+        item.attention = .blocked
+        #expect(item.dot == .blocked)
+    }
+
     @Test func aLongPathStaysInsideANarrowBar() {
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 120, height: StatusBarView.height))
         bar.show(directory: "/a/very/long/path/that/does/not/fit/in/a/narrow/window")

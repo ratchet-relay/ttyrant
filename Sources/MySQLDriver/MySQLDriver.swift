@@ -472,6 +472,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     var stopRequest: StopRequest?
 
     let summary: String
+    let place: ServerPlace?
     let database: String?
     /// Set only as it opens, but by the tests, which have no MariaDB.
     var isMariaDB: Bool
@@ -501,8 +502,10 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         let isTunneled = endpoint.tunnel != nil
         let port = endpoint.port != 0 ? endpoint.port : isTunneled ? 3306 : mysql.pointee.port
         let host = isTunneled ? endpoint.host ?? "localhost" : Self.text(mysql.pointee.host)
-        let place = endpoint.usesSocket ? "local" : "\(host):\(port)"
-        summary = "\(Self.text(mysql.pointee.user))@\(place)/\(endpoint.database ?? ""), \(product) \(version)"
+        let address = endpoint.usesSocket ? "local" : "\(host):\(port)"
+        let place = ServerPlace(login: "\(Self.text(mysql.pointee.user))@\(address)", product: "\(product) \(version)")
+        self.place = place
+        summary = "\(place.login)/\(endpoint.database ?? ""), \(place.product)"
     }
 
     deinit {

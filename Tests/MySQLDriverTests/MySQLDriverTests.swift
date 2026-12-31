@@ -211,6 +211,7 @@ struct MySQLDriverTests {
         let port = try #require(TestServer.shared).port
         let connection = try await connect()
         #expect(connection.summary.hasPrefix("tester@127.0.0.1:\(port)/ttyrant_test, MySQL 8."))
+        #expect(connection.place?.login == "tester@127.0.0.1:\(port)" && connection.place?.product.hasPrefix("MySQL 8.") == true)
         #expect(connection.database == "ttyrant_test")
         #expect(try await value("select current_user()", on: connection) == "tester@%")
         await connection.close()
