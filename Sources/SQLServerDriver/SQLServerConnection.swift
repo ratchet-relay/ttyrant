@@ -485,8 +485,12 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
     }
 
-    private static let stoppedTooLate = ServerMessage(
-        level: .warning, text: "The stop came too late. The query had run to its end, and what it changed was not undone.", notice: "Stop came too late")
+    /// After an error the server can have undone it all the same.
+    private static func stoppedTooLate(hasFailed: Bool) -> ServerMessage {
+        ServerMessage(
+            level: .warning, text: "The stop came too late. The query had run to its end" + (hasFailed ? "." : ", and what it changed was not undone."),
+            notice: "Stop came too late")
+    }
 
     /// A lost connection, not only a stop, so that the next run makes a new one.
     private static let stoppedAndLost = DatabaseError(
@@ -823,7 +827,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         }
         if isLate {
             if gathered.results.isEmpty { add(QueryResult(status: "Done")) }
-            gathered.results[gathered.results.count - 1].messages.append(Self.stoppedTooLate)
+            gathered.results[gathered.results.count - 1].messages.append(Self.stoppedTooLate(hasFailed: outcome.error != nil))
         }
         return outcome
     }

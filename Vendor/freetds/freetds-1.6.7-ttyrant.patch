@@ -39,14 +39,13 @@
  	void *tls_session;
  #if defined(HAVE_GNUTLS)
  	void *tls_credentials;
-@@ -1288,10 +1299,16 @@
+@@ -1288,10 +1299,15 @@
  	volatile 
  	unsigned char in_cancel; 	/**< indicate we are waiting a cancel reply; discard tokens till acknowledge; 
  	1 mean we have to send cancel packet, 2 already sent. */
 +	/* Added for TTYrant, 2026-12-30: a stop asked for by dbrequestcancel. What the server
 +	 * still sends is handed over, and not thrown away as in_cancel has it. */
 +	volatile bool reads_on;
-+	bool said_error;		/**< an error came since the last DONE */
 +	bool ended_by_itself;		/**< see dbendedbyitself */
  	TDS_INT ret_status;     	/**< return status from store procedure */
  	TDS_STATE state;
@@ -201,11 +200,11 @@
  	}
  
 +	/* Added for TTYrant, 2026-12-30. */
-+	tds->said_error = tds->ended_by_itself = false;
++	tds->ended_by_itself = false;
  	if (TDS_FAILED(tds_submit_query(dbproc->tds_socket, (char *) dbproc->dbbuf))) {
  		return FAIL;
  	}
-@@ -8416,3 +8438,112 @@
+@@ -8416,3 +8438,113 @@
  	return rc; /* not reached */
  }
  
@@ -287,7 +286,8 @@
 +
 +/**
 + * Whether the batch ran to its end, also when a stop was asked for: then that came too late.
-+ * To be asked once dbresults has nothing more.
++ * To be asked once dbresults has nothing more. Not for one that ended with an error: the
++ * server's answer is the same when a stop ended it after an error.
 + */
 +DBBOOL
 +dbendedbyitself(DBPROCESS * dbproc)
@@ -602,17 +602,29 @@
  	tdsdump_log(TDS_DBG_INFO1, "handshake succeeded!!\n");
 --- a/src/tds/token.c
 +++ b/src/tds/token.c
-@@ -891,7 +891,8 @@
+@@ -583,7 +583,7 @@
+ 	TDSRET rc;
+ 	TDS_INT8 saved_rows_affected = tds->rows_affected;
+ 	TDS_INT ret_status;
+-	int cancel_seen = 0;
++	int cancel_seen = 0, in_cancel;
+ 	unsigned return_flag = 0;
+ 
+ /** \cond HIDDEN_SYMBOLS */
+@@ -891,7 +891,11 @@
  			return rc;
  		}
  
 -		cancel_seen |= tds->in_cancel;
-+		if (!tds->reads_on)	/* Added for TTYrant, 2026-12-30: see dbrequestcancel */
-+			cancel_seen |= tds->in_cancel;
++		/* Changed for TTYrant, 2026-12-30: not after dbrequestcancel, which sets reads_on and
++		 * then in_cancel, from another thread. So they are read the other way around. */
++		in_cancel = __atomic_load_n(&tds->in_cancel, __ATOMIC_ACQUIRE);
++		if (in_cancel && !tds->reads_on)
++			cancel_seen |= in_cancel;
  		if (cancel_seen) {
  			/* during cancel handle all tokens */
  			flag = TDS_HANDLE_ALL;
-@@ -1631,6 +1632,8 @@
+@@ -1631,6 +1635,8 @@
  	curcol->column_writeable = (curcol->column_flags & 0x08) > 0;
  	curcol->column_identity = (curcol->column_flags & 0x10) > 0;
  	curcol->column_computed = (curcol->column_flags & 0x20) > 0;
@@ -621,7 +633,7 @@
  
  	TDS_GET_COLUMN_TYPE(curcol);	/* sets "cardinal" type */
  
-@@ -2218,7 +2221,8 @@
+@@ -2218,7 +2224,8 @@
  
  	status = tds_get_usmallint(tds);
  
@@ -631,15 +643,14 @@
  
  	more_results = (status & TDS_DONE_MORE_RESULTS) != 0;
  	was_cancelled = (status & TDS_DONE_CANCELLED) != 0;
-@@ -2247,10 +2251,17 @@
+@@ -2247,10 +2254,16 @@
  	rows_affected = IS_TDS72_PLUS(tds->conn) ? tds_get_int8(tds) : tds_get_int(tds);
  	tdsdump_log(TDS_DBG_FUNC, "                rows_affected = %" PRId64 "\n", rows_affected);
  
-+	/* Added for TTYrant, 2026-12-30: a batch that a stop ended has a last DONE with the error flag
-+	 * and no error to go with it. The one that acknowledges the stop comes after that. */
++	/* Added for TTYrant, 2026-12-30: a batch that a stop ended has a last DONE with the error flag.
++	 * The one that acknowledges the stop comes after that. */
 +	if (!was_cancelled)
-+		tds->ended_by_itself = !more_results && (!error || tds->said_error);
-+	tds->said_error = false;
++		tds->ended_by_itself = !more_results && !error;
 +
  	if (was_cancelled || (!more_results && !tds->in_cancel)) {
  		tdsdump_log(TDS_DBG_FUNC, "tds_process_end() state set to TDS_IDLE\n");
@@ -649,11 +660,3 @@
  		if (tds->bulk_query) {
  			tds->out_flag = TDS_BULK;
  			tds_set_state(tds, TDS_SENDING);
-@@ -2522,6 +2533,7 @@
- 		msg.priv_msg_type = 0;
- 		break;
- 	case TDS_ERROR_TOKEN:
-+		tds->said_error = true;	/* Added for TTYrant, 2026-12-30 */
- 		msg.priv_msg_type = 1;
- 		break;
- 	default:

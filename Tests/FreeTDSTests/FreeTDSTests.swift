@@ -266,6 +266,7 @@ import Testing
     }
 
     /// How a batch ends that was asked to stop.
+    /// `failed` is the same for a batch that failed by itself and for one that was stopped after an error.
     enum End: CaseIterable { case stopped, stoppedAfterRows, finished, failed }
 
     /// After a stop the answer is still read, and it says whether the stop came in time.
@@ -312,7 +313,7 @@ import Testing
             while dbnumcols(connection) > 0, dbnextrow(connection) == REG_ROW { rows += 1 }
         }
         #expect(rows == (way == .stopped ? 0 : 2))
-        #expect((dbendedbyitself(connection) != 0) == (way == .finished || way == .failed))
+        #expect((dbendedbyitself(connection) != 0) == (way == .finished))
         #expect(dbdead(connection) == 0)
         dbclose(connection)
         ended.wait()
@@ -389,7 +390,8 @@ import Testing
         var header = [UInt8](repeating: 0, count: 8)
         guard recv(client, &header, 8, MSG_WAITALL) == 8 else { return nil }
         var body = [UInt8](repeating: 0, count: max(Int(header[2]) << 8 | Int(header[3]), 8) - 8)
-        _ = recv(client, &body, body.count, MSG_WAITALL)
+        // A stop has none, and on Linux this would wait for more to come.
+        if !body.isEmpty { _ = recv(client, &body, body.count, MSG_WAITALL) }
         return header[0]
     }
 

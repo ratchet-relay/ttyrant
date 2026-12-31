@@ -987,10 +987,33 @@ struct SQLServerDriverTests {
         #expect(script?.resultsBefore.flatMap(\.messages).map(\.notice) == ["Stop came too late"])
         #expect(try await connection.run("select count(*) from #kept where i = 9", rowLimit: 1).first?.rows == [["0"]])
 
-        // An error of its own is still that.
+        // One that ends with an error looks the same as one that was stopped after it. The error is there.
         let failed = await #expect(throws: DatabaseError.self) { _ = try await late("waitfor delay '00:00:02'\nselect 1/0").get() }
-        #expect(failed?.code == "8134" && failed?.position == 26)
+        #expect(failed?.kind == .canceled && failed?.resultsBefore.flatMap(\.messages).map(\.level) == [.error])
         #expect(await connection.isInTransaction())
+    }
+
+    /// An error before the stop does not make it one that came too late.
+    @Test(arguments: Servers.all) func aStopAfterAnErrorIsAStop(_ server: String) async throws {
+        let connection = try await connect(server)
+        _ = try await connection.run("create procedure #fails as set nocount on; raiserror('x', 16, 1); waitfor delay '00:00:30'", rowLimit: 1)
+        for sql in ["exec #fails", "raiserror('x', 16, 1); waitfor delay '00:00:30'"] {
+            let running = try await waiting(server, connection, sql)
+            connection.cancel()
+            let error = try #require(await running.value)
+            #expect(error.kind == .canceled)
+            let messages = error.resultsBefore.flatMap(\.messages)
+            #expect(messages.map(\.text) == ["x"] && messages.allSatisfy { $0.notice == nil }, "\(messages)")
+        }
+    }
+
+    /// Also when it is asked for in a text that the batch runs.
+    @Test(arguments: Servers.all) func theRowCountIsLeftForATextThatIsRun(_ server: String) async throws {
+        let connection = try await connect(server)
+        for sql in ["exec('select @@rowcount')", "exec sp_executesql N'select @@rowcount'"] {
+            _ = try await connection.run("select top 3 name from sys.all_columns", rowLimit: 10)
+            #expect(try await connection.run(sql, rowLimit: 1).first?.rows == [["3"]])
+        }
     }
 
     /// What the driver puts before a batch on SQL Server 2025 is not seen.

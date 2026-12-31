@@ -189,9 +189,12 @@ extension SQLServerBatch {
 
     /// Whether `signal` can go before it and change nothing. Not where the batch has to start with what it starts
     /// with, as a routine, a view or the bare name of a procedure does, nor where it asks about the
-    /// statement before it. So only for what is known to be fine.
+    /// statement before it, also in a text that it runs. So only for what is known to be fine.
+    /// A procedure that asks for the `@@ROWCOUNT` of the batch before it gets 0, as nothing here tells. Without
+    /// the signal a stop of any procedure would be a guess, and a long one is what most needs a stop.
     var takesSignal: Bool {
-        guard !startsWithQuotedName, let first = words.first?.text, !mentions(["@@rowcount", "rowcount_big", "@@error"]) else { return false }
+        guard !startsWithQuotedName, let first = words.first?.text,
+            !["@@rowcount", "rowcount_big", "@@error"].contains(where: { text.range(of: $0, options: .caseInsensitive) != nil }) else { return false }
         if first == "create" || first == "alter" {
             return words.dropFirst().first.map { ["table", "index", "unique", "clustered", "nonclustered", "database"].contains($0.text) } ?? false
         }
