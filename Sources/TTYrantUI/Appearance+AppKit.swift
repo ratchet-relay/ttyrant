@@ -72,12 +72,35 @@ extension Appearance {
         return TerminalCursor(shape: shape, blinks: cursorBlinks)
     }
 
-    /// The installed families a terminal can use, by name.
+    /// The installed families a terminal can use, by name. The first use
+    /// opens every installed font, so Settings starts it off the main thread:
+    /// only Core Text here, no AppKit.
     static let monospacedFamilies: [String] = {
-        let names = NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? []
-        let families = Set(names.compactMap { NSFont(name: $0, size: 12)?.familyName })
-        return families.filter { !$0.hasPrefix(".") }.sorted()
+        let listed = CTFontManagerCopyAvailableFontFamilyNames() as? [String] ?? []
+        // macOS comes with Courier but leaves it out of its lists.
+        return Set(listed + ["Courier"])
+            .filter { !$0.hasPrefix(".") && isMonospaced(family: $0) }
+            .sorted()
     }()
+
+    /// Whether the family is installed and its regular font says that it is
+    /// monospaced or gives all of ASCII one width. Patched fonts with wide
+    /// icons, such as most Nerd Fonts, do not say so.
+    static func isMonospaced(family: String) -> Bool {
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary)
+        let font = CTFontCreateWithFontDescriptor(descriptor, 12, nil)
+        // For a family that is not installed Core Text opens another one.
+        guard CTFontCopyFamilyName(font) as String == family else { return false }
+        if CTFontGetSymbolicTraits(font).contains(.traitMonoSpace) { return true }
+
+        let characters = (UInt16(0x21)...0x7E).map { UniChar($0) }
+        var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+        guard CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count) else { return false }
+        var advances = [CGSize](repeating: .zero, count: glyphs.count)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        let width = advances[0].width
+        return width > 0 && advances.allSatisfy { abs($0.width - width) < 0.01 }
+    }
 }
 
 extension NSColor {
