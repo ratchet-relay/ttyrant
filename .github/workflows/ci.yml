@@ -1,13 +1,16 @@
 name: CI
 
-# `test` builds the Swift package and runs its tests, on every pull request and again in the
-# merge queue, on the pull request as it would land on main. It installs PostgreSQL and MySQL
-# so the driver tests run against servers of their own instead of skipping. `app` builds the
-# app the way Tools/install.sh does. It is the slowest, so it waits for the merge queue, except
-# on a pull request that touches what most often breaks it or that goes to release/*, which has
-# no queue. Turn the queue off and nothing builds the app before a merge.
+# The `test (...)` jobs build the Swift package and run its tests, on every pull request and
+# again in the merge queue, on the pull request as it would land on main. The UI tests take the
+# longest and share one main thread, so they are divided over several machines
+# (Tools/ci-ui-tests.py). All others are in one job, which installs PostgreSQL and MySQL so the
+# driver tests run against servers of their own instead of skipping. The `app (...)` jobs build
+# the app for one architecture each, as a release does. They wait for the merge
+# queue, except on a pull request that touches what most often breaks them or that goes to
+# release/*, which has no queue. Turn the queue off and nothing builds the app before a merge.
 #
-# Both are required checks on main and release/*. `changes` lets them skip what cannot affect
+# `test` and `app` say whether all of their jobs passed. They are the required checks on main
+# and release/*, so the jobs can change without the rules. `changes` lets them skip what cannot affect
 # them, such as docs (Tools/ci-changes.sh). It skips the jobs and not the workflow: a skipped
 # job counts as passed, while a workflow that never starts leaves its checks waiting for good.
 # If `changes` fails, both run.
@@ -62,8 +65,31 @@ jobs:
           set -o pipefail
           git diff --name-only --no-renames "$BASE" HEAD | tee /dev/stderr | Tools/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
 
-  test:
-    name: test
+  test-ui:
+    name: test (UI ${{ matrix.part }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: xcode-27
+    timeout-minutes: 20
+    strategy:
+      # All that fails is worth knowing at once.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the package and its tests
+        run: swift build --build-tests
+
+      - name: Run this part of the UI tests
+        run: Tools/ci-ui-tests.py "${{ matrix.part }}" "${{ strategy.job-total }}"
+
+  test-others:
+    name: test (all others)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: xcode-27
@@ -108,8 +134,8 @@ jobs:
       - name: Build the package and its tests
         run: swift build --build-tests
 
-      - name: Run the tests
-        run: swift test --skip-build
+      - name: Run all but the UI tests
+        run: swift test --skip-build --skip '^TTYrantUITests\.'
 
       # The tests delete their server when they are done. Its log says why it dropped a connection.
       - name: Show the PostgreSQL server's log
@@ -117,14 +143,35 @@ jobs:
         run: |
           if [ -f "$TTYRANT_TEST_POSTGRES_LOG" ]; then cat "$TTYRANT_TEST_POSTGRES_LOG"; fi
 
-  app:
-    name: app
+  # Run also when the others were canceled: a required check that is skipped counts as passed.
+  test:
+    name: test
+    needs: [changes, test-ui, test-others]
+    if: ${{ always() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that all of its jobs passed
+        env:
+          RESULTS: ${{ needs.test-ui.result }} ${{ needs.test-others.result }}
+        run: |
+          echo "They ended with: $RESULTS"
+          test "$RESULTS" = "success success"
+
+  app-build:
+    name: app (${{ matrix.arch }})
     needs: changes
     if: >-
       ${{ !cancelled() && needs.changes.outputs.code != 'false' && (needs.changes.outputs.app != 'false'
       || github.event_name != 'pull_request' || startsWith(github.base_ref, 'release/')) }}
     runs-on: xcode-27
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,7 +181,8 @@ jobs:
       - name: Build the Release app
         run: |
           xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath .build/xcode -quiet build
+            -destination 'generic/platform=macOS' -derivedDataPath .build/xcode \
+            ARCHS="$ARCH" ONLY_ACTIVE_ARCH=NO -quiet build
           test -d .build/xcode/Build/Products/Release/TTYrant.app
 
       # Xcode keeps a lockfile apart from the package's own, and the build rewrites it when a
@@ -147,16 +195,30 @@ jobs:
             exit 1
           fi
 
-      - name: Check the app runs on Apple silicon and Intel, under the hardened runtime
+      - name: Check the app is for its architecture, under the hardened runtime
         run: |
           binary=.build/xcode/Build/Products/Release/TTYrant.app/Contents/MacOS/TTYrant
-          # lipo checks one architecture a call.
-          lipo "$binary" -verify_arch arm64
-          lipo "$binary" -verify_arch x86_64
+          test "$(lipo -archs "$binary")" = "$ARCH"
           codesign -dv "$binary" 2>&1 | grep 'flags=.*runtime'
 
       - name: Check the plugins in the app
-        run: Tools/check-plugins.sh .build/xcode/Build/Products/Release/TTYrant.app arm64 x86_64
+        run: Tools/check-plugins.sh .build/xcode/Build/Products/Release/TTYrant.app "$ARCH"
+
+  app:
+    name: app
+    needs: [changes, app-build]
+    if: >-
+      ${{ always() && needs.changes.outputs.code != 'false' && (needs.changes.outputs.app != 'false'
+      || github.event_name != 'pull_request' || startsWith(github.base_ref, 'release/')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that all of its jobs passed
+        env:
+          RESULT: ${{ needs.app-build.result }}
+        run: |
+          echo "They ended with: $RESULT"
+          test "$RESULT" = success
 
   report:
     name: report
