@@ -125,6 +125,10 @@ struct SQLServerDriverTests {
         return task
     }
 
+    /// More than the network holds. So a server that is past it has had all before it read by the driver, which
+    /// drops what it has not read when it is stopped.
+    private let flood = "select replicate(cast('x' as varchar(max)), 20000000)"
+
     /// Endless, near enough.
     private let many = "select a.object_id, b.name from sys.all_columns a cross join sys.all_columns b"
 
@@ -530,15 +534,18 @@ struct SQLServerDriverTests {
 
     @Test(arguments: Servers.all) func onlySoManyMessagesAreKept(_ server: String) async throws {
         let connection = try await connect(server)
-        let running = try await waiting(
-            server, connection, "declare @i int = 1; while @i <= 10000 begin print concat('row ', @i); set @i += 1 end; waitfor delay '00:00:30'")
+        let running = try await waiting(server, connection, """
+            declare @i int = 1; while @i <= 3000 begin print concat('row ', @i); set @i += 1 end
+            \(flood)
+            waitfor delay '00:00:30'
+            """)
         connection.cancel()
         let stopped = try #require(await running.value)
         #expect(stopped.kind == .canceled && stopped.resultsBefore.count == 1)
         let said = try #require(stopped.resultsBefore.first).messages
         #expect(said.count == 1001 && said[1000].level == .warning && said[1000].text.hasPrefix("Only the first 1,000 messages are kept.") && said[0].text == "row 1")
         // An error from before the stop is kept, where it came.
-        let failing = try await waiting(server, connection, "print 'a'\nselect 1/0\nprint 'b'\nwaitfor delay '00:00:30'")
+        let failing = try await waiting(server, connection, "print 'a'\nselect 1/0\nprint 'b'\n\(flood)\nwaitfor delay '00:00:30'")
         connection.cancel()
         let after = try #require(await failing.value)
         #expect(after.kind == .canceled && after.resultsBefore.flatMap(\.messages).map(\.level) == [.info, .error, .info])
