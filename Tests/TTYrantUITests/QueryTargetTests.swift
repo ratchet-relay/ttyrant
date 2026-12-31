@@ -1,6 +1,7 @@
 import AppKit
 import DatabaseDriver
 import Foundation
+import SQLServerDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -49,7 +50,7 @@ private struct FakeServer: DatabaseDriver {
     let log: ServerLog
     var name: String { id }
     var urlSchemes: [String] { [id] }
-    let dialect = SQLDialect(keywords: [])
+    var dialect = SQLDialect(keywords: [])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
     func isSystemSchema(_ name: String) -> Bool { name == "sys" }
@@ -302,6 +303,28 @@ private struct FakeServer: DatabaseDriver {
         // The next run is not beside a plan.
         await run("rows", in: pane)
         #expect(pane.viewSwitch.isHidden && pane.messages.scrollView.isHidden)
+    }
+
+    /// A key that did nothing says why in red, as an error does, and runs nothing.
+    @Test func whyNothingRanIsRed() async {
+        let store = ConnectionStore(
+            registry: DriverRegistry([FakeServer(id: "tsql", log: log, dialect: .sqlServer)]),
+            secrets: NoSecrets(), fileURL: folder.appendingPathComponent("tsql.json"))
+        store.save(SavedConnection(id: "s", name: "S", driver: "tsql", values: ["db": "app"]))
+        let pane = QueryPane(settings: ["connection": "s", "text": "q"], appearance: Appearance(), connections: store)
+        func isRed() -> Bool {
+            pane.footer.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .systemRed
+        }
+        await run("a;", in: pane)
+        #expect(log.runs == ["a; @ app.public"] && !isRed())
+        await run("select 1\nselect 2", in: pane)
+        #expect(pane.footer.stringValue == "Nothing ran. Please highlight the query to run." && isRed())
+        pane.explain()
+        await settle(pane)
+        #expect(pane.footer.stringValue == "Nothing to explain. Please highlight the query to run." && isRed())
+        #expect(log.runs == ["a; @ app.public"])
+        await run("b;", in: pane)
+        #expect(log.runs == ["a; @ app.public", "b; @ app.public"] && !isRed())
     }
 
     /// Another login can have another schema, and one kept from before would fail every run.
