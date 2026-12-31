@@ -2,6 +2,7 @@ import AppKit
 import DatabaseDriver
 import MySQLDriver
 import PostgresDriver
+import SQLServerDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -981,10 +982,10 @@ import TTYrantKit
         return editor
     }
 
-    private func mysql(_ indent: CodeIndent) -> (Shown, SQLEditing) {
+    private func mysql(_ indent: CodeIndent, _ dialect: SQLDialect = .mysql) -> (Shown, SQLEditing) {
         let editor = Shown(.sql)
         let sql = editor.language as! SQLEditing
-        sql.dialect = MySQLDriver().dialect
+        sql.dialect = dialect
         editor.view.language?.indent = { indent }
         return (editor, sql)
     }
@@ -1392,6 +1393,65 @@ import TTYrantKit
         // After the body it is a transaction's again.
         let after = "create function f() returns int language plpgsql as $$\nbegin\n\(i)return 1;\nend $$;\nbegin"
         #expect(editor.pressed(Self.newline, in: "\(after)¦") == "\(after)\n¦")
+    }
+
+    /// A `[` opens a name in quotes there, and still gets its closing one, as a bracket does elsewhere.
+    @Test(arguments: [
+        ("select ¦", "[", "select [¦]"), ("select ¦", "[Order Details]", "select [Order Details]¦"), ("select dbo.¦", "[a].", "select dbo.[a].¦"),
+        ("select ¦", "[it's (a)]", "select [it's (a)]¦"), ("select f(¦)", "[a]", "select f([a]¦)"), ("insert t ¦", "([a], [b])", "insert t ([a], [b])¦"),
+        ("select ¦ from t", "[", "select [¦] from t"), ("select ¦", "[a]]b]", "select [a]]b]¦"),
+        ("select ¦", "(", "select (¦)"), ("select * from #t¦", "(", "select * from #t(¦)"), ("select ¦", "N'[a('", "select N'[a('¦"),
+        // Not in a string, a comment or a name, and not before a word.
+        ("select 'a¦'", "[", "select 'a[¦'"), ("select [a¦]", "(", "select [a(¦]"), ("select [a¦]", "[", "select [a[¦]"),
+        ("-- ¦", "[", "-- [¦"), ("/* /* */ ¦ */", "[", "/* /* */ [¦ */"), ("select ¦name", "[", "select [¦name"),
+    ])
+    func inTSQLBracketsClose(before: String, typed: String, after: String) {
+        #expect(mysql(.standard, .sqlServer).0.typed(typed, in: before) == after)
+    }
+
+    @Test func inTSQLABracketGoesWithItsClosingOneAndAroundASelection() {
+        let editor = mysql(.standard, .sqlServer).0
+        _ = editor.typed("[", in: "select ¦")
+        #expect(editor.pressed(Self.backspace) == "select ¦")
+        editor.put("select Order Details¦")
+        editor.view.setSelectedRange(NSRange(location: 7, length: 13))
+        _ = editor.typed("[")
+        #expect(editor.view.string == "select [Order Details]")
+    }
+
+    @Test(arguments: indents)
+    func inTSQLEveryBeginOpensABlock(_ indent: CodeIndent) {
+        let editor = mysql(indent, .sqlServer).0
+        let i = indent.text
+        #expect(editor.pressed(Self.newline, in: "if @x = 1\nbegin¦") == "if @x = 1\nbegin\n\(i)¦")
+        // Nothing need end the statement before it.
+        _ = editor.typed("delete t")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("end ") == "if @x = 1\nbegin\n\(i)delete t\nend ¦")
+        #expect(editor.typed("else begin") == "if @x = 1\nbegin\n\(i)delete t\nend else begin¦")
+        #expect(editor.pressed(Self.newline).hasSuffix("end else begin\n\(i)¦"))
+
+        #expect(editor.pressed(Self.newline, in: "BEGIN TRY¦") == "BEGIN TRY\n\(i)¦")
+        _ = editor.typed("select case a when 1 then 2 end from t")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("END TRY") == "BEGIN TRY\n\(i)select case a when 1 then 2 end from t\nEND TRY¦")
+        #expect(editor.pressed(Self.newline).hasSuffix("\nEND TRY\n¦"))
+        _ = editor.typed("BEGIN CATCH")
+        #expect(editor.pressed(Self.newline).hasSuffix("BEGIN CATCH\n\(i)¦"))
+
+        // These open none, and an `END` does not go back to them.
+        for text in ["begin tran", "begin transaction", "end conversation @h", "select [begin]", "select @begin", "select 1 -- begin"] {
+            #expect(editor.pressed(Self.newline, in: "\(text)¦") == "\(text)\n¦", "\(text)")
+        }
+        for (inside, after) in [("create table t (e datetime2 generated always as row end)", "\nend "), ("select case a when 1 then 2 end as row", "\nend ")] {
+            _ = editor.pressed(Self.newline, in: "if 1 = 0\nbegin\n\(i)\(inside)¦")
+            #expect(editor.typed("end ") == "if 1 = 0\nbegin\n\(i)\(inside)\(after)¦", "\(inside)")
+        }
+        let block = "while 1 = 1\nbegin\n\(i)begin tran\n\(i)end conversation @h\n\(i)set @a = case\n\(i)\(i)when 1 = 1 then 2"
+        _ = editor.pressed(Self.newline, in: block + "¦")
+        #expect(editor.typed("end ") == block + "\n\(i)end ¦")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("end ") == block + "\n\(i)end \nend ¦")
     }
 
     @Test(arguments: indents)

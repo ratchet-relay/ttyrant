@@ -1,3 +1,4 @@
+import CFreeTDS
 import Darwin
 import Foundation
 import Synchronization
@@ -16,6 +17,8 @@ private enum Servers {
     /// One whose certificate is for `localhost` and `sql.example.test`, and the file of its authority.
     static let certified = environment["TTYRANT_TEST_SQLSERVER_TLS"]
     static let authority = environment["TTYRANT_TEST_SQLSERVER_CA"]
+    /// An Azure SQL database that knows the account `az` is signed in as: `name.database.windows.net/database`.
+    static let azure = environment["TTYRANT_TEST_AZURE_SQL"]
     static var isRequired: Bool { environment["TTYRANT_TEST_SQLSERVER_REQUIRED"] != nil }
 
     static func settings(_ server: String) -> ConnectionSettings {
@@ -106,6 +109,29 @@ struct SQLServerDriverTests {
         } catch { return error as? DatabaseError }
     }
 
+    /// Starts a script and returns once the server is at its `waitfor`. A stop sent earlier can come before what
+    /// the script does first.
+    private func waiting(_ server: String, _ connection: any DatabaseConnection, _ sql: String) async throws -> Task<DatabaseError?, Never> {
+        let id = try #require(try await connection.run("select @@spid", rowLimit: 1).first?.rows.first?.first ?? nil)
+        let looker = try await connect(server)
+        let task = Task { await failure(connection, sql) }
+        let start = ContinuousClock.now
+        var isWaiting = false
+        while !isWaiting, ContinuousClock.now - start < .seconds(30) {
+            isWaiting = try await looker.run(
+                "select count(*) from sys.dm_exec_requests where session_id = \(id) and wait_type = 'WAITFOR'", rowLimit: 1
+            ).first?.rows == [["1"]]
+            if !isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        await looker.close()
+        try #require(isWaiting, "The script never got to its waitfor.")
+        return task
+    }
+
+    /// More than the network holds. So a server that is past it has had all before it read by the driver, which
+    /// drops what it has not read when it is stopped.
+    private let flood = "select replicate(cast('x' as varchar(max)), 20000000)"
+
     /// Endless, near enough.
     private let many = "select a.object_id, b.name from sys.all_columns a cross join sys.all_columns b"
 
@@ -121,6 +147,42 @@ struct SQLServerDriverTests {
         #expect(await connection.currentDatabase() == "tempdb")
         await connection.close()
         #expect(await failure(connection, "select 1")?.kind == .connection)
+    }
+
+    /// A name without brackets is taken as it is written, and every word that is refused as one gets them.
+    @Test(arguments: Servers.all) func aNameWithoutBracketsIsTaken(_ server: String) async throws {
+        let connection = try await connect(server)
+        let dialect = SQLDialect.sqlServer
+        let words = dialect.unreservedKeywords.union(dialect.typeNames).union(dialect.functions).union(dialect.tableFunctions)
+            .union(["CustomerID", "Order", "Order Details", "é", "a]b", "_a1", "#a"])
+        // An alias of a column, a name of a table and one of a column.
+        let columns = words.sorted().map { "\(dialect.identifier($0)) int" }.joined(separator: ", ")
+        _ = try await connection.run("declare @t table (\(columns)); select a.CustomerID from @t a", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test(arguments: Servers.all) func aScriptsTransactionStarts(_ server: String) async throws {
+        let connection = try await connect(server)
+        let script = TableScript(
+            statements: ["create table #a (a int)", "insert #a values (1)"], isAtomic: true, start: SQLDialect.sqlServer.transactionStart)
+        _ = try await connection.run(script.sql, rowLimit: 1)
+        #expect(try await connection.run("select @@trancount, count(*) from #a", rowLimit: 1).last?.rows == [["0", "1"]])
+        let wrong = TableScript(statements: ["create table #b (a int)", "select nope from #a"], isAtomic: true, start: script.start)
+        let position = try #require(await failure(connection, wrong.sql)?.position)
+        #expect(try #require(wrong.statement(at: position)) == (1, 8))
+        await connection.close()
+    }
+
+    /// Batches, variables and a procedure: an error is at its own line of the script.
+    @Test(arguments: Servers.all) func anErrorInAScriptIsAtItsLine(_ server: String) async throws {
+        let connection = try await connect(server)
+        let start = "declare @a int = 1\nselect @a\nGO 2\n/* GO\nGO */\ncreate procedure #p @b int as\nbegin\n  select @b\nend\nGO\nexec #p 1\ngo\n"
+        #expect(try await connection.run(start, rowLimit: 10).filter { !$0.columns.isEmpty }.count == 3)
+        let script = start.replacingOccurrences(of: "#p", with: "#q") + "declare @c int = 2\n\nselect @c,\n  nope from sys.objects\nGO\nselect 2"
+        let error = try #require(await failure(connection, script))
+        let place = script.unicodeScalars.prefix(try #require(error.position) - 1)
+        #expect(String(String.UnicodeScalarView(place)).hasSuffix("select @c,\n  "))
+        await connection.close()
     }
 
     @Test(arguments: Servers.all) func aRefusedSignInSaysWhy(_ server: String) async throws {
@@ -351,8 +413,7 @@ struct SQLServerDriverTests {
     @Test(arguments: Servers.all) func aStopThatRollsBackSaysSo(_ server: String) async throws {
         let connection = try await connect(server)
         _ = try await connection.run("set xact_abort on\nGO\nbegin tran", rowLimit: 1)
-        let running = Task { await failure(connection, "waitfor delay '00:00:20'") }
-        try await Task.sleep(for: .milliseconds(300))
+        let running = try await waiting(server, connection, "waitfor delay '00:00:20'")
         connection.cancel()
         let error = try #require(await running.value)
         #expect(error.kind == .canceled && error.rolledBackBefore)
@@ -435,8 +496,7 @@ struct SQLServerDriverTests {
         defer { proxy.close() }
         let connection = try await connect(server) { $0["host"] = "127.0.0.1"; $0["port"] = String(proxy.port) }
         #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
-        let running = Task { await failure(connection, "waitfor delay '00:00:30'") }
-        try await Task.sleep(for: .milliseconds(500))
+        let running = try await waiting(server, connection, "waitfor delay '00:00:30'")
         proxy.silence()
         let start = ContinuousClock.now
         connection.cancel()
@@ -513,16 +573,18 @@ struct SQLServerDriverTests {
 
     @Test(arguments: Servers.all) func onlySoManyMessagesAreKept(_ server: String) async throws {
         let connection = try await connect(server)
-        let running = Task { await failure(connection, "declare @i int = 1; while @i <= 10 print concat('row ', @i)") }
-        try await Task.sleep(for: .seconds(2))
+        let running = try await waiting(server, connection, """
+            declare @i int = 1; while @i <= 3000 begin print concat('row ', @i); set @i += 1 end
+            \(flood)
+            waitfor delay '00:00:30'
+            """)
         connection.cancel()
         let stopped = try #require(await running.value)
         #expect(stopped.kind == .canceled && stopped.resultsBefore.count == 1)
         let said = try #require(stopped.resultsBefore.first).messages
         #expect(said.count == 1001 && said[1000].level == .warning && said[1000].text.hasPrefix("Only the first 1,000 messages are kept.") && said[0].text == "row 1")
         // An error from before the stop is kept, where it came.
-        let failing = Task { await failure(connection, "print 'a'\nselect 1/0\nprint 'b'\nwaitfor delay '00:00:30'") }
-        try await Task.sleep(for: .seconds(1))
+        let failing = try await waiting(server, connection, "print 'a'\nselect 1/0\nprint 'b'\n\(flood)\nwaitfor delay '00:00:30'")
         connection.cancel()
         let after = try #require(await failing.value)
         #expect(after.kind == .canceled && after.resultsBefore.flatMap(\.messages).map(\.level) == [.info, .error, .info])
@@ -922,6 +984,28 @@ struct SQLServerCertificateTests {
         #expect(await problem(try settings("localhost", mode: mode, authority: nil))?.contains("not trusted") == true)
     }
 
+    /// With Entra ID, not verifying is no way out.
+    @Test func aRefusedCertificateHasAHintThatHelps() throws {
+        for auth in ["login", "entra"] {
+            var settings = try settings("localhost", mode: nil, authority: nil)
+            settings["auth"] = auth
+            let endpoint = try SQLServerEndpoint(settings)
+            let error = #expect(throws: DatabaseError.self) { dbclose(try endpoint.open(token: auth == "entra" ? "junk" : nil)) }
+            #expect(error?.hint?.contains("Give the certificate") == true && error?.hint?.contains("not to verify") == (auth == "login"), "\(String(describing: error))")
+        }
+    }
+
+    /// It has no Entra ID set up, so it reads the token, whichever way it is encrypted, and says no.
+    @Test(arguments: [nil, "strict"]) func aTokenIsRefusedByTheServerItself(_ mode: String?) async throws {
+        let endpoint = try SQLServerEndpoint(try settings("localhost", mode: mode, authority: Servers.authority))
+        do {
+            dbclose(try endpoint.open(token: String(repeating: "junk.", count: 500)))
+            Issue.record("it was let in")
+        } catch let error as DatabaseError {
+            #expect(error.code != nil, "\(error.message)")
+        }
+    }
+
     @Test func anUncheckedCertificateIsTaken() async throws {
         #expect(await problem(try settings("127.0.0.1", mode: "trust", authority: nil)) == nil)
     }
@@ -939,5 +1023,21 @@ struct SQLServerCertificateTests {
         }
         #expect(await problem(try tunneled("sql.example.test")) == nil)
         #expect(await problem(try tunneled("other.example.test"))?.contains("another host than other.example.test") == true)
+    }
+}
+
+/// Signs in with the token of the real `az`.
+@Suite(.enabled(if: Servers.azure != nil, "Azure SQL was not tested: TTYRANT_TEST_AZURE_SQL names no database"))
+struct AzureSQLTests {
+    @Test(arguments: [nil, "strict"]) func entraSignsIn(_ mode: String?) async throws {
+        let parts = try #require(Servers.azure).split(separator: "/").map(String.init)
+        var settings = ConnectionSettings(["host": parts[0], "database": parts.count > 1 ? parts[1] : "master", "auth": "entra"])
+        settings["encrypt"] = mode
+        let connection = try await SQLServerDriver().connect(settings)
+        #expect(connection.summary.contains("@\(parts[0])") && connection.summary.hasSuffix("Azure SQL"), "\(connection.summary)")
+        #expect(try await connection.run("select 1 + 1", rowLimit: 10).first?.rows == [["2"]])
+        // All of them, from `master`, which takes a token of its own.
+        #expect(Set(try await connection.databases()).isSuperset(of: ["master", parts.count > 1 ? parts[1] : "master"]))
+        await connection.close()
     }
 }

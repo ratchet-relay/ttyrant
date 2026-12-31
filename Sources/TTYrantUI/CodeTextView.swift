@@ -511,7 +511,8 @@ final class CodeTextView: NSTextView {
         case #selector(insertNewline(_:)) where completions.isOpen:
             // With the word written out already, Return is a new line, as
             // it always is where the language says so.
-            if language?.returnAccepts == true, isListCurrent, let item = completions.selected, completions.completion?.isWritten(item) == false {
+            if language?.returnAccepts == true, isListCurrent, let item = completions.selected, completions.completion?.isWritten(item) == false,
+                !item.isGuess || completions.hasMoved {
                 acceptCompletion()
             } else {
                 closeCompletions()

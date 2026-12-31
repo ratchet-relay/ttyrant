@@ -23,7 +23,8 @@ enum QueryText {
         /// The cursor is in or after a routine or a `DELIMITER`, and where its code ends
         /// cannot be told: anything sent might be a part of it, or too much.
         case unclear
-        /// The dialect runs whole batches, and the text is not plainly one statement: what is at the cursor cannot be told.
+        /// The dialect runs whole batches, and where the statement at the cursor ends cannot be told, or it uses a variable
+        /// of the rest of its batch.
         case partOfBatch
     }
 
@@ -32,42 +33,39 @@ enum QueryText {
     /// cursor first, else the last one before that line, else the first there
     /// is. Nil when there is none.
     static func atCursor(_ cursor: Int, in text: String, dialect: SQLDialect) -> AtCursor? {
+        if dialect.batchSeparator != nil {
+            let statements = batchStatements(in: text, dialect: dialect)
+            guard let index = index(at: cursor, in: text, of: statements.map(\.range)) else { return nil }
+            guard statements[index].isClear else { return .partOfBatch }
+            return statement(from: statements[index].start, statements[index].range, in: text)
+        }
         let statements = SQLScript.statements(in: text, dialect: dialect)
-        let whole = text as NSString
-        let line = whole.lineRange(for: NSRange(location: min(cursor, whole.length), length: 0))
-        let before = statements.last { $0.range.upperBound < cursor }
-        let after = statements.first { $0.range.lowerBound > cursor }
-        let found: SQLScript.Statement?
-        if let at = statements.first(where: { $0.range.lowerBound <= cursor && cursor <= $0.range.upperBound }) {
-            found = at
-        } else if let after, after.range.lowerBound < NSMaxRange(line), (before?.range.upperBound ?? 0) <= line.location {
-            found = after
-        } else {
-            found = before ?? after
-        }
-        guard let found else { return nil }
-        if let separator = dialect.batchSeparator,
-            statements.count > 1 || hasLine(of: separator, in: text, dialect) || !isPlainlyOne(outerWords(in: text, dialect)) {
-            return .partOfBatch
-        }
+        guard let found = index(at: cursor, in: text, of: statements.map(\.range)).map({ statements[$0] }) else { return nil }
         if found.isRest && !found.isOneRoutine { return .unclear }
         // `DELIMITER` is for MySQL's own client: from there on, a semicolon
         // need not end a statement.
         if statements.contains(where: { $0.start <= found.start && $0.words.first == "delimiter" }) { return .unclear }
-        // With the comments before it, as some are hints to the server.
-        var start = found.start
-        while start < found.range.lowerBound, let unit = UnicodeScalar(whole.character(at: start)),
-            CharacterSet.whitespacesAndNewlines.contains(unit) { start += 1 }
-        return .statement(
-            sql: whole.substring(with: NSRange(start..<found.range.upperBound)), offset: start, range: NSRange(found.range))
+        return statement(from: found.start, found.range, in: text)
     }
 
-    /// Whether a line is only `word`, with or without a number after it.
-    private static func hasLine(of word: String, in text: String, _ dialect: SQLDialect) -> Bool {
-        String(decoding: bareUnits(text, dialect), as: UTF16.self).split(whereSeparator: \.isNewline).contains { line in
-            let words = line.split(whereSeparator: \.isWhitespace)
-            return words.first?.lowercased() == word && words.count <= 2 && words.dropFirst().allSatisfy { $0.allSatisfy(\.isNumber) }
-        }
+    /// Which of the statements at `ranges`, in the order of the text, is the one at the cursor.
+    private static func index(at cursor: Int, in text: String, of ranges: [Range<Int>]) -> Int? {
+        let whole = text as NSString
+        let line = whole.lineRange(for: NSRange(location: min(cursor, whole.length), length: 0))
+        if let at = ranges.firstIndex(where: { $0.lowerBound <= cursor && cursor <= $0.upperBound }) { return at }
+        let before = ranges.lastIndex { $0.upperBound < cursor }
+        let after = ranges.firstIndex { $0.lowerBound > cursor }
+        if let after, ranges[after].lowerBound < NSMaxRange(line), (before.map { ranges[$0].upperBound } ?? 0) <= line.location { return after }
+        return before ?? after
+    }
+
+    /// With the comments before it, from `start` on, as some are hints to the server.
+    private static func statement(from start: Int, _ range: Range<Int>, in text: String) -> AtCursor {
+        let whole = text as NSString
+        var start = start
+        while start < range.lowerBound, let unit = UnicodeScalar(whole.character(at: start)),
+            CharacterSet.whitespacesAndNewlines.contains(unit) { start += 1 }
+        return .statement(sql: whole.substring(with: NSRange(start..<range.upperBound)), offset: start, range: NSRange(range))
     }
 
     /// Where an error's 1-based position falls in the editor, one character
@@ -84,12 +82,18 @@ enum QueryText {
     /// What to mark for an error at `range`: the whole name it falls in,
     /// such as `shop.ordrs` or `"Order"`, or the one character when it is
     /// not in a name.
-    static func errorMark(_ range: NSRange, in text: String) -> NSRange {
+    static func errorMark(_ range: NSRange, in text: String, dialect: SQLDialect? = nil) -> NSRange {
         let units = Array(text.utf16)
+        let marks = dialect?.nameMarks.compactMap { String($0).utf16.first } ?? []
+        // A name in brackets, `dbo.[Order Details]`, can have a space in it.
+        if let dialect, dialect.identifierQuotes.contains(where: { $0.open == "[" }) {
+            let names = SQLTokenizer.tokens(in: units, dialect: dialect).filter { $0.kind == .quotedIdentifier }
+            if let name = names.first(where: { NSLocationInRange(range.location, $0.range) }) { return name.range }
+        }
         func isNameUnit(_ unit: UInt16) -> Bool {
             switch unit {
             case 48...57, 65...90, 97...122, 95, 36, 46, 34: true  // digits, letters, _ $ . "
-            default: unit > 127
+            default: unit > 127 || marks.contains(unit)
             }
         }
         guard range.location < units.count, isNameUnit(units[range.location]) else { return range }
@@ -190,7 +194,8 @@ enum QueryText {
             : RowCap(count: maxRows, reason: .maximum)
         if dialect.limitsWithTop {
             let query = exportQuery(sql, dialect: dialect)
-            let isOneBatch = dialect.batchSeparator.map { !hasLine(of: $0, in: query.sql, dialect) } ?? true
+            let units = Array(query.sql.utf16)
+            let isOneBatch = SQLScript.separators(in: units, tokens: SQLTokenizer.tokens(in: units, dialect: dialect), dialect: dialect).isEmpty
             guard !query.hasSeveralStatements, isOneBatch, let asked = topOrFetch(in: query.sql, dialect) else { return byDefault }
             guard let count = Int(asked), count <= maxRows else { return RowCap(count: maxRows, reason: .maximum) }
             return RowCap(count: count, reason: .query)
@@ -232,73 +237,16 @@ enum QueryText {
         return after.first == "percent" || after.starts(with: ["with", "ties"]) ? "all" : number(at: next + 1)
     }
 
-    /// Each word outside of parentheses in lower case, and what is in a pair of them as one, `(5)`.
-    /// None is from a comment, and one from a string or a quoted name has nothing of its text.
-    private static func outerWords(in sql: String, _ dialect: SQLDialect) -> [String] {
-        let bare = String(decoding: bareUnits(sql, dialect), as: UTF16.self) as NSString
-        // A name has its dots with it, `t.enable`, but `select.5` is two words.
-        let regex = try! NSRegularExpression(
-            pattern: SQLDialect.transactNumber + #"|\.*[\p{L}_@#$][\w@#$]*(?:\.+[\p{L}_@#$][\w@#$]*)*|[\w@#$]+|\x{2}+|[()]"#)
-        var words: [String] = []
-        var depth = 0
-        for match in regex.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
-            let word = bare.substring(with: match.range).lowercased()
-            if word == ")" { depth = max(0, depth - 1) }
-            if depth > 0 { words[words.count - 1] += word + " " } else if word != ")" { words.append(word) }
-            if word == "(" { depth += 1 }
-        }
-        return words
-    }
-
-    /// Whether `words` are plainly one statement. T-SQL needs no semicolon between two, and a change is not to run unseen
-    /// beside a query. So any other word that can start a statement makes it not plain, even where it is a part of the
-    /// first, as in `if ... else` or `insert ... select`. To let more run, know where a statement ends: no exceptions here.
-    private static func isPlainlyOne(_ words: [String]) -> Bool {
-        let starting: Set = [
-            "alter", "backup", "begin", "break", "bulk", "checkpoint", "close", "commit", "continue", "copy", "create", "dbcc", "deallocate",
-            "declare", "delete", "deny", "disable", "drop", "enable", "exec", "execute", "fetch", "get", "goto", "grant", "if", "insert", "kill",
-            "merge", "move", "open", "print", "raiserror", "readtext", "receive", "reconfigure", "rename", "restore", "return", "revert", "revoke",
-            "rollback", "save", "select", "send", "set", "setuser", "shutdown", "throw", "truncate", "update", "updatetext", "use", "waitfor",
-            "while", "writetext",
-        ]
-        guard let first = words.first else { return true }
-        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
-        /// Two that start a statement only with what follows them. Alone they are in others: `case ... end`, `alter table t add a int`.
-        func startsWithNext(_ index: Int) -> Bool {
-            switch (words[index], word(index + 1)) {
-            case ("end", "conversation"): true
-            case ("add", "sensitivity"): word(index + 2) == "classification"
-            case ("add", "signature"): word(index + 2) == "to"
-            case ("add", "counter"): word(index + 2) == "signature"
-            default: false
-            }
-        }
-        // The server takes a routine or a view only as all of its batch.
-        if first == "create" || first == "alter", let kind = words.dropFirst().first(where: { $0 != "or" && $0 != "alter" }),
-            ["procedure", "proc", "function", "trigger", "view"].contains(kind) { return true }
-        // After `with a as (...)` comes the statement it is for.
-        guard let verb = first == "with" ? words.firstIndex(where: starting.contains) : 0 else { return true }
-        var needsSet = words[verb] == "update" && word(verb + 1) != "statistics"
-        for index in words.indices.dropFirst(verb + 1) where starting.contains(words[index]) || startsWithNext(index) {
-            switch words[index] {
-            case "set" where needsSet: needsSet = false
-            case "select" where words[verb] == "select" && (["union", "except", "intersect"].contains(word(index - 1))
-                || word(index - 1) == "all" && word(index - 2) == "union"): continue
-            // `drop table if exists a`: the statement has its query in parentheses.
-            case "if" where words[verb] == "drop" && word(index + 1) == "exists" && !word(index + 2).isEmpty && !word(index + 2).hasPrefix("("): continue
-            // `offset 5 rows fetch next 5 rows only`, and not the FETCH of a cursor.
-            case "fetch" where words[verb] == "select" && ["row", "rows"].contains(word(index - 1)) && ["row", "rows"].contains(word(index + 3)): continue
-            default: return false
-            }
-        }
-        return true
-    }
-
     /// The text with a space for each unit of a comment, and U+0002 for each of a string or a quoted name:
     /// neither a space nor a part of a word, as a word can follow one at once.
-    private static func bareUnits(_ sql: String, _ dialect: SQLDialect) -> [UInt16] {
-        var units = Array(sql.utf16)
-        for token in SQLTokenizer.tokens(in: sql, dialect: dialect) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+    static func bareUnits(_ sql: String, _ dialect: SQLDialect) -> [UInt16] {
+        let units = Array(sql.utf16)
+        return bareUnits(units, SQLTokenizer.tokens(in: units, dialect: dialect))
+    }
+
+    static func bareUnits(_ sql: [UInt16], _ tokens: [SQLToken]) -> [UInt16] {
+        var units = sql
+        for token in tokens where [.string, .comment, .quotedIdentifier].contains(token.kind) {
             for index in token.range.location..<min(NSMaxRange(token.range), units.count) {
                 if token.kind != .comment { units[index] = 2 } else if ![10, 13].contains(units[index]) { units[index] = 0x20 }
             }

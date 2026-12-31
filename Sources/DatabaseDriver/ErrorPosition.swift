@@ -5,7 +5,7 @@ extension TableScript {
     /// right after its end is where something was missing: so is one in what
     /// ends it, and one at the end of all that is sent.
     public func statement(at position: Int) -> (index: Int, position: Int)? {
-        var start = isAtomic ? "BEGIN;\n".unicodeScalars.count : 0
+        var start = isAtomic ? (self.start + ";\n").unicodeScalars.count : 0
         for (index, statement) in statements.enumerated() {
             let count = statement.unicodeScalars.count
             let next = start + count + ";\n".unicodeScalars.count
@@ -18,7 +18,7 @@ extension TableScript {
 
     /// Where in `sql` a position in one of its statements is.
     public func position(_ position: Int, inStatement index: Int) -> Int {
-        let before = (isAtomic ? ["BEGIN"] : []) + statements[..<index]
+        let before = (isAtomic ? [start] : []) + statements[..<index]
         return before.reduce(position) { $0 + $1.unicodeScalars.count + ";\n".unicodeScalars.count }
     }
 }

@@ -118,12 +118,19 @@ extension EditorLanguage {
     /// `UNTIL`, for its `REPEAT`. A branch's word closes
     /// only under a line that ends in `THEN`, so that the `ELSE` of a `CASE`
     /// written in one line each stays too.
+    ///
+    /// In T-SQL every `BEGIN` opens a block, and so does the `TRY` or the `CATCH` after one.
     private static func sqlBlocks(_ dialect: SQLDialect) -> CodeBlocks {
         let branch = ["then"]
         let inRoutine: @MainActor (String, Int) -> Bool = { SQLScript.isRoutineCode(at: $1, in: $0, dialect: dialect) }
+        let isTransact = dialect.statementsWithBegin != nil
+        let isAfterBegin: @MainActor (String, Int) -> Bool = { text, at in
+            (text as NSString).substring(to: at).range(of: #"\bbegin\s+$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        let ofTry: [CodeBlocks.Word] = isTransact ? ["try", "catch"].map { .init(text: $0, opens: true, counts: isAfterBegin) } : []
         return CodeBlocks(
             words: [
-                .init(text: "begin", opens: true, counts: inRoutine),
+                .init(text: "begin", opens: true, counts: isTransact ? nil : inRoutine),
                 .init(text: "do", opens: true, counts: inRoutine), .init(text: "repeat", opens: true, counts: inRoutine),
                 .init(text: "then", opens: true), .init(text: "loop", opens: true), .init(text: "case", opens: true),
                 .init(text: "else", opens: true, closes: true, after: branch),
@@ -131,7 +138,7 @@ extension EditorLanguage {
                 .init(text: "until", closes: true, opener: { SQLBlockReader.opener(of: "until", at: $1, in: $0, $2, dialect: dialect) }),
                 .init(text: "elsif", closes: true, after: branch), .init(text: "elseif", closes: true, after: branch),
                 .init(text: "when", closes: true, after: branch),
-            ],
+            ] + ofTry,
             ignoresCase: true)
     }
 }
@@ -156,7 +163,7 @@ final class SQLCompleter: CodeCompleter {
 
     func complete(_ request: CodeRequest, later: @escaping @MainActor (CodeAnswer) -> Void) -> CodeAnswer {
         // A letter opens the list, and anything changes one that is open.
-        let opens = request.typed.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
+        let opens = request.typed.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." || context.dialect?.nameMarks.contains($0) == true }
         if !request.isAsked, !request.isListOpen {
             guard let opens else { return .unchanged }
             if !opens { return .notHere }
@@ -186,6 +193,7 @@ extension CodeCompletions {
 extension CodeCompletions.Item {
     init(_ item: SQLCompletion.Item) {
         self.init(title: item.title, detail: item.detail, text: item.text, caretFromEnd: item.caretFromEnd)
+        isGuess = item.isGuess
         switch item.kind {
         case .keyword: color = .keyword
         case .type: color = .typeName

@@ -71,6 +71,8 @@ final class QueryPane: NSObject, Pane {
     private var running: Task<Void, Never>?
     /// True while a query, not a connection, is under way: only that can be canceled.
     private var querying = false
+    /// `running` is waiting for a connection, which can take a minute or more.
+    private var isConnecting = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
     /// What the server said in all of `results`.
@@ -651,6 +653,10 @@ final class QueryPane: NSObject, Pane {
     }
 
     private func showProblem(_ error: any Error) {
+        if error is CancellationError || (error as? DatabaseError)?.kind == .canceled {
+            waiting = nil
+            return say("Canceled.")
+        }
         showProblem((error as? DatabaseError).map { QueryText.describe($0, in: "") } ?? String(describing: error))
     }
 
@@ -962,8 +968,15 @@ final class QueryPane: NSObject, Pane {
         // A plan's connection takes a stop only while a statement runs on
         // it; its task takes one at any time.
         if isPlanning { return running?.cancel() ?? () }
+        if isConnecting { return stopConnecting() }
         guard querying else { return NSSound.beep() }
         connection?.cancel()
+    }
+
+    /// Not over at once: a driver may finish the try it is at.
+    private func stopConnecting() {
+        running?.cancel()
+        wait(for: "Canceling…")
     }
 
     /// The open connection, or a new one when there is none or the
@@ -975,13 +988,22 @@ final class QueryPane: NSObject, Pane {
         dropConnection()
         sayStatus("Connecting…")
         wait(for: "Connecting…")
+        isConnecting = true
+        defer { isConnecting = false }
         do {
             let settings = try await connectionSettings(driver, target)
             // The tab may have been closed while macOS asked for the password.
             try Task.checkCancellation()
             let opened = try await Self.open(driver, settings, schema: schema)
+            // For some drivers a query of its own.
+            let opensOn = await opened.currentSchema()
+            // It may have been let in just as it was canceled. Nothing is waited for from here on.
+            if Task.isCancelled {
+                await opened.close()
+                throw CancellationError()
+            }
             sessionDatabase = opened.database
-            sessionSchema = await opened.currentSchema()
+            sessionSchema = opensOn
             connection = opened
             connectedTo = key
             showTarget()
@@ -999,7 +1021,7 @@ final class QueryPane: NSObject, Pane {
             return opened
         } catch {
             sayStatus("Not connected")
-            throw error
+            throw Task.isCancelled ? CancellationError() : error
         }
     }
 
@@ -1050,7 +1072,8 @@ final class QueryPane: NSObject, Pane {
 
     private func show(_ error: any Error, sql: String, after before: String) {
         // Stopping a query is the user's doing, not a failure.
-        let error = error as? DatabaseError ?? DatabaseError(kind: .query, message: String(describing: error))
+        let error = error as? DatabaseError
+            ?? DatabaseError(kind: error is CancellationError ? .canceled : .query, message: String(describing: error))
         lastRun = (QueryText.describe(error, in: sql, after: before), error.kind == .canceled ? .canceled : .failed)
         // What ran before the statement that failed still has its results.
         show(error.resultsBefore, error: error, sql: sql, after: before, elapsed: elapsed)
@@ -1070,7 +1093,7 @@ final class QueryPane: NSObject, Pane {
         // is not known.
         if let position = error.position, editor.version == ranVersion,
             let range = QueryText.errorRange(position: position, in: sql, offset: before.utf16.count) {
-            let mark = QueryText.errorMark(range, in: editor.string)
+            let mark = QueryText.errorMark(range, in: editor.string, dialect: self.sql.dialect)
             editor.setProblems([CodeProblem(range: mark, message: error.message, version: ranVersion)], from: Self.running)
             editor.scrollRangeToVisible(mark)
         }
@@ -2458,7 +2481,10 @@ extension QueryPane: SavedConnectionUser {
     /// Turned off in the Connections panel: stop, and close.
     @discardableResult
     func letGoOfConnection() -> Task<Void, Never>? {
-        guard connection != nil else { return nil }
+        guard connection != nil else {
+            if isConnecting { stopConnecting() }
+            return nil
+        }
         connection?.cancel()
         running?.cancel()
         let closing = dropConnection()

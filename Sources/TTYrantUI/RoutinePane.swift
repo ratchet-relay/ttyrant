@@ -314,7 +314,8 @@ final class RoutineModel {
         let review = TableDesignReview(
             name: made.name, place: whereItIs, isNew: true,
             script: TableScript(
-                statements: [text.withoutLastSemicolon], isAtomic: driver.capabilities.hasTransactionalDDL),
+                statements: [text.withoutLastSemicolon], isAtomic: driver.capabilities.hasTransactionalDDL,
+                start: driver.dialect.transactionStart),
             warnings: [], noun: made.kind.rawValue)
         /// The arguments of those that had the name already.
         var before: Set<String> = []

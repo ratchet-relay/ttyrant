@@ -18,8 +18,15 @@ public struct SQLServerDriver: DatabaseDriver {
             ConnectionField(id: "host", label: "Host", placeholder: "such as localhost", isRequired: true),
             ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "1433"),
             ConnectionField(id: "database", label: "Database", placeholder: "the user's default"),
-            ConnectionField(id: "user", label: "User", isRequired: true),
-            ConnectionField(id: "password", label: "Password", kind: .secret),
+            ConnectionField(
+                id: "auth", label: "Authentication",
+                kind: .choice([
+                    .init("", "SQL Server login", note: "With a user and a password of the server's own."),
+                    .init("entra", "Entra ID", note: EntraToken().note),
+                ])),
+            ConnectionField(id: "user", label: "User", condition: .init("auth", in: [""]), isRequired: true),
+            ConnectionField(id: "password", label: "Password", kind: .secret, condition: .init("auth", in: [""])),
+            ConnectionField(id: "tenant", label: "Tenant", placeholder: "the az command's default", condition: .init("auth", in: ["entra"])),
         ] + ConnectionField.sshTunnel + [
             ConnectionField(
                 id: "encrypt", label: "Mode",
@@ -126,7 +133,27 @@ public struct SQLServerDriver: DatabaseDriver {
     }
 
     public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        try await SQLServerConnection.connect(try SQLServerEndpoint(settings))
+        let endpoint = try SQLServerEndpoint(settings)
+        return try await Self.waitingForPaused { try await SQLServerConnection.connect(endpoint) }
+    }
+
+    /// The first sign-in to a paused Azure database wakes it, which takes about a minute. Azure holds the sign-in
+    /// meanwhile, for longer than the library waits, or refuses it. Either can also mean that it is down.
+    static func waitingForPaused<T>(
+        patience: Duration = .seconds(90), pause: Duration = .seconds(2), _ connect: () async throws -> T
+    ) async throws -> T {
+        let start = ContinuousClock.now
+        while true {
+            do {
+                return try await connect()
+            } catch var error as DatabaseError where SQLServerEndpoint.mayBeWaking(error) {
+                guard ContinuousClock.now - start + pause < patience else {
+                    error.wasWaitedFor = true
+                    throw error
+                }
+                try await Task.sleep(for: pause)
+            }
+        }
     }
 }
 
@@ -142,9 +169,20 @@ struct SQLServerEndpoint: Sendable {
         case trust
     }
 
+    enum SignIn: String, Sendable {
+        /// A login of the server's own, or a database's user, with a password.
+        case login
+        /// A Microsoft account, through a token.
+        case entra
+    }
+
     var host: String
     var port: UInt16 = 1433
-    var user: String
+    var signIn: SignIn = .login
+    /// Empty with Entra ID: the token says who it is.
+    var user = ""
+    /// Entra's, for someone with several.
+    var tenant: String?
     var password: String?
     var database: String?
     var encryption: Encryption = .verify
@@ -158,7 +196,7 @@ struct SQLServerEndpoint: Sendable {
         tunnel = settings.tunnel
         var values: [String: String] = [:]
         if let url = settings["url"] { values = try Self.values(fromURL: url) }
-        for key in ["host", "port", "database", "user", "password", "encrypt"] {
+        for key in ["host", "port", "database", "user", "password", "encrypt", "auth", "tenant"] {
             if let value = settings[key] { values[key] = value }
         }
         if let path = settings.path("ca-file") { values["ca-file"] = path }
@@ -172,15 +210,31 @@ struct SQLServerEndpoint: Sendable {
             guard let number = UInt16(port), number > 0 else { throw Self.problem("The port \(port) is not a port number.") }
             self.port = number
         }
-        guard let user = values["user"] else { throw Self.problem("The user is missing. Only SQL Server logins can be used.") }
-        self.user = user
-        password = values["password"]
+        if let name = values["auth"] {
+            guard let signIn = SignIn(rawValue: name.lowercased()) else { throw Self.problem("auth=\(name) is not one of login and entra.") }
+            self.signIn = signIn
+        }
+        // What is left over from the other way to sign in does not count.
+        switch signIn {
+        case .login:
+            guard let user = values["user"] else {
+                throw Self.problem("The user is missing. To sign in with Entra ID, choose it as the authentication, or put auth=entra in the URL.")
+            }
+            self.user = user
+            password = values["password"]
+        case .entra:
+            tenant = values["tenant"]
+        }
         database = values["database"]
         if let mode = values["encrypt"] {
             guard let encryption = Encryption(rawValue: mode.lowercased()) else {
                 throw Self.problem("encrypt=\(mode) is not one of verify, strict and trust.")
             }
             self.encryption = encryption
+        }
+        // Whoever has the token is the user, on every server that takes it.
+        guard signIn != .entra || encryption != .trust else {
+            throw Self.problem("Signing in with Entra ID needs a server whose certificate is verified. Choose another SSL mode than “Do not verify”.")
         }
         // One left over from another mode does not count.
         certificateAuthority = encryption == .trust ? nil : values["ca-file"]
@@ -192,7 +246,7 @@ struct SQLServerEndpoint: Sendable {
     private static func problem(_ message: String) -> DatabaseError { DatabaseError(kind: .connection, message: message) }
 
     /// What a URL can have after its `?`.
-    static let parameters: Set = ["database", "encrypt", "ca-file", "password"]
+    static let parameters: Set = ["database", "encrypt", "ca-file", "password", "auth", "tenant"]
 
     /// `sqlserver://user:password@host:port/database?encrypt=strict&ca-file=/path`.
     private static func values(fromURL url: String) throws -> [String: String] {
@@ -213,7 +267,7 @@ struct SQLServerEndpoint: Sendable {
         for item in parts.queryItems ?? [] {
             let name = item.name.lowercased()
             guard parameters.contains(name) else {
-                throw problem("\(item.name) in the URL is not known. It can have database, encrypt and ca-file.")
+                throw problem("\(item.name) in the URL is not known. It can have database, encrypt, ca-file, auth and tenant.")
             }
             guard let value = item.value, !value.isEmpty else { continue }
             if name == "database", let instance = values["database"] {
@@ -231,21 +285,21 @@ struct SQLServerEndpoint: Sendable {
     nonisolated(unsafe) private static var hasConnected = false
 
     /// Opens a connection as these settings say, or throws what the server
-    /// or the library said.
-    func open() throws -> OpaquePointer {
+    /// or the library said. `token` is Entra's, and is not kept.
+    func open(token: String?) throws -> OpaquePointer {
         SQLServerConnection.libraryReady
         Self.first.lock()
         if Self.hasConnected {
             Self.first.unlock()
-            return try login()
+            return try login(token)
         }
         defer { Self.first.unlock() }
-        let opened = try login()
+        let opened = try login(token)
         Self.hasConnected = true
         return opened
     }
 
-    private func login() throws -> OpaquePointer {
+    private func login(_ token: String?) throws -> OpaquePointer {
         guard let login = dblogin() else { throw Self.problem("out of memory") }
         defer { dbloginfree(login) }
         func set(_ value: String, _ which: Int32, _ what: String) throws {
@@ -253,7 +307,11 @@ struct SQLServerEndpoint: Sendable {
         }
         // Always set: without a version the library tries older ones, which know no encryption.
         dbsetlversion(login, BYTE(DBVERSION_74))
-        try set(user, Int32(DBSETUSER), "user")
+        if let token {
+            guard dbsetlaccesstoken(login, token) == SUCCEED else { throw Self.problem("out of memory") }
+        } else {
+            try set(user, Int32(DBSETUSER), "user")
+        }
         if let password { try set(password, Int32(DBSETPWD), "password") }
         if let database { try set(database, Int32(DBSETDBNAME), "database's name") }
         try set("TTYrant", Int32(DBSETAPP), "app's name")
@@ -274,6 +332,11 @@ struct SQLServerEndpoint: Sendable {
 
     /// What Azure says of a database that is paused, and wakes it. It can be down for another reason, too.
     private static let notAvailable = 40613
+    private static let refusedWhileWaking = "It may be waking up. Try again in a minute."
+    private static let heldWhileWaking = "The database may be waking up. Try again in a minute."
+
+    /// Whether `failure` said so of it.
+    static func mayBeWaking(_ error: DatabaseError) -> Bool { [refusedWhileWaking, heldWhileWaking].contains(error.hint) }
 
     /// Why there is no connection.
     func failure(_ said: Said) -> DatabaseError {
@@ -286,7 +349,11 @@ struct SQLServerEndpoint: Sendable {
         }
         if let refused = errors.first {
             var error = DatabaseError(kind: .connection, message: refused.text, code: String(refused.number))
-            if refused.number == Self.notAvailable { error.hint = "It may be waking up. Try again in a minute." }
+            if refused.number == Self.notAvailable { error.hint = Self.refusedWhileWaking }
+            // It calls the user “<token-identified principal>”. Azure says the same of a database that does not exist.
+            if refused.number == 18456, signIn == .entra {
+                error.hint = "Either the server does not know the account that the az command is signed in as, or \(database ?? "the default database") does not exist or has no user for it."
+            }
             return error
         }
         let place = "\(host):\(port)"
@@ -294,7 +361,7 @@ struct SQLServerEndpoint: Sendable {
         if numbers.contains(Int32(SYBEUHST)) { return Self.problem("The host \(host) was not found.") }
         if let refused = said.libraryErrors.first(where: { $0.number == Int32(SYBEFCON) }), refused.reason > 0 {
             var error = Self.problem("The server's certificate was not accepted: \(Self.reason(refused.reason, host: host)).")
-            error.hint = "Give the certificate of the authority that signed it, or choose not to verify it."
+            error.hint = "Give the certificate of the authority that signed it" + (signIn == .entra ? "." : ", or choose not to verify it.")
             return error
         }
         if let unreachable = said.libraryErrors.first(where: { $0.number == Int32(SYBECONN) }), unreachable.reason > 0 {
@@ -303,7 +370,7 @@ struct SQLServerEndpoint: Sendable {
         if numbers.contains(Int32(SYBETIME)) {
             var error = Self.problem("\(place) did not answer in time.")
             // Azure can also hold the sign-in to a paused database until it is awake, which takes longer than we wait.
-            if host.lowercased().hasSuffix(".database.windows.net") { error.hint = "The database may be waking up. Try again in a minute." }
+            if host.lowercased().hasSuffix(".database.windows.net") { error.hint = Self.heldWhileWaking }
             return error
         }
         var error = Self.problem("The server at \(place) did not complete the sign-in.")
@@ -325,7 +392,7 @@ struct SQLServerEndpoint: Sendable {
 }
 
 extension SQLDialect {
-    /// The words a query is colored with. Completion and the rest of T-SQL are issue 673's.
+    /// T-SQL. The functions are SQL Server 2022's, and at the end of the list those that came with 2025.
     public static let sqlServer = SQLDialect(
         keywords: Set(
             """
@@ -343,13 +410,53 @@ extension SQLDialect {
             view waitfor when where while with within writetext
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         unreservedKeywords: Set(
-            "apply catch go isolation nolock output partition returns throw try".split(separator: " ").map(String.init)),
+            """
+            after apply catch committed conversation dialog encryption fast_forward following go include instead isolation matched
+            maxrecursion next nocount nolock offset only out output partition persisted preceding readonly readpast recompile
+            repeatable returns row rowlock rows schemabinding scroll sequence serializable snapshot sparse synonym tablock throw
+            ties try unbounded uncommitted updlock using xact_abort
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        // `regexp_like` since SQL Server 2025.
+        reservedWords: Set(
+            "regexp_like semantickeyphrasetable semanticsimilaritydetailstable semanticsimilaritytable try_convert"
+                .split(separator: " ").map(String.init)),
         typeNames: Set(
             """
             bigint binary bit char date datetime datetime2 datetimeoffset decimal float geography geometry hierarchyid image int json
             money nchar ntext numeric nvarchar real rowversion smalldatetime smallint smallmoney sql_variant sysname text time timestamp tinyint
             uniqueidentifier varbinary varchar vector xml
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functions: Set(
+            """
+            avg checksum_agg count count_big grouping grouping_id max min percentile_cont percentile_disc stdev stdevp string_agg sum
+            var varp first_value lag last_value lead ntile ascii char charindex concat concat_ws difference format left len lower
+            ltrim nchar patindex quotename replace replicate reverse right rtrim soundex space str string_escape stuff substring
+            translate trim unicode upper cast choose coalesce convert greatest iif isnull least nullif parse try_cast try_convert
+            try_parse date_bucket dateadd datediff datediff_big datefromparts datename datepart datetime2fromparts
+            datetimefromparts datetimeoffsetfromparts datetrunc day eomonth isdate month smalldatetimefromparts switchoffset
+            timefromparts todatetimeoffset year abs acos asin atan atn2 bit_count ceiling cos cot degrees exp floor log log10 power
+            radians rand round sign sin sqrt square tan isjson json_array json_modify json_object json_path_exists json_query
+            json_value binary_checksum checksum compress decompress hashbytes isnumeric col_length col_name columnproperty
+            databasepropertyex db_id db_name formatmessage has_perms_by_name ident_current indexproperty object_definition
+            object_id object_name object_schema_name objectproperty parsename schema_id schema_name serverproperty session_context
+            sql_variant_property suser_id suser_name suser_sname trigger_nestlevel type_id type_name user_id user_name
+            json_arrayagg json_objectagg regexp_count regexp_instr regexp_like regexp_replace regexp_substr vector_distance
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functionsWithoutArguments: Set(
+            """
+            app_name cume_dist current_timezone dense_rank error_line error_message error_number error_procedure error_severity
+            error_state getdate getutcdate host_name newid newsequentialid original_login percent_rank pi rank row_number
+            scope_identity sysdatetime sysdatetimeoffset sysutcdatetime xact_state
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        tableFunctions: ["generate_series", "openjson", "regexp_matches", "regexp_split_to_table", "string_split"],
         identifierQuotes: [QuotePair("[", "]"), QuotePair("\"", "\"")],
-        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true)
+        blockCommentsNest: true, batchSeparator: "go", limitsWithTop: true, nameMarks: ["@", "#"],
+        globalVariables: Set(
+            """
+            @@connections @@cursor_rows @@datefirst @@dbts @@error @@fetch_status @@identity @@langid @@language @@lock_timeout
+            @@max_connections @@max_precision @@nestlevel @@options @@procid @@rowcount @@servername @@servicename @@spid
+            @@textsize @@trancount @@version
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        stringPrefixes: ["N", "n"], bareNamesKeepCase: true, transactionStart: "BEGIN TRANSACTION",
+        statementsWithBegin: ["tran", "transaction", "distributed", "dialog", "conversation"])
 }

@@ -56,6 +56,10 @@ private final class Ledger: @unchecked Sendable {
         set { lock.withLock { why = newValue } }
     }
     func opened() { lock.withLock { count += 1 } }
+    /// Connects that failed.
+    private var failed = 0
+    var tries: Int { lock.withLock { failed } }
+    func tried() { lock.withLock { failed += 1 } }
     func closed() { lock.withLock { count -= 1 } }
 }
 
@@ -111,6 +115,12 @@ private struct FakeDriver: DatabaseDriver {
 
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         try await Task.sleep(for: delay)
+        if settings["host"] == "silent" {
+            ledger.tried()
+            var error = DatabaseError(kind: .connection, message: "no answer")
+            error.wasWaitedFor = true
+            throw error
+        }
         if settings["host"] == "bad" { throw DatabaseError(kind: .connection, message: "no such host") }
         if hasDatabases, settings["db"] == nil { throw DatabaseError(kind: .connection, message: "database \"me\" does not exist") }
         return FakeConnection(
@@ -869,6 +879,16 @@ private struct FakeDriver: DatabaseDriver {
             #expect(CatalogIcon.valueKind(type) == kind, "\(type)")
         }
     }
+}
+
+/// The driver has waited long enough: another database on the same server is not waited for as well.
+@MainActor
+@Test func aServerThatWasWaitedForIsNotTriedAgain() async {
+    let driver = FakeDriver(hasDatabases: true)
+    let error = await #expect(throws: DatabaseError.self) {
+        try await ConnectionStore.connectToBrowse(driver, ConnectionSettings(["host": "silent"]))
+    }
+    #expect(error?.message == "no answer" && driver.ledger.tries == 1)
 }
 
 /// Everything that connects goes by the SSH page: with the page on and no SSH

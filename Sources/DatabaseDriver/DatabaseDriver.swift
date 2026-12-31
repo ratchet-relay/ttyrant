@@ -129,7 +129,8 @@ extension DatabaseDriver {
     }
 
     public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
-        TableScript(statements: [definition.withoutLastSemicolon], isAtomic: capabilities.hasTransactionalDDL)
+        TableScript(
+            statements: [definition.withoutLastSemicolon], isAtomic: capabilities.hasTransactionalDDL, start: dialect.transactionStart)
     }
     public func startingBody(for header: RoutineHeader) -> String { "" }
     public func call(_ routine: CatalogNode, named name: String) -> String? { nil }
@@ -468,6 +469,9 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// this one database it has not, or does not let the user into. Another
     /// may work; for any other failure, trying again only repeats it.
     public var refusesOnlyDatabase = false
+    /// For a connection that could not be made: the driver has tried for as long as is worth waiting,
+    /// and with another database it would only do so again.
+    public var wasWaitedFor = false
     /// The driver knows that `message` quotes no row, as its own words do
     /// not. Nothing is known of `detail` and `hint`.
     public var isMessageFreeOfValues = false
@@ -634,6 +638,21 @@ public struct SQLDialect: Equatable, Sendable {
     public var batchSeparator: String?
     /// True where a query says how many rows it wants with `TOP` or `FETCH NEXT`, and has no `LIMIT`.
     public var limitsWithTop: Bool
+    /// The characters that start a name and can be in one besides letters: `@` of a variable and `#` of a temporary
+    /// table. A name that starts with `@` is a variable's.
+    public var nameMarks: Set<Character>
+    /// The server's own variables, in lower case, with their marks: `@@rowcount`.
+    public var globalVariables: Set<String>
+    /// Letters written right before a string's quote that are a part of it, as in `N'...'`, and change nothing about
+    /// where it ends.
+    public var stringPrefixes: Set<Character>
+    /// True where a name with capitals needs no quotes to keep them.
+    public var bareNamesKeepCase: Bool
+    /// The statement that starts a transaction. `BEGIN` alone opens a block in T-SQL.
+    public var transactionStart: String
+    /// Where every `BEGIN` opens a block, the words after it that make it another statement, as in `BEGIN TRANSACTION`.
+    /// Nil where one outside of a routine starts a transaction.
+    public var statementsWithBegin: Set<String>?
 
     public struct BodyLanguage: Equatable, Sendable {
         public var name: String
@@ -663,7 +682,9 @@ public struct SQLDialect: Equatable, Sendable {
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
         lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false, batchSeparator: String? = nil,
-        limitsWithTop: Bool = false
+        limitsWithTop: Bool = false, nameMarks: Set<Character> = [], globalVariables: Set<String> = [],
+        stringPrefixes: Set<Character> = [], bareNamesKeepCase: Bool = false, transactionStart: String = "BEGIN",
+        statementsWithBegin: Set<String>? = nil
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -683,6 +704,12 @@ public struct SQLDialect: Equatable, Sendable {
         self.foldsBareNames = foldsBareNames
         self.batchSeparator = batchSeparator
         self.limitsWithTop = limitsWithTop
+        self.nameMarks = nameMarks
+        self.globalVariables = globalVariables
+        self.stringPrefixes = stringPrefixes
+        self.bareNamesKeepCase = bareNamesKeepCase
+        self.transactionStart = transactionStart
+        self.statementsWithBegin = statementsWithBegin
     }
 
     /// The statement that gives a table another name, where it is.
@@ -691,12 +718,19 @@ public struct SQLDialect: Equatable, Sendable {
         return "ALTER \(table.kind.rawValue.uppercased()) \(old) RENAME TO \(identifier(name))"
     }
 
-    /// An identifier as it is written: bare when it is a plain lower-case
-    /// word that is neither a keyword nor reserved, quoted otherwise.
+    /// An identifier as it is written: bare when it is a plain word that is
+    /// neither a keyword nor reserved, in lower case where a bare name does not
+    /// keep its capitals, and quoted otherwise.
     public func identifier(_ name: String) -> String {
-        let plain = name.first.map { $0 == "_" || ($0.isASCII && $0.isLowercase) } ?? false
-            && name.allSatisfy { $0 == "_" || ($0.isASCII && ($0.isLowercase || $0.isNumber)) }
-        guard !plain || keywords.contains(name) || reservedWords.contains(name) else { return name }
+        func isLetter(_ character: Character) -> Bool {
+            character == "_" || (character.isASCII && (character.isLowercase || (bareNamesKeepCase && character.isUppercase)))
+        }
+        // `#orders`, and `##orders`, which all sessions share.
+        let word = nameMarks.contains("#") ? name.drop { $0 == "#" } : name[...]
+        let plain = name.count - word.count <= 2 && word.first.map(isLetter) ?? false
+            && word.allSatisfy { isLetter($0) || ($0.isASCII && $0.isNumber) }
+        let lowercased = name.lowercased()
+        guard !plain || keywords.contains(lowercased) || reservedWords.contains(lowercased) else { return name }
         let quote = identifierQuotes.first ?? QuotePair("\"", "\"")
         let doubled = name.replacingOccurrences(of: String(quote.close), with: String(quote.close) + String(quote.close))
         return "\(quote.open)\(doubled)\(quote.close)"

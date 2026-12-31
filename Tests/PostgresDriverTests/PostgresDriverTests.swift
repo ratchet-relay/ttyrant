@@ -148,6 +148,26 @@ func aPostgresServerStarts() throws {
     #expect(try TestServer.started.get() != nil, "TTYRANT_TEST_POSTGRES_REQUIRED is set, but PostgreSQL is not installed")
 }
 
+/// Starts `body` and returns once the server says that its statement on `connection` sleeps or waits for a lock. A
+/// stop sent earlier can find nothing to stop, and is lost.
+private func waiting<T: Sendable>(
+    on connection: any DatabaseConnection, _ body: @escaping @Sendable () async throws -> T
+) async throws -> Task<T, any Error> {
+    let id = try #require(try await connection.run("select pg_backend_pid()", rowLimit: 1).first?.rows.first?.first ?? nil)
+    let looker = try await PostgresDriver().connect(try #require(TestServer.shared).settings)
+    let task = Task { try await body() }
+    let sql = "select count(*) from pg_stat_activity where pid = \(id) and state = 'active' and wait_event_type in ('Lock', 'Timeout')"
+    let start = ContinuousClock.now
+    var isWaiting = false
+    while !isWaiting, ContinuousClock.now - start < .seconds(30) {
+        isWaiting = try await looker.run(sql, rowLimit: 1).first?.rows == [["1"]]
+        if !isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    await looker.close()
+    try #require(isWaiting, "The statement never waited.")
+    return task
+}
+
 @Suite(.enabled(if: TestServer.shared != nil, "no PostgreSQL server: it is not installed, or aPostgresServerStarts says why"))
 struct PostgresDriverTests {
     private let driver = PostgresDriver()
@@ -393,8 +413,9 @@ struct PostgresDriverTests {
         #expect(later?.rolledBackBefore == false)
         #expect(try await count("limit_failing", on: connection) == "1")
 
-        let running = Task { try await connection.run("insert into limit_failing values (2); select pg_sleep(30)", rowLimit: 10) }
-        try await Task.sleep(for: .milliseconds(300))
+        let running = try await waiting(on: connection) {
+            try await connection.run("insert into limit_failing values (2); select pg_sleep(30)", rowLimit: 10)
+        }
         connection.cancel()
         let canceled = await #expect(throws: DatabaseError.self) { try await running.value }
         #expect(canceled?.kind == .canceled)
@@ -516,8 +537,7 @@ struct PostgresDriverTests {
         settings["dbname"] = "maintained_not"
         let blocker = try await driver.connect(settings)
         _ = try await blocker.run("begin; lock table kept in access exclusive mode", rowLimit: 1)
-        let running = Task { try await connection.maintain("VACUUM (FULL, VERBOSE) kept") { _ in } }
-        try await Task.sleep(for: .milliseconds(300))
+        let running = try await waiting(on: connection) { try await connection.maintain("VACUUM (FULL, VERBOSE) kept") { _ in } }
         connection.cancel()
         let stopped = await #expect(throws: DatabaseError.self) { try await running.value }
         #expect(stopped?.kind == .canceled)
@@ -527,13 +547,12 @@ struct PostgresDriverTests {
 
     @Test func aRunningQueryCanBeStopped() async throws {
         let connection = try await connect()
-        let started = ContinuousClock.now
-        let running = Task { try await connection.run("select pg_sleep(30)", rowLimit: 10) }
-        try await Task.sleep(for: .milliseconds(300))
+        let running = try await waiting(on: connection) { try await connection.run("select pg_sleep(30)", rowLimit: 10) }
+        let start = ContinuousClock.now
         connection.cancel()
         let error = await #expect(throws: DatabaseError.self) { try await running.value }
         #expect(error?.kind == .canceled)
-        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(ContinuousClock.now - start < .seconds(10))
         // Stopping when nothing runs does nothing, and the connection is still good.
         connection.cancel()
         #expect(try await connection.run("select 3", rowLimit: 10).first?.rows == [["3"]])
@@ -1690,8 +1709,9 @@ struct PostgresDriverTests {
         let blocker = try await driver.connect(settings)
         _ = try await connection.run("create table kept (id int); begin; insert into kept values (1)", rowLimit: 1)
         _ = try await blocker.run("begin; lock table pg_catalog.pg_class in access exclusive mode", rowLimit: 1)
-        let reading = Task { try await connection.ddl(for: CatalogObject(kind: .table, schema: "public", name: "kept")) }
-        try await Task.sleep(for: .milliseconds(300))
+        let reading = try await waiting(on: connection) {
+            try await connection.ddl(for: CatalogObject(kind: .table, schema: "public", name: "kept"))
+        }
         connection.cancel()
         let error = await #expect(throws: DatabaseError.self) { try await reading.value }
         #expect(error?.kind == .canceled)
@@ -3441,8 +3461,7 @@ struct PostgresRowEditingTests {
         let (rows, table) = try await editable("select * from t", on: connection)
         _ = try await other.run("begin; update t set a = 'x'", rowLimit: 1)
         let script = try await connection.script(for: [.insert(values: [.init(0, "2")]), .delete(row: rows[0])], in: table)
-        let saving = Task { try await connection.save(script) }
-        try await Task.sleep(for: .milliseconds(300))
+        let saving = try await waiting(on: connection) { try await connection.save(script) }
         connection.cancel()
         let error = await #expect(throws: RowSaveError.self) { try await saving.value }
         #expect(error?.error.kind == .canceled)
