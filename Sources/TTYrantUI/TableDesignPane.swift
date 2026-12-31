@@ -214,6 +214,7 @@ final class TableDesignModel {
     private func show(_ description: TableDescription, keepingPicks: Bool = false) {
         let triggers = keepingPicks ? Set(pickedTriggerRows.map(\.value.name)) : []
         design = TableDesign(editing: place.object, description)
+        problem = description.fixedReason
         (functionsSetAside, functionTemplates) = ([:], [:])
         isHalfApplied = false
         wasRenamedInEdit = false
@@ -1049,7 +1050,7 @@ final class TableDesignModel {
         }
         let (place, original, made) = (place, design.original, design.table)
         let review = TableDesignReview(
-            name: name, place: whereItIs, isNew: isNew, script: script, warnings: design.warnings)
+            name: name, place: whereItIs, isNew: isNew, script: script, warnings: design.warnings + script.warnings)
         review.perform = { willSend in
             try await store.change(
                 place.connection, database: place.database, sql: script.sql, willSend: willSend,
@@ -1076,7 +1077,7 @@ final class TableDesignModel {
         for trigger in design.triggers where !trigger.isDropped {
             // As the scripts send them.
             guard let text = [trigger.value.definition, trigger.value.function].first(where: {
-                $0.withoutLastSemicolon.trimmingCharacters(in: .whitespacesAndNewlines) == statement
+                [$0, $0.withoutLastSemicolon].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == statement }
             }), let range = QueryText.mark(place.position, of: statement, in: text) else { continue }
             page = .triggers
             pickedTriggers = [trigger.id]

@@ -1347,6 +1347,30 @@ private struct ServerDriver: DatabaseDriver {
         await waitFor { review.failure != nil }
         review.cancel()
         #expect(model.mark?.text == text && model.mark?.message == "no")
+
+        // A body's last semicolon is sent, and the text is still found.
+        model.edit { $0[trigger: 0]?.definition = text + ";" }
+        model.review()
+        let second = try #require(shown)
+        #expect(second !== review && second.script.statements.contains(text + ";"))
+        second.run()
+        await waitFor { second.failure != nil }
+        second.cancel()
+        #expect(model.mark?.text == text + ";")
+
+        // What the driver warns of is in the review, and a table it cannot change says so at once.
+        driver.state.withLock {
+            $0.table = TableDescription(columns: [.init(name: "note", type: "nvarchar(20)")])
+            $0.table?.fixedReason = "It is in memory."
+        }
+        model.edit { $0 = TableDesign(editing: $0.table, TableDescription(columns: [.init(name: "note", type: "nvarchar(20)")])) }
+        model.edit { $0[0]?.type = "varchar(20)" }
+        model.review()
+        #expect(try #require(shown).warnings.count == 1)
+        model.edit { $0[0]?.type = "nvarchar(20)" }
+        model.load()
+        await waitFor { model.phase == .ready }
+        #expect(model.problem == "It is in memory.")
     }
 
     /// The sheet is gone once the statements ran: the tab says they did, and

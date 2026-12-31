@@ -80,6 +80,19 @@ import Testing
         #expect(throws: DatabaseError.self) { try script(.init(columns: [plain, computed])) { $0.columns[0].value.type = "bigint" } }
     }
 
+    @Test func aTableInMemoryIsRefusedWithItsReason() {
+        var description = TableDescription(columns: [.init(name: "a", type: "int")])
+        description.fixedReason = "Not this one."
+        #expect(throws: DatabaseError(kind: .query, message: "Not this one.")) { try script(description) { $0.comment = "x" } }
+    }
+
+    /// A deny that cannot be seen would be lost, and nobody would know.
+    @Test func aComputedColumnIsNotMadeAgainBlindly() {
+        var description = TableDescription(columns: [.init(name: "c", type: "int", generation: .expression("(1)", isStored: false))])
+        description.details = [.init(kind: SQLServerDriver.Details.hidden, part: "t")]
+        #expect(throws: DatabaseError.self) { try script(description) { $0.columns[0].value.generation = .expression("(2)", isStored: false) } }
+    }
+
     @Test func maintenanceNamesTheTable() {
         #expect(driver.capabilities.maintenance.map { $0.sql("[it's].t") } == [
             "ALTER INDEX ALL ON [it's].t REBUILD", "ALTER INDEX ALL ON [it's].t REORGANIZE", "UPDATE STATISTICS [it's].t",
@@ -340,7 +353,7 @@ struct SQLServerTableChangeTests {
             var design = try await apply(new, on: connection)
             #expect(design.comment == "what's sold")
             let made = try #require(design[trigger: 0])
-            #expect(made.name == "Touch It" && !made.isEnabled && made.comment == "a trigger" && made.definition == template)
+            #expect(made.name == "Touch It" && !made.isEnabled && made.comment == "a trigger" && made.definition == template + ";")
 
             design[trigger: 0]?.isEnabled = true
             #expect(try driver.script(for: design.draft()).statements == ["ENABLE TRIGGER [shop].[Touch It] ON [shop].[Items]"])
@@ -419,6 +432,186 @@ struct SQLServerTableChangeTests {
                 #expect(maintenance.name != "Check" || said.withLock { $0.contains { $0.contains("There are 0 rows") } })
                 await #expect(throws: DatabaseError.self) { try await connection.maintain(maintenance.sql("dbo.gone")) { _ in } }
             }
+        }
+    }
+
+    private func rows(_ sql: String, on connection: any DatabaseConnection) async throws -> [[String?]] {
+        try await connection.run(sql, rowLimit: 50).last?.rows.map { $0.map { $0 } } ?? []
+    }
+
+    private func place(_ name: String, in draft: TableDraft) throws -> Int { try #require(draft.columns.firstIndex { $0.original?.name == name }) }
+
+    /// What the server takes away with a part that is made again, and only says in its catalog.
+    @Test(arguments: Servers.all) func whatIsMadeAgainKeepsAllTheServerHasOnIt(_ server: String) async throws {
+        try await withDatabase(server) { connection in
+            _ = try await connection.run(
+                """
+                create user u1 without login; create role r1
+                GO
+                create default dbo.five as 5
+                GO
+                create rule dbo.positive as @x > 0
+                GO
+                create table t (id int not null constraint pk_t primary key, a int not null constraint uq_a unique, b int null constraint df_b default 1,
+                  c as (b * 2), f int, r int, g uniqueidentifier rowguidcol not null, n nvarchar(20) null, x xml null);
+                deny select on dbo.t (c) to u1; grant select on dbo.t (c) to r1 with grant option;
+                exec sp_bindefault 'dbo.five', 't.f'; exec sp_bindrule 'dbo.positive', 't.r';
+                create statistics st on t (b, f) where r > 1 with norecompute;
+                create index ix_b on t (b); create index ix_off on t (f); alter index ix_off on t disable; alter index uq_a on t disable;
+                create primary xml index px on t (x); create xml index sx on t (x) using xml index px for path;
+                exec sp_addextendedproperty 'Owner', 'me', 'SCHEMA', 'dbo', 'TABLE', 't', 'INDEX', 'ix_b';
+                exec sp_addextendedproperty 'Level', 5, 'SCHEMA', 'dbo', 'TABLE', 't', 'COLUMN', 'c';
+                exec sp_addextendedproperty 'Owner', 'you', 'SCHEMA', 'dbo', 'TABLE', 't', 'CONSTRAINT', 'pk_t';
+                exec sp_addextendedproperty 'MS_Description', 'one', 'SCHEMA', 'dbo', 'TABLE', 't', 'CONSTRAINT', 'df_b';
+                insert t (id, a, b, g, n, r) values (1, 1, 1, newid(), N'日本 é', 3)
+                """, rowLimit: 1)
+            let before = try await connection.describe(table("t"))
+            let (_, made) = try await edit(table("t"), on: connection) { draft in
+                for name in ["id", "f", "r"] { draft.columns[try place(name, in: draft)].value.type = "bigint" }
+                draft.columns[try place("c", in: draft)].value.generation = .expression("[id]*(3)", isStored: false)
+                draft.columns[try place("g", in: draft)].value.isNullable = true
+            }
+            #expect(made.details == before.details)
+            #expect(before.details.filter { $0.kind == "permission" }.count == 2 && before.details.filter { $0.kind == "property" }.count == 4)
+            #expect(made.indexes == before.indexes && made.indexes.filter { !$0.isInUse }.map(\.name).sorted() == ["ix_off", "uq_a"])
+            #expect(made.columns.first { $0.name == "g" }?.attributes == "ROWGUIDCOL")
+
+            // The index and the statistics rest on it too, once its type changes; a default's comment goes with the default.
+            let (_, again) = try await edit(table("t"), on: connection) { draft in
+                draft.columns[try place("c", in: draft)].value.generation = .expression("[id]*(4)", isStored: false)
+                draft.renameColumn(at: try place("r", in: draft), to: "rr")
+                draft.columns[try place("b", in: draft)].value.type = "bigint"
+            }
+            #expect(again.details.filter { $0.kind != "statistics" && $0.kind != "bound" } == before.details.filter { $0.kind != "statistics" && $0.kind != "bound" })
+            #expect(again.details.first { $0.kind == "statistics" }?.values["filter_definition"] == "([rr]>(1))")
+
+            // Text that would be lost is said, and a drop takes the statistics and the bound rule along.
+            var draft = TableDraft(editing: table("t"), again)
+            draft.columns[try place("n", in: draft)].value.type = "varchar(20)"
+            #expect(try driver.script(for: draft).warnings.count == 1)
+            draft.columns[try place("n", in: draft)].value.collation = "Latin1_General_100_CI_AS_SC_UTF8"
+            #expect(try driver.script(for: draft).warnings.isEmpty)
+            let (_, less) = try await edit(table("t"), on: connection) { $0.columns.removeAll { $0.value.name == "rr" } }
+            #expect(!less.details.contains { $0.kind == "statistics" || $0.values["what"] == "rule" })
+        }
+    }
+
+    /// Each a table, a change to it, and what is asked of the server after.
+    @Test(arguments: Servers.all) func changesTheServerIsParticularAbout(_ server: String) async throws {
+        func column(_ name: String, _ change: @escaping (inout TableDescription.Column) -> Void) -> (inout TableDraft) throws -> Void {
+            { draft in change(&draft.columns[try #require(draft.columns.firstIndex { $0.original?.name == name })].value) }
+        }
+        func rename(_ pairs: [(String, String)]) -> (inout TableDraft) throws -> Void {
+            { draft in for (old, new) in pairs { draft.renameColumn(at: try #require(draft.columns.firstIndex { $0.original?.name == old }), to: new) } }
+        }
+        func drop(_ name: String) -> (inout TableDraft) throws -> Void { { $0.columns.removeAll { $0.original?.name == name } } }
+        func index(_ name: String, _ change: @escaping (inout TableDescription.Index) -> Void) -> (inout TableDraft) throws -> Void {
+            { draft in change(&draft.indexes[try #require(draft.indexes.firstIndex { $0.original?.name == name })].value) }
+        }
+        let checks = "select count(*) from sys.check_constraints where parent_object_id = object_id('t')"
+        let cases: [(made: String, change: (inout TableDraft) throws -> Void, asked: String, answer: [String?])] = [
+            // Types are in brackets too, and a column can be written after its table or before its member.
+            ("create table t (date date, created datetime, check (cast(created as date) > '20000101'), check (try_cast(created as date) > '20000101'))",
+                drop("date"), checks, ["2"]),
+            ("create table t (date date, created datetime, check (cast(created as date) > '20000101'))", rename([("date", "day")]), checks, ["1"]),
+            ("create table t (a int, loc geography, check (t.a > 0), check (loc.STSrid = 4326), check (loc.STAsText() <> ''))",
+                rename([("a", "b"), ("loc", "place")]), checks + " and (definition like '%place%' or definition like '%[[]b]%')", ["3"]),
+            ("create table t (a int, b int, check (t.a > 0))", column("a") { $0.type = "bigint" }, checks, ["1"]),
+            // A rename and a drop of what the check rests on.
+            ("create table t (a int, b int, constraint ck check (a > 0)); create index ix on t (b) where a > 1",
+                { try drop("a")(&$0); $0.checks[0].value.name = "ck2"; try index("ix") { $0.name = "ix2" }(&$0) }, checks, ["0"]),
+            // Rows that were never checked.
+            ("create table t (a int, b int references t2 (id)); insert t values (-1, 7); alter table t with nocheck add constraint ck check (a > 0)",
+                column("a") { $0.type = "bigint" }, "select is_not_trusted from sys.check_constraints", ["1"]),
+            ("create table t (id int primary key, a int); insert t values (1, 9); alter table t with nocheck add constraint fk foreign key (a) references t (id)",
+                { try column("a") { $0.type = "bigint" }(&$0); try column("id") { $0.type = "bigint" }(&$0) },
+                "select is_not_trusted from sys.foreign_keys", ["1"]),
+            // An index of the whole table stays when a column goes, and so do keys when one begins to take NULL.
+            ("create table t (a int, b int, index cc clustered columnstore)", { try drop("a")(&$0); try column("b") { $0.type = "bigint" }(&$0) },
+                "select type_desc from sys.indexes where object_id = object_id('t')", ["CLUSTERED COLUMNSTORE"]),
+            ("create table t (a int not null unique); create table o (a int references t (a))", column("a") { $0.isNullable = true },
+                "select is_nullable from sys.columns where object_id = object_id('t')", ["1"]),
+            ("create table t (a varchar(5) not null, b int); create index ix on t (b) where a > 'b'",
+                column("a") { $0.type = "varchar(9)"; $0.isNullable = true }, "select max_length from sys.columns where object_id = object_id('t') and name = 'a'", ["9"]),
+            // A foreign key on a unique index of its own table.
+            ("create table t (code int not null, parent int); create unique index ux on t (code); alter table t add foreign key (parent) references t (code)",
+                index("ux") { $0.parts[0].isDescending = true }, "select count(*) from sys.foreign_keys", ["1"]),
+            // Other methods take other columns.
+            ("create table t (a int, b int); create index ix on t (a) include (b)", index("ix") { $0.method = "clustered" },
+                "select type_desc from sys.indexes where object_id = object_id('t')", ["CLUSTERED"]),
+            ("create table t (a int, b int); create index ix on t (a desc) include (b)", index("ix") { $0.method = "nonclustered columnstore" },
+                "select count(*) from sys.index_columns where object_id = object_id('t')", ["2"]),
+            // The column a table is partitioned by is in where its indexes are kept.
+            ("create table t (k int not null, v int, constraint pk primary key (k) on ps (k)); create index ix on t (v) on ps (k)",
+                { try rename([("k", "key")])(&$0); try column("v") { $0.type = "bigint" }(&$0); $0.primaryKey?.value.name = "pk2" },
+                "select count(distinct data_space_id) from sys.indexes where object_id = object_id('t')", ["1"]),
+            // Of a computed column.
+            ("create table t (a int, c as (a * 2) persisted); create index ix on t (c); create statistics s on t (c)",
+                column("c") { $0.generation = .expression("[a]*(2)", isStored: false) }, "select is_persisted from sys.computed_columns", ["0"]),
+            ("create table t (a int, c as (a / 3))", column("c") { $0.type = "decimal(10,2)" },
+                "select concat(type_name(user_type_id), scale) from sys.computed_columns", ["decimal2"]),
+            // Names that differ in case only.
+            ("create table t (title int, name int)", rename([("name", "old_name"), ("title", "Name")]),
+                "select string_agg(name, ' ') within group (order by column_id) from sys.columns where object_id = object_id('t')", ["Name old_name"]),
+            ("create table t (name int)", rename([("name", "Name")]), "select name from sys.columns where object_id = object_id('t')", ["Name"]),
+            // Of a graph's own columns.
+            ("create table t (w int, x int) as edge; create index ix on t ($from_id, w) include ($to_id); create index iy on t ($to_id, $from_id)",
+                { $0.columns.append(.init(.init(name: "y", type: "int"))); try column("w") { $0.type = "bigint" }(&$0) },
+                "select count(*) from sys.indexes where object_id = object_id('t') and name in ('ix', 'iy')", ["2"]),
+        ]
+        try await withDatabase(server) { connection in
+            _ = try await connection.run(
+                """
+                create partition function pf (int) as range left for values (10, 20); create partition scheme ps as partition pf all to ([primary])
+                GO
+                create table t2 (id int primary key); insert t2 values (7)
+                """, rowLimit: 1)
+            for (made, change, asked, answer) in cases {
+                _ = try await connection.run(made, rowLimit: 1)
+                do {
+                    _ = try await edit(table("t"), on: connection, change)
+                    #expect(try await rows(asked, on: connection) == [answer], "\(made)")
+                } catch {
+                    Issue.record("\(error)\n\(made)")
+                    _ = try? await connection.run("if @@trancount > 0 rollback", rowLimit: 1)
+                }
+                _ = try await connection.run("drop table if exists o; drop table t", rowLimit: 1)
+            }
+        }
+    }
+
+    /// Of new tables, and of what is refused before anything is sent.
+    @Test(arguments: Servers.all) func newTablesAndRefusals(_ server: String) async throws {
+        try await withDatabase(server) { connection in
+            var new = TableDraft(creating: table("tree"))
+            new.columns = ["code", "parent"].map { .init(.init(name: $0, type: "int", isNullable: $0 == "parent")) }
+            new.columns.append(.init(.init(name: "third", type: "decimal(10,2)", generation: .expression("code / 3.0", isStored: false))))
+            new.indexes = [.init(.init(name: "ux", parts: [.init(.column("code"))], isUnique: true, method: "nonclustered"))]
+            new.foreignKeys = [.init(.init(name: "", columns: ["parent"], referencedTable: "tree", referencedColumns: ["code"]))]
+            new.triggers = [.init(.init(name: "tr", definition: """
+                CREATE TRIGGER dbo.tr ON dbo.tree AFTER INSERT AS
+                MERGE dbo.tree t USING inserted i ON t.code = i.code WHEN MATCHED THEN UPDATE SET parent = i.code;
+                """))]
+            _ = try await connection.run(try driver.script(for: new).sql, rowLimit: 1)
+            let made = try await connection.describe(table("tree"))
+            #expect(made.foreignKeys.count == 1 && made.triggers.first?.definition.hasSuffix(";") == true)
+            #expect(made.columns.last?.type == "decimal(10,2)")
+
+            // One that is not stored cannot say that it takes no NULL.
+            var draft = TableDraft(editing: table("tree"), made)
+            draft.columns[2].value.isNullable = false
+            #expect(throws: DatabaseError.self) { try driver.script(for: draft) }
+
+            _ = try await connection.run(
+                """
+                create partition function pf (int) as range left for values (10); create partition scheme ps as partition pf all to ([primary])
+                GO
+                create table packed (k int, v int); create index ix on packed (v) on ps (k);
+                alter index ix on packed rebuild partition = 1 with (data_compression = page)
+                """, rowLimit: 1)
+            draft = TableDraft(editing: table("packed"), try await connection.describe(table("packed")))
+            draft.columns[1].value.type = "bigint"
+            #expect(throws: DatabaseError.self) { try driver.script(for: draft) }
         }
     }
 }

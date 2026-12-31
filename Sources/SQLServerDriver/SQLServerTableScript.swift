@@ -253,9 +253,13 @@ struct SQLServerTableWriter {
     }
 
     /// The columns a columnstore index is ordered by, which SQL Server 2022 brought.
-    private func columnstoreOrder(_ index: Record) -> String {
-        let ordered = columns(of: index).filter { ($0["column_store_order_ordinal"] ?? "0") != "0" }
+    private func columnstoreKeys(_ index: Record) -> [Record] {
+        columns(of: index).filter { ($0["column_store_order_ordinal"] ?? "0") != "0" }
             .sorted { Int($0["column_store_order_ordinal"] ?? "") ?? 0 < Int($1["column_store_order_ordinal"] ?? "") ?? 0 }
+    }
+
+    private func columnstoreOrder(_ index: Record) -> String {
+        let ordered = columnstoreKeys(index)
         return ordered.isEmpty ? "" : " ORDER " + list(ordered)
     }
 
@@ -471,15 +475,19 @@ struct SQLServerTableWriter {
                 onUpdate: action("on_update"), isEnforced: !Self.isOn(key, "is_disabled"), definition: definition, comment: key["comment"])
         }
         description.indexes = ownIndexes.map { index in
-            let isColumnstore = [.columnstore, .clusteredColumnstore].contains(kind(index))
-            let ordered = isColumnstore ? [] : keys(of: index)
+            let isColumnstore = kind(index) == .columnstore
+            // One of the whole table has only the columns it is ordered by, so that it does not go along with any other.
+            let isWhole = kind(index) == .clusteredColumnstore
+            let ordered = isColumnstore ? [] : isWhole ? columnstoreKeys(index) : keys(of: index)
+            func isPseudo(_ name: String) -> Bool { SQLServerDriver.graphColumns.contains(name) && !parts.ownColumns.contains { $0["name"] == name } }
             let end = (options(index) + space(index)).trimmingCharacters(in: .whitespaces)
             return .init(
                 name: index["name"] ?? "",
-                parts: (ordered.isEmpty ? columns(of: index).filter { !Self.isOn($0, "is_included_column") || isColumnstore } : ordered).map {
-                    .init(.column($0["name"] ?? ""), isDescending: Self.isOn($0, "is_descending_key"))
+                parts: (ordered.isEmpty && !isWhole ? columns(of: index).filter { !Self.isOn($0, "is_included_column") || isColumnstore } : ordered).map {
+                    let name = $0["name"] ?? ""
+                    return .init(isPseudo(name) ? .expression(name) : .column(name), isDescending: Self.isOn($0, "is_descending_key"))
                 },
-                includedColumns: isColumnstore ? [] : included(in: index).compactMap { $0["name"] }, isUnique: Self.isOn(index, "is_unique"),
+                includedColumns: isColumnstore || isWhole ? [] : included(in: index).compactMap { $0["name"] }, isUnique: Self.isOn(index, "is_unique"),
                 method: (index["type_desc"] ?? "").lowercased(), predicate: index["filter_definition"].map(Self.bare),
                 constraint: index["constraint_name"], comment: index["comment"], definition: isInMemory ? inline(index) : statement(index),
                 attributes: end.isEmpty ? nil : end,
@@ -493,7 +501,45 @@ struct SQLServerTableWriter {
         if let first = parts.indexes.first(where: { ["0", "1"].contains($0["index_id"]) }), let space = first["space_name"] {
             description.options = [.init(id: "filegroup", label: first["space_type"] == "PS" ? "Partition Scheme" : "Filegroup", value: space)]
         }
+        description.details = details
+        if isInMemory { description.fixedReason = "A memory-optimized table cannot be changed here: SQL Server does not change one in a transaction." }
         return description
+    }
+
+    /// What the server takes away along with a part that is made again.
+    private var details: [TableDescription.Detail] {
+        typealias Detail = TableDescription.Detail
+        var details: [Detail] = []
+        if parts.about["sees_all"] == "0" { details.append(Detail(kind: SQLServerDriver.Details.hidden, part: parts.name)) }
+        if let collation = parts.about["collation"] { details.append(Detail(kind: SQLServerDriver.Details.collation, part: collation)) }
+        for constraint in parts.checks + parts.foreignKeys where Self.isOn(constraint, "is_not_trusted") {
+            details.append(Detail(kind: SQLServerDriver.Details.untrusted, part: constraint["name"] ?? ""))
+        }
+        for index in ownIndexes where index["compression"] != index["most_compression"] {
+            details.append(Detail(kind: SQLServerDriver.Details.compression, part: index["name"] ?? ""))
+        }
+        for column in parts.ownColumns {
+            for what in ["default", "rule"] {
+                guard let bound = column["bound_" + what], let schema = column["bound_\(what)_schema"] else { continue }
+                details.append(
+                    Detail(kind: SQLServerDriver.Details.bound, part: column["name"] ?? "", values: [
+                        "what": what, "name": SQLServerConnection.qualified(schema, bound),
+                    ]))
+            }
+        }
+        details += parts.permissions.map { Detail(kind: SQLServerDriver.Details.permission, part: $0["name"] ?? "", values: $0) }
+        details += parts.properties.map { Detail(kind: SQLServerDriver.Details.property, part: $0["part"] ?? "", values: $0) }
+        for row in parts.statistics {
+            let (name, column) = (row["name"] ?? "", row["column_name"] ?? "")
+            if let last = details.last, last.kind == SQLServerDriver.Details.statistics, last.part == name {
+                details[details.count - 1].columns.append(column)
+            } else {
+                details.append(Detail(
+                    kind: SQLServerDriver.Details.statistics, part: name, columns: [column],
+                    values: row.filter { ["no_recompute", "is_incremental", "filter_definition"].contains($0.key) }))
+            }
+        }
+        return details
     }
 
     private func column(_ column: Record) -> TableDescription.Column {

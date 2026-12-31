@@ -90,8 +90,11 @@ public struct TableScript: Equatable, Sendable {
     /// What ends each statement. A server that takes a script in batches and goes on after an error needs each to
     /// be one of its own, so that nothing after a failed one is sent, the `COMMIT` least of all.
     public var end: String
+    /// What the user should know before it runs, a sentence for each.
+    public var warnings: [String]
 
-    public init(statements: [String], isAtomic: Bool, start: String = "BEGIN", end: String = ";\n") {
+    public init(statements: [String], isAtomic: Bool, start: String = "BEGIN", end: String = ";\n", warnings: [String] = []) {
+        self.warnings = warnings
         self.statements = statements
         self.isAtomic = isAtomic
         self.start = start
@@ -321,18 +324,25 @@ public struct TableChanges: Sendable {
                 .map(\.name))
         for index in draft.indexes where !(index.original?.constraint.map(replaced.contains) ?? false) {
             let parts = index.value.parts.compactMap { if case .column(let column) = $0.term { column } else { nil } }
-            try check("index", index.value.name, parts + index.value.includedColumns)
+            // One the description lacks too is the server's own, such as `$node_id` of a graph table.
+            let hidden = index.original.map { $0.includedColumns.filter { name in draft.original?.columns.contains { $0.name == name } == false } } ?? []
+            try check("index", index.value.name, parts + index.value.includedColumns.filter { !hidden.contains($0) })
         }
     }
 
     /// An order to rename in, one at a time, in which no name is taken when
     /// its turn comes: names that trade places go by way of a third.
-    public static func renames(_ pairs: [(old: String, new: String)]) -> [(old: String, new: String)] {
+    /// `ignoringCase` where the server may take `name` and `Name` for the same.
+    public static func renames(_ pairs: [(old: String, new: String)], ignoringCase: Bool = false) -> [(old: String, new: String)] {
+        func key(_ name: String) -> String { ignoringCase ? name.lowercased() : name }
         var waiting = pairs
         var steps: [(old: String, new: String)] = []
         while !waiting.isEmpty {
-            let taken = Set(waiting.map(\.old))
-            if let free = waiting.firstIndex(where: { !taken.contains($0.new) }) {
+            // Its own old name is not in the way of one that only changes in case.
+            let free = waiting.indices.first { place in
+                !waiting.indices.contains { $0 != place && key(waiting[$0].old) == key(waiting[place].new) }
+            }
+            if let free {
                 steps.append(waiting.remove(at: free))
             } else {
                 let between = "ttyrant_rename_\(steps.count)"

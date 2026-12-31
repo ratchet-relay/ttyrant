@@ -162,6 +162,12 @@ extension SQLServerConnection {
         var foreignKeys: [Record]
         var foreignKeyColumns: [String: [Record]]
         var triggers: [Record]
+        /// Extended properties other than comments, of all that belongs to the table. Those of a default have its comment too.
+        var properties: [Record]
+        /// On its columns.
+        var permissions: [Record]
+        /// Those a user made, with a row for each of their columns.
+        var statistics: [Record]
 
         var schema: String { about["schema_name"] ?? "" }
         var name: String { about["name"] ?? "" }
@@ -248,14 +254,39 @@ extension SQLServerConnection {
                        objectproperty(t.object_id, 'IsEncrypted') is_encrypted, \(Self.comment(1, "t.object_id"))
                 from sys.triggers t left join sys.sql_modules m on m.object_id = t.object_id
                 where t.parent_class = 1 and t.parent_id = @id order by t.name;
+
+                select e.level, e.part, e.name, e.type, case when e.type in ('binary', 'varbinary') then convert(nvarchar(max), convert(varbinary(8000), e.value), 1)
+                         when e.type like '%date%' or e.type = 'time' then convert(nvarchar(max), e.value, 126) else convert(nvarchar(max), e.value) end value,
+                       e.precision, e.scale
+                from (select case when p.class = 7 then 'INDEX' when p.minor_id > 0 then 'COLUMN' when o.type = 'TR' then 'TRIGGER' else 'CONSTRAINT' end level,
+                             coalesce(i.name, c.name, o.name) part, p.name, p.value, convert(nvarchar(128), sql_variant_property(p.value, 'BaseType')) type,
+                             convert(int, sql_variant_property(p.value, 'Precision')) precision, convert(int, sql_variant_property(p.value, 'Scale')) scale
+                      from sys.extended_properties p left join sys.objects o on p.class = 1 and p.minor_id = 0 and o.object_id = p.major_id
+                      left join sys.columns c on p.class = 1 and p.minor_id > 0 and c.object_id = p.major_id and c.column_id = p.minor_id
+                      left join sys.indexes i on p.class = 7 and i.object_id = p.major_id and i.index_id = p.minor_id
+                      where (p.name <> N'MS_Description' or o.type = 'D')
+                        and (o.parent_object_id = @id or (p.major_id = @id and (p.class = 7 or (p.class = 1 and p.minor_id > 0))))) e
+                order by e.level, e.part, e.name;
+
+                select c.name, p.state_desc, p.permission_name, u.name grantee, g.name grantor
+                from sys.database_permissions p join sys.columns c on c.object_id = p.major_id and c.column_id = p.minor_id
+                join sys.database_principals u on u.principal_id = p.grantee_principal_id
+                join sys.database_principals g on g.principal_id = p.grantor_principal_id
+                where p.class = 1 and p.major_id = @id and p.minor_id > 0 order by c.name, u.name, g.name, p.permission_name;
+
+                select s.name, s.no_recompute, s.is_incremental, s.filter_definition, c.name column_name
+                from sys.stats s join sys.stats_columns k on k.object_id = s.object_id and k.stats_id = s.stats_id
+                join sys.columns c on c.object_id = k.object_id and c.column_id = k.column_id
+                where s.object_id = @id and s.user_created = 1 order by s.name, k.stats_column_id;
                 """
         ).map(Self.records)
-        guard results.count == 9 else { throw Self.unreadable }
+        guard results.count == 12 else { throw Self.unreadable }
         guard let about = results[0].first else { throw Self.missing(object) }
         return Parts(
             about: about, table: results[1].first ?? [:], columns: results[2], indexes: results[3],
             indexColumns: Dictionary(grouping: results[4]) { $0["index_id"] ?? "" }, checks: results[5], foreignKeys: results[6],
-            foreignKeyColumns: Dictionary(grouping: results[7]) { $0["constraint_object_id"] ?? "" }, triggers: results[8])
+            foreignKeyColumns: Dictionary(grouping: results[7]) { $0["constraint_object_id"] ?? "" }, triggers: results[8], properties: results[9], permissions: results[10],
+            statistics: results[11])
     }
 
     func describe(_ table: CatalogObject) async throws -> TableDescription { SQLServerTableWriter(try await parts(of: table)).description }

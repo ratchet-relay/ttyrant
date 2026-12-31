@@ -607,7 +607,8 @@ public struct TableDesign: Equatable, Sendable {
         for index in kept where index.isChanged {
             if index.original != nil, index.value.name.isBlank { return "An index has no name." }
             if let column = droppedColumn(of: index) { return "\(index.label) uses the column \(column), which is dropped." }
-            if index.value.parts.isEmpty { return "\(index.label) needs a column." }
+            // One of the whole table has none to begin with.
+            if index.value.parts.isEmpty, index.original?.parts.isEmpty != true { return "\(index.label) needs a column." }
             let name = index.value.name
             guard !name.isBlank else { continue }
             if kept.contains(where: { $0.id != index.id && $0.value.name == name }) { return "Two indexes are called \(name)." }
@@ -634,7 +635,8 @@ public struct TableDesign: Equatable, Sendable {
             }
             return .init(term, isDescending: part.isDescending, prefixLength: part.prefixLength)
         }
-        made.includedColumns = index.included.compactMap { self[$0]?.name }
+        let known = Set(original?.columns.map(\.name) ?? [])
+        made.includedColumns = index.included.compactMap { self[$0]?.name } + made.includedColumns.filter { !known.contains($0) }
         made.isUnique = value.isUnique
         made.method = value.method
         return made

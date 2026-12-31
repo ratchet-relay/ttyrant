@@ -277,6 +277,22 @@ public struct TableDescription: Equatable, Sendable {
         }
     }
 
+    /// Something the server has on a part of the table, such as a permission on a column, in the driver's own terms.
+    public struct Detail: Equatable, Sendable {
+        public var kind: String
+        /// The name of the part.
+        public var part: String
+        public var columns: [String]
+        public var values: [String: String]
+
+        public init(kind: String, part: String, columns: [String] = [], values: [String: String] = [:]) {
+            self.kind = kind
+            self.part = part
+            self.columns = columns
+            self.values = values
+        }
+    }
+
     public var columns: [Column]
     public var primaryKey: Key?
     public var uniqueConstraints: [Key]
@@ -287,6 +303,10 @@ public struct TableDescription: Equatable, Sendable {
     public var triggers: [Trigger]
     public var comment: String?
     public var options: [Option]
+    /// What else the driver has to put back when it makes a part again. Nothing shows or edits these.
+    public var details: [Detail] = []
+    /// Why nothing about the table can be changed here, where that is so.
+    public var fixedReason: String?
 
     public init(
         columns: [Column], primaryKey: Key? = nil, uniqueConstraints: [Key] = [], checks: [Check] = [],
