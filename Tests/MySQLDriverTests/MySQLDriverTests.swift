@@ -162,6 +162,26 @@ func aMySQLServerStarts() throws {
     #expect(try TestServer.started.get() != nil, "TTYRANT_TEST_MYSQL_REQUIRED is set, but MySQL is not installed")
 }
 
+/// Starts `body` and returns once the server runs a statement of it like `pattern` on `connection`. A stop sent
+/// earlier can find nothing to stop, and is lost.
+private func started<T: Sendable>(
+    _ pattern: String, on connection: any DatabaseConnection, _ body: @escaping @Sendable () async throws -> T
+) async throws -> Task<T, any Error> {
+    let id = try #require(try await connection.run("select connection_id()", rowLimit: 1).first?.rows.first?.first ?? nil)
+    let looker = try await MySQLDriver().connect(try #require(TestServer.shared).settings)
+    let task = Task { try await body() }
+    let sql = "select count(*) from information_schema.PROCESSLIST where ID = \(id) and COMMAND = 'Query' and INFO like '\(pattern)'"
+    let start = ContinuousClock.now
+    var isRunning = false
+    while !isRunning, ContinuousClock.now - start < .seconds(30) {
+        isRunning = try await looker.run(sql, rowLimit: 1).first?.rows == [["1"]]
+        if !isRunning { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    await looker.close()
+    try #require(isRunning, "The server never ran a statement like \(pattern).")
+    return task
+}
+
 @Suite(.enabled(if: TestServer.shared != nil, "no MySQL server: it is not installed, or aMySQLServerStarts says why"))
 struct MySQLDriverTests {
     private let driver = MySQLDriver()
@@ -212,8 +232,7 @@ struct MySQLDriverTests {
             plan: try SSHTunnelPlan(settings, defaultPort: driver.defaultPort)) {}
         let connection = try await driver.connect(settings)
         #expect(connection.summary.hasPrefix("tester@localhost:3306/ttyrant_test, MySQL 8."))
-        let slow = Task { try await connection.run("select sleep(30)", rowLimit: 1) }
-        try await Task.sleep(for: .milliseconds(300))
+        let slow = try await started("%sleep(30)%", on: connection) { try await connection.run("select sleep(30)", rowLimit: 1) }
         connection.cancel()
         let stopped = await #expect(throws: DatabaseError.self) { try await slow.value }
         #expect(stopped?.kind == .canceled)
@@ -637,13 +656,12 @@ struct MySQLDriverTests {
 
     @Test func aRunningQueryCanBeStopped() async throws {
         let connection = try await connect()
-        let started = ContinuousClock.now
-        let running = Task { try await connection.run("select sleep(30)", rowLimit: 10) }
-        try await Task.sleep(for: .milliseconds(300))
+        let running = try await started("%sleep(30)%", on: connection) { try await connection.run("select sleep(30)", rowLimit: 10) }
+        let start = ContinuousClock.now
         connection.cancel()
         let error = await #expect(throws: DatabaseError.self) { try await running.value }
         #expect(error?.kind == .canceled)
-        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(ContinuousClock.now - start < .seconds(10))
         // Stopping when nothing runs does nothing, and the connection is still good.
         connection.cancel()
         #expect(try await value("select 3", on: connection) == "3")
@@ -652,12 +670,11 @@ struct MySQLDriverTests {
 
     @Test func aStoppedLongResultIsCanceled() async throws {
         let connection = try await connect()
-        let running = Task {
+        let running = try await started("%COLUMNS c", on: connection) {
             try await connection.run(
                 "select count(*) from information_schema.COLUMNS a, information_schema.COLUMNS b, information_schema.COLUMNS c",
                 rowLimit: 10)
         }
-        try await Task.sleep(for: .milliseconds(300))
         connection.cancel()
         let error = await #expect(throws: DatabaseError.self) { try await running.value }
         #expect(error?.kind == .canceled)
@@ -1968,8 +1985,7 @@ struct MySQLDriverTests {
         _ = try await connection.run("create table kept (id int primary key)", rowLimit: 1)
         let blocker = try await connect { $0["database"] = "maintained_not" }
         _ = try await blocker.run("lock tables kept write", rowLimit: 1)
-        let running = Task { try await connection.maintain("OPTIMIZE TABLE kept") { _ in } }
-        try await Task.sleep(for: .milliseconds(500))
+        let running = try await started("OPTIMIZE%", on: connection) { try await connection.maintain("OPTIMIZE TABLE kept") { _ in } }
         connection.cancel()
         let stopped = await #expect(throws: DatabaseError.self) { try await running.value }
         #expect(stopped?.kind == .canceled)
@@ -2862,8 +2878,7 @@ struct MySQLRowEditingTests {
         let (rows, table) = try await editable("select * from edit_stop", on: connection)
         _ = try await other.run("start transaction; update edit_stop set a = 'x'", rowLimit: 1)
         let script = try await connection.script(for: [.insert(values: [.init(0, "2")]), .delete(row: rows[0])], in: table)
-        let saving = Task { try await connection.save(script) }
-        try await Task.sleep(for: .milliseconds(300))
+        let saving = try await started("%FOR UPDATE", on: connection) { try await connection.save(script) }
         connection.cancel()
         let error = await #expect(throws: RowSaveError.self) { try await saving.value }
         #expect(error?.error.kind == .canceled)

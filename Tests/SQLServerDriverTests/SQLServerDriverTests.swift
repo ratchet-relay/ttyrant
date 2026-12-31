@@ -106,6 +106,25 @@ struct SQLServerDriverTests {
         } catch { return error as? DatabaseError }
     }
 
+    /// Starts a script and returns once the server is at its `waitfor`. A stop sent earlier can come before what
+    /// the script does first.
+    private func waiting(_ server: String, _ connection: any DatabaseConnection, _ sql: String) async throws -> Task<DatabaseError?, Never> {
+        let id = try #require(try await connection.run("select @@spid", rowLimit: 1).first?.rows.first?.first ?? nil)
+        let looker = try await connect(server)
+        let task = Task { await failure(connection, sql) }
+        let start = ContinuousClock.now
+        var isWaiting = false
+        while !isWaiting, ContinuousClock.now - start < .seconds(30) {
+            isWaiting = try await looker.run(
+                "select count(*) from sys.dm_exec_requests where session_id = \(id) and wait_type = 'WAITFOR'", rowLimit: 1
+            ).first?.rows == [["1"]]
+            if !isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        await looker.close()
+        try #require(isWaiting, "The script never got to its waitfor.")
+        return task
+    }
+
     /// Endless, near enough.
     private let many = "select a.object_id, b.name from sys.all_columns a cross join sys.all_columns b"
 
@@ -351,8 +370,7 @@ struct SQLServerDriverTests {
     @Test(arguments: Servers.all) func aStopThatRollsBackSaysSo(_ server: String) async throws {
         let connection = try await connect(server)
         _ = try await connection.run("set xact_abort on\nGO\nbegin tran", rowLimit: 1)
-        let running = Task { await failure(connection, "waitfor delay '00:00:20'") }
-        try await Task.sleep(for: .milliseconds(300))
+        let running = try await waiting(server, connection, "waitfor delay '00:00:20'")
         connection.cancel()
         let error = try #require(await running.value)
         #expect(error.kind == .canceled && error.rolledBackBefore)
@@ -435,8 +453,7 @@ struct SQLServerDriverTests {
         defer { proxy.close() }
         let connection = try await connect(server) { $0["host"] = "127.0.0.1"; $0["port"] = String(proxy.port) }
         #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
-        let running = Task { await failure(connection, "waitfor delay '00:00:30'") }
-        try await Task.sleep(for: .milliseconds(500))
+        let running = try await waiting(server, connection, "waitfor delay '00:00:30'")
         proxy.silence()
         let start = ContinuousClock.now
         connection.cancel()
@@ -513,16 +530,15 @@ struct SQLServerDriverTests {
 
     @Test(arguments: Servers.all) func onlySoManyMessagesAreKept(_ server: String) async throws {
         let connection = try await connect(server)
-        let running = Task { await failure(connection, "declare @i int = 1; while @i <= 10 print concat('row ', @i)") }
-        try await Task.sleep(for: .seconds(2))
+        let running = try await waiting(
+            server, connection, "declare @i int = 1; while @i <= 10000 begin print concat('row ', @i); set @i += 1 end; waitfor delay '00:00:30'")
         connection.cancel()
         let stopped = try #require(await running.value)
         #expect(stopped.kind == .canceled && stopped.resultsBefore.count == 1)
         let said = try #require(stopped.resultsBefore.first).messages
         #expect(said.count == 1001 && said[1000].level == .warning && said[1000].text.hasPrefix("Only the first 1,000 messages are kept.") && said[0].text == "row 1")
         // An error from before the stop is kept, where it came.
-        let failing = Task { await failure(connection, "print 'a'\nselect 1/0\nprint 'b'\nwaitfor delay '00:00:30'") }
-        try await Task.sleep(for: .seconds(1))
+        let failing = try await waiting(server, connection, "print 'a'\nselect 1/0\nprint 'b'\nwaitfor delay '00:00:30'")
         connection.cancel()
         let after = try #require(await failing.value)
         #expect(after.kind == .canceled && after.resultsBefore.flatMap(\.messages).map(\.level) == [.info, .error, .info])
