@@ -33,6 +33,8 @@ private struct ServerDriver: DatabaseDriver {
     let connectionFields: [ConnectionField] = []
     let databaseField: String? = "db"
     var isAtomic = true
+    /// Whether a plain `CREATE` is sent as `CREATE OR ALTER`.
+    var replaces = false
     var capabilities: DriverCapabilities {
         DriverCapabilities(hasTransactionalDDL: isAtomic, canEditRoutines: true, hasOverloads: isAtomic)
     }
@@ -40,6 +42,9 @@ private struct ServerDriver: DatabaseDriver {
 
     func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
         "CREATE \(kind.rawValue.uppercased()) \(name)() x;\n"
+    }
+    func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+        script(creatingRoutine: replaces ? definition.replacingOccurrences(of: "CREATE ", with: "CREATE OR ALTER ") : definition)
     }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.open += 1 }
@@ -178,6 +183,26 @@ private final class FieldWindow: NSWindow {
         try review(model).run()
         await waitFor { model.notice != nil }
         #expect(model.phase == .ready && model.place.routine.signature == "b text" && !model.isEdited)
+    }
+
+    /// The catalog has it as it was first written, and the tab as it was typed.
+    @Test func newArgumentsAreFoundUnderANameInAnotherCase() async throws {
+        var driver = ServerDriver(isAtomic: false)
+        driver.dialect = .sqlServer
+        driver.state.withLock { ($0.routines, $0.next) = ([:], ["a int": "CREATE FUNCTION shop.sum(a int) one"]) }
+        let model = newOne(driver).model
+        model.text = "CREATE FUNCTION SHOP.Sum(a int) one"
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice?.isWarning == false && !model.isEdited)
+        #expect(model.place.routine == CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "a int"))
+
+        model.text = "CREATE FUNCTION Shop.SUM(b text) two"
+        driver.state.withLock { $0.next = ["b text": "CREATE FUNCTION shop.sum(b text) two"] }
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice?.isWarning == false && !model.isEdited)
+        #expect(model.place.routine == CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "b text"))
     }
 
     @Test func aBatchSeparatorIsRefused() async throws {
@@ -414,6 +439,27 @@ private final class FieldWindow: NSWindow {
         await waitFor { review.failure == "bad" }
         review.cancel()
         #expect(model.mark == nil)
+    }
+
+    /// SQL Server gets a plain `CREATE` as `CREATE OR ALTER`, so it points further on than the text has it.
+    @Test func theMarkIsRightWhereOtherWordsWereSent() async throws {
+        var driver = ServerDriver()
+        driver.dialect = .sqlServer
+        driver.replaces = true
+        let model = await loaded(driver)
+        let text = "CREATE FUNCTION shop.sum(a int) retrun é;\n"
+        model.text = text
+        let review = try review(model)
+        let sent = try #require(review.script.statements.last)
+        #expect(sent == "CREATE OR ALTER FUNCTION shop.sum(a int) retrun é")
+        let position = (sent as NSString).range(of: "retrun").location + 1
+        let error = DatabaseError(
+            kind: .query, message: "bad", position: review.script.position(position, inStatement: review.script.statements.count - 1))
+        driver.state.withLock { $0.failure = error }
+        review.run()
+        await waitFor { review.failure == "bad" }
+        review.cancel()
+        #expect(model.mark == .init(text: text, range: (text as NSString).range(of: "retrun"), message: "bad"))
     }
 
     @Test func theMarkOfAFailedSaveShowsInTheEditorUntilTheTextChanges() async throws {

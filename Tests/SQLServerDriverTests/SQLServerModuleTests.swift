@@ -245,6 +245,18 @@ struct SQLServerModuleTests {
         }
     }
 
+    /// Its comments are made again, and nothing else that hangs on it.
+    @Test(arguments: Servers.all) func whatElseIsSaidOfAnIndexIsNotLost(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            #expect(try await connection.viewDefinition(of: object(.view, "indexed")).closing?.contains("N'by n'") == true)
+            _ = try await connection.run(
+                "exec sp_addextendedproperty 'Owner', N'sales team', 'SCHEMA', 'sales', 'VIEW', 'indexed', 'INDEX', 'ix_n'", rowLimit: 1)
+            await #expect { try await connection.viewDefinition(of: object(.view, "indexed")) } throws: {
+                ($0 as? DatabaseError)?.message.contains("extended properties") == true
+            }
+        }
+    }
+
     @Test(arguments: Servers.all) func aCursorIsCalledAsOne(_ server: String) async throws {
         try await withDatabase(server, Self.setup) { connection in
             _ = try await connection.run(
@@ -261,6 +273,26 @@ struct SQLServerModuleTests {
             let again = driver.script(changing: object(.procedure, "p"), to: "create procedure sales.p with encryption as select 9 a")
             _ = try await connection.run(again.sql, rowLimit: 1)
             #expect(try await value(connection, "exec sales.p") == "9")
+        }
+    }
+
+    /// It is sent as `CREATE OR ALTER`, which moves all that is behind it.
+    @Test(arguments: Servers.all) func anErrorInAPlainCreatePointsIntoItsText(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            // On the line of the added words, and on one after it.
+            for text in ["create proc sales.p as selec 2", "-- é🐘\ncreate   proc sales.p as\nbegin\n  select 1;\n  selec 2;\nend"] {
+                let script = driver.script(changing: object(.procedure, "p"), to: text)
+                let sent = try #require(script.statements.last)
+                #expect(sent != text)
+                do {
+                    _ = try await connection.run(script.sql, rowLimit: 1)
+                    Issue.record("It was taken.")
+                } catch let error as DatabaseError {
+                    let place = try #require(error.position.flatMap(script.statement)).position
+                    let moved = try #require(DatabaseError(kind: .query, message: "", position: place).moved(from: sent, to: text).position)
+                    #expect(String(String.UnicodeScalarView(text.unicodeScalars.dropFirst(moved - 1))).hasPrefix("selec 2"), "\(text)")
+                }
+            }
         }
     }
 
