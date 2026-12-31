@@ -24,6 +24,49 @@ private let shown = QueryResult(
     rows: [["1", "Ann", "a", "10"], ["2", nil, "b", "20"], ["3", "Cy", "c", "30"]])
 
 @Suite struct RowEditsTests {
+    @Test func everyKindOfChangeIsUndoneAndRedone() {
+        var edits = RowEdits(shown, people)
+        let steps: [(inout RowEdits) -> Void] = [
+            { $0.set(.text("Bo"), row: 1, column: 1) }, { $0.set(.null, row: 1, column: 1) }, { $0.set(.text("Al"), row: 0, column: 1) },
+            { $0.delete([1, 2]) }, { $0.keep([2]) }, { _ = $0.add() }, { $0.set(.text("x"), row: 3, column: 1) },
+            { _ = $0.add() }, { $0.delete([3]) }, { $0.restore([0, 1]) },
+        ]
+        var states = [edits.changes.changes]
+        var made: [Bool] = []
+        for step in steps {
+            made.append(edits.step(step))
+            states.append(edits.changes.changes)
+        }
+        // NULL is what the row has: undone by hand, it is still a step.
+        #expect(!made.contains(false))
+        for state in states.dropLast().reversed() {
+            #expect(edits.undo() != nil)
+            #expect(edits.changes.changes == state)
+        }
+        #expect(edits.undo() == nil && edits.isEmpty)
+        for state in states.dropFirst() {
+            #expect(edits.redo() != nil)
+            #expect(edits.changes.changes == state)
+        }
+        #expect(edits.redo() == nil)
+    }
+
+    @Test func undoGivesTheRowsAndANewChangeEndsRedo() {
+        var edits = RowEdits(shown, people)
+        #expect(edits.step { $0.delete([0, 2]) })
+        #expect(edits.step { _ = $0.add() })
+        #expect(edits.step { _ = $0.add() })
+        #expect(edits.step { $0.set(.text("x"), row: 4, column: 1) })
+        #expect(edits.step { $0.delete([3]) })
+        #expect(edits.undo() == [3] && edits.undo() == [4] && edits.undo() == [] && edits.redo() == [4])
+        #expect(edits.undo() == [] && edits.undo() == [] && edits.undo() == [0, 2])
+        // Nothing changed: no step, and redo stays.
+        #expect(!edits.step { $0.set(.null, row: 1, column: 1) } && edits.canRedo)
+        #expect(edits.step { $0.set(.text("Bo"), row: 1, column: 1) } && !edits.canRedo)
+        edits.lock = "locked"
+        #expect(edits.undo() == nil && edits.count == 1)
+    }
+
     @Test func changesBecomeWhatTheDriverWrites() {
         var edits = RowEdits(shown, people)
         edits.set(.text("Bo"), row: 1, column: 1)
@@ -377,6 +420,183 @@ private struct RowServer: DatabaseDriver {
         } else { view.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }
         #expect(pane.grid.edits?.value(row: 0, column: 1) == .text(keeps ? "one\ntwo\n\"three\"" : "one\ntwo"))
         #expect(pane.grid.edits?.isEmpty == !keeps)
+        finish()
+    }
+
+    // MARK: Undo
+
+    /// As the Edit menu asks: from whoever has the keyboard, up the chain of
+    /// responders, where the window has a history too.
+    private func menu(_ action: String, from responder: NSResponder? = nil) {
+        nextEvent()
+        _ = (responder ?? window.firstResponder)?.tryToPerform(Selector((action)), with: nil)
+        nextEvent()
+    }
+
+    /// What is typed in one event is undone in one.
+    private func nextEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+
+    @Test func undoAfterACellWasLeftTakesBackItsChange() async throws {
+        await run()
+        weak var gone: NSTextView?
+        autoreleasepool {
+            pane.grid.edit(row: 0, column: 1)
+            type("Al")
+            nextEvent()
+            gone = field?.currentEditor() as? NSTextView
+            press(#selector(NSResponder.insertNewline(_:)))
+        }
+        await wait { gone == nil }
+        #expect(window.undoManager?.canUndo == false)
+        // The window's own calls no editor that is gone.
+        window.undoManager?.undo()
+        #expect(window.firstResponder === table && pane.grid.edits?.value(row: 0, column: 1) == .text("Al"))
+        menu("undo:")
+        #expect(pane.grid.edits?.isEmpty == true && !pane.savesRows && pane.grid.selectedRows == [0])
+        menu("undo:")
+        menu("redo:")
+        #expect(pane.grid.edits?.value(row: 0, column: 1) == .text("Al") && pane.savesRows)
+        finish()
+    }
+
+    @Test func undoInACellIsOfTheTypingFirst() async throws {
+        await run()
+        pane.grid.edit(row: 0, column: 1)
+        type("Al")
+        menu("undo:")
+        #expect(field?.stringValue == "Ann")
+        menu("redo:")
+        #expect(field?.stringValue == "Al")
+        menu("undo:")
+        // What was undone is not kept.
+        press(#selector(NSResponder.insertNewline(_:)))
+        #expect(pane.grid.edits?.isEmpty == true)
+
+        pane.grid.edit(row: 0, column: 1)
+        type("Al")
+        press(#selector(NSResponder.insertTab(_:)))
+        // In the next cell, with nothing typed in it.
+        #expect(field?.stringValue == "2")
+        menu("undo:")
+        #expect(field == nil && pane.grid.edits?.isEmpty == true && window.firstResponder === table)
+        pane.grid.edit(row: 1, column: 0)
+        menu("redo:")
+        #expect(field == nil && pane.grid.edits?.value(row: 0, column: 1) == .text("Al"))
+        menu("undo:")
+        // Typing is not lost to a redo of something else.
+        pane.grid.edit(row: 1, column: 0)
+        type("7")
+        menu("redo:")
+        #expect(field?.stringValue == "7")
+        finish()
+    }
+
+    @Test func undoInThePopoverIsOfTheTypingFirst() async throws {
+        server.state.withLock { $0.rows[0][1] = "one\ntwo" }
+        await run()
+        pane.grid.setValue(.text("Bo"), row: 1, column: 1)
+        weak var gone: NSTextView?
+        func open() throws -> NSTextView {
+            pane.grid.edit(row: 0, column: 1)
+            return try #require(pane.grid.popover?.contentViewController?.view.descendants(NSTextView.self).first)
+        }
+        var view: NSTextView? = try open()
+        view?.insertText("\nthree", replacementRange: NSRange(location: 7, length: 0))
+        menu("undo:", from: view)
+        #expect(view?.string == "one\ntwo")
+        menu("redo:", from: view)
+        #expect(view?.string == "one\ntwo\nthree")
+        #expect(view?.window?.undoManager?.canUndo != true && window.undoManager?.canUndo == false)
+        gone = view
+        view = nil
+        pane.grid.commitTyping()
+        window.undoManager?.undo()
+        #expect(gone?.undoManager !== window.undoManager)
+        #expect(pane.grid.edits?.value(row: 0, column: 1) == .text("one\ntwo\nthree"))
+        pane.grid.undo()
+        #expect(pane.grid.edits?.value(row: 0, column: 1) == .text("one\ntwo") && pane.grid.edits?.count == 1)
+        menu("undo:", from: try open())
+        #expect(pane.grid.edits?.isEmpty == true)
+        finish()
+    }
+
+    /// Text of several lines goes on from the cell to the popover.
+    @Test func undoAfterLinesWereAddedInACellTakesBackOnlyThem() async throws {
+        await run()
+        pane.grid.setValue(.text("Bo"), row: 1, column: 1)
+        pane.grid.undo()
+        pane.grid.edit(row: 0, column: 1)
+        type("def")
+        nextEvent()
+        press(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
+        let view = try #require(pane.grid.popover?.contentViewController?.view.descendants(NSTextView.self).first)
+        #expect(field == nil && view.string == "def\n" && view.selectedRange() == NSRange(location: 4, length: 0))
+        // Neither ends the typing, nor what there is to redo in the grid.
+        menu("redo:", from: view)
+        #expect(view.string == "def\n" && pane.grid.edits?.canRedo == true && pane.grid.edits?.isEmpty == true)
+        view.insertText("x", replacementRange: view.selectedRange())
+        menu("undo:", from: view)
+        #expect(view.string == "def\n")
+        menu("undo:", from: view)
+        #expect(view.string == "def" && pane.grid.edits?.isEmpty == true)
+        menu("redo:", from: view)
+        #expect(view.string == "def\n")
+        menu("undo:", from: view)
+        // What was typed in the cell is the step before it.
+        menu("undo:", from: view)
+        #expect(pane.grid.edits?.isEmpty == true)
+        pane.grid.redo()
+        #expect(pane.grid.edits?.value(row: 0, column: 1) == .text("def"))
+        finish()
+    }
+
+    @Test func undoTakesBackThatRowsAreToBeDeleted() async throws {
+        await run()
+        window.makeFirstResponder(table)
+        pane.grid.setValue(.text("Al"), row: 0, column: 1)
+        pane.grid.select([0, 2])
+        pane.grid.deleteRows()
+        #expect(pane.grid.edits?.state(of: 0) == .deleted && pane.grid.edits?.state(of: 2) == .deleted)
+        pane.grid.select([1])
+        menu("undo:")
+        // The row changed before is still changed.
+        #expect(pane.grid.edits?.state(of: 0) == .changed && pane.grid.edits?.state(of: 2) == .same)
+        #expect(pane.grid.selectedRows == [0, 2] && pane.rowNote.stringValue == "1 unsaved row")
+        menu("redo:")
+        #expect(pane.grid.edits?.state(of: 0) == .deleted && pane.grid.edits?.state(of: 2) == .deleted)
+        #expect(pane.rowNote.stringValue == "2 unsaved rows")
+        finish()
+    }
+
+    @Test func undoInTheQueryStillWorksAfterACellWasEdited() async throws {
+        await run("")
+        let query = try #require(pane.keyView as? NSTextView)
+        window.makeFirstResponder(query)
+        query.insertText("select * from people", replacementRange: query.selectedRange())
+        nextEvent()
+        pane.runAll()
+        await wait { !pane.isBusy && pane.grid.edits != nil }
+        pane.grid.edit(row: 0, column: 1)
+        type("Al")
+        press(#selector(NSResponder.insertNewline(_:)))
+        window.makeFirstResponder(query)
+        menu("undo:")
+        #expect(query.string.isEmpty && pane.grid.edits?.count == 1)
+        menu("redo:")
+        #expect(query.string == "select * from people" && pane.grid.edits?.count == 1)
+        finish()
+    }
+
+    @Test func nothingIsUndoneUnderTheReview() async throws {
+        await run()
+        let review = try #require(await review())
+        pane.grid.undo()
+        #expect(pane.grid.edits?.count == 1)
+        review.save()
+        await wait { pane.footer.stringValue.hasPrefix("Saved 1 row") && !pane.isBusy }
+        // Saved, it is no longer there to undo.
+        pane.grid.undo()
+        #expect(pane.grid.edits?.isEmpty == true && pane.grid.edits?.canUndo == false)
         finish()
     }
 

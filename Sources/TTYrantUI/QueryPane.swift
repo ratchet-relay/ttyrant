@@ -2772,6 +2772,8 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         table.onReturnKey = { [weak self] in self?.editSelectedRow() ?? false }
         table.onDeleteKey = { [weak self] in self?.deleteSelectedRows() ?? false }
+        table.onUndo = { [weak self] in self?.undo() }
+        table.onRedo = { [weak self] in self?.redo() }
         table.target = self
         table.doubleAction = #selector(openClickedValue)
         table.menu = NSMenu()
@@ -2868,11 +2870,36 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func change(_ body: (inout RowEdits) -> Void) {
         guard var edits, !isHeld else { return NSSound.beep() }
-        body(&edits)
-        guard edits != self.edits else { return }
+        guard edits.step(body) else { return }
         self.edits = edits
         redraw()
         onEdit?(edits)
+    }
+
+    /// Takes back the last change to the rows, and selects those it was about.
+    func undo() { travel { $0.undo() } }
+    func redo() { travel { $0.redo() } }
+
+    private func travel(_ body: (inout RowEdits) -> IndexSet?) {
+        // Under the sheet that saves them, the rows stay as it shows them.
+        guard !isHeld, table.window?.attachedSheet == nil else { return NSSound.beep() }
+        commitTyping()
+        guard var edits, let rows = body(&edits) else { return NSSound.beep() }
+        popover?.close()
+        self.edits = edits
+        redraw()
+        if !rows.isEmpty { select(rows) }
+        onEdit?(edits)
+    }
+
+    /// Past what was typed in a value, undo and redo go on to the changes before it.
+    private func goOnUndoing(from view: ValueTextView) {
+        view.onNothingToUndo = { [weak self] in self?.undo() }
+        view.onNothingToRedo = { [weak self, weak view] in
+            // Keeping what is typed would end what there is to redo.
+            guard let self, edits?.canRedo == true, view?.undoManager?.canUndo == false else { return NSSound.beep() }
+            redo()
+        }
     }
 
     func select(_ rows: IndexSet) {
@@ -2954,7 +2981,8 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             return showValue(row: row, column: column, isEditing: true)
         }
         let field = ValueField(string: text)
-        field.editor.onLines = { [weak self] in self?.typeLines($0) }
+        field.editor.onLines = { [weak self] in self?.typeLines($0, over: $1, of: $2) }
+        goOnUndoing(from: field.editor)
         field.font = font
         field.textColor = textColor
         field.backgroundColor = table.backgroundColor
@@ -2980,12 +3008,12 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         (field.currentEditor() as? NSTextView)?.typesPlainly()
     }
 
-    /// Goes on in the popover with text of several lines, which a cell would
-    /// take the line breaks out of.
-    private func typeLines(_ text: String) {
+    /// Puts text with line breaks over a part of what is typed in a cell, and
+    /// goes on in the popover: a cell would take the line breaks out.
+    private func typeLines(_ lines: String, over range: NSRange, of text: String) {
         guard let old = typing else { return }
         dropTyping()
-        showValue(row: old.row, column: old.column, isEditing: true, typed: text)
+        showValue(row: old.row, column: old.column, isEditing: true, typed: (text, lines, range))
     }
 
     /// Ends the typing there is and keeps what was typed.
@@ -3074,21 +3102,25 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     /// To be edited, it is shown as it is, and closing the popover keeps
-    /// what was typed; Escape does not.
-    private func showValue(row: Int, column: Int, isEditing: Bool, typed: String? = nil) {
+    /// what was typed; Escape does not. `typed` is what was in the cell, and
+    /// the lines to put in it as a change that can be undone.
+    private func showValue(
+        row: Int, column: Int, isEditing: Bool, typed: (text: String, lines: String, range: NSRange)? = nil
+    ) {
         guard let result, has(row: row, column: column) else { return }
         let info = result.columns[column]
         let shown = self.value(row: row, column: column)
         let value = self.text(row: row, column: column)
-        var text = typed ?? value ?? (shown == .standard ? "DEFAULT" : "NULL")
+        var text = typed?.text ?? value ?? (shown == .standard ? "DEFAULT" : "NULL")
         if !isEditing, value != nil, CatalogIcon.valueKind(info.typeName) == .document { text = QueryText.prettyJSON(text) }
 
-        let textView = NSTextView()
+        let textView = ValueTextView()
         textView.isEditable = isEditing
         if isEditing {
             textView.typesPlainly()
             textView.allowsUndo = true
             textView.delegate = self
+            goOnUndoing(from: textView)
         }
         textView.isSelectable = true
         textView.isRichText = false
@@ -3121,7 +3153,8 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let box = InsetView(stack, by: 10)
         let controller = NSViewController()
         controller.view = box
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+        let whole = typed.map { ($0.text as NSString).replacingCharacters(in: $0.range, with: $0.lines) } ?? text
+        let lines = whole.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
         let height = min(max(CGFloat(lines) * GridCell.lineHeight(for: textView.font!) + 60, 120), 420)
         controller.preferredContentSize = NSSize(width: 520, height: height)
 
@@ -3131,10 +3164,15 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         popover.contentViewController = controller
         popover.delegate = self
         self.popover = popover
-        if isEditing { typing = Typing(row: row, column: column, before: shown, text: typed) }
+        if isEditing { typing = Typing(row: row, column: column, before: shown, text: typed?.text) }
         table.scrollColumnToVisible(column)
         popover.show(relativeTo: table.frameOfCell(atColumn: column, row: row), of: table, preferredEdge: .maxY)
         box.window?.makeFirstResponder(textView)
+        if let typed {
+            textView.insertText(typed.lines, replacementRange: typed.range)
+            // What is typed next is undone by itself.
+            textView.breakUndoCoalescing()
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -3253,8 +3291,7 @@ extension ResultGrid: NSTextFieldDelegate, NSTextViewDelegate, NSPopoverDelegate
         case #selector(NSResponder.insertNewline(_:)): commitTyping()
         case #selector(NSResponder.cancelOperation(_:)): dropTyping()
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-            let whole = textView.string as NSString
-            typeLines(whole.replacingCharacters(in: textView.selectedRange(), with: "\n"))
+            typeLines("\n", over: textView.selectedRange(), of: textView.string)
         default: return false
         }
         return true
@@ -3277,12 +3314,39 @@ extension ResultGrid: NSTextFieldDelegate, NSTextViewDelegate, NSPopoverDelegate
     }
 }
 
+/// Where a value is typed. Its history is its own and ends with it: the
+/// window's would go on to call a view that is gone.
+class ValueTextView: NSTextView {
+    var onNothingToUndo: (() -> Void)?
+    var onNothingToRedo: (() -> Void)?
+
+    private lazy var ownUndoManager: UndoManager = {
+        let manager = UndoManager()
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: manager)
+        }
+        return manager
+    }()
+    override var undoManager: UndoManager? { ownUndoManager }
+
+    /// The Edit menu's. The window has these too, for its own history.
+    @objc func undo(_ sender: Any?) {
+        if ownUndoManager.canUndo { ownUndoManager.undo() } else { onNothingToUndo?() }
+    }
+    @objc func redo(_ sender: Any?) {
+        if ownUndoManager.canRedo { ownUndoManager.redo() } else { onNothingToRedo?() }
+    }
+
+    /// Undo and redo can change the text without saying so.
+    @objc private func undidOrRedid(_ notification: Notification) { didChangeText() }
+}
+
 /// The field over a cell. Its editor is its own, to see what is pasted before
 /// the field takes the line breaks out.
 final class ValueField: NSTextField {
-    final class Editor: NSTextView {
-        /// Text with line breaks was pasted or dropped: the whole value with it.
-        var onLines: ((String) -> Void)?
+    final class Editor: ValueTextView {
+        /// Text with line breaks was pasted or dropped: where, and in what.
+        var onLines: ((_ lines: String, _ range: NSRange, _ text: String) -> Void)?
 
         override func paste(_ sender: Any?) { if !takesLines(of: .general) { super.paste(sender) } }
         override func pasteAsPlainText(_ sender: Any?) { if !takesLines(of: .general) { super.pasteAsPlainText(sender) } }
@@ -3292,7 +3356,7 @@ final class ValueField: NSTextField {
 
         private func takesLines(of board: NSPasteboard) -> Bool {
             guard let onLines, let text = board.string(forType: .string), text.contains(where: \.isNewline) else { return false }
-            onLines((string as NSString).replacingCharacters(in: selectedRange(), with: text))
+            onLines(text, selectedRange(), string)
             return true
         }
     }
@@ -3519,6 +3583,9 @@ class ResultTableView: NSTableView {
     /// Return, and Delete with Command or without. False when there is nothing to do.
     var onReturnKey: (() -> Bool)?
     var onDeleteKey: (() -> Bool)?
+    /// The Edit menu's, with the keyboard in the rows.
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
 
     /// Over the cell that is being typed in.
     weak var typingField: NSTextField?
@@ -3551,6 +3618,9 @@ class ResultTableView: NSTableView {
         }
         return super.performKeyEquivalent(with: event)
     }
+
+    @objc func undo(_ sender: Any?) { onUndo?() }
+    @objc func redo(_ sender: Any?) { onRedo?() }
 
     @objc func copy(_ sender: Any?) {
         guard let rows = rows?(selectedRowIndexes), !rows.isEmpty else { return NSSound.beep() }
