@@ -115,7 +115,7 @@ enum SQLServerModule {
             let semicolons = (last.location..<text.length).filter { bare.character(at: $0) == 0x3B }
             if let first = semicolons.first {
                 end = first
-                let kept = NSMutableString(string: text)
+                let kept = NSMutableString(string: text as String)
                 for place in semicolons.reversed() { kept.deleteCharacters(in: NSRange(location: place, length: 1)) }
                 tail = kept.substring(from: first)
             }
