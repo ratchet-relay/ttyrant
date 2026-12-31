@@ -118,6 +118,9 @@ extension SQLServerCatalogTests {
             (11, cast(cast('2026-03-02' as date) as sql_variant)), (12, cast(cast('2026-01-02 03:04' as smalldatetime) as sql_variant)), (13, cast(cast(1 as bit) as sql_variant)),
             (14, cast(cast('x' collate Greek_BIN as varchar(9)) as sql_variant)), (15, cast(cast(5 as tinyint) as sql_variant)), (16, cast(cast('0001-01-01' as datetime2(4)) as sql_variant)),
             (17, cast(cast(-1.25 as smallmoney) as sql_variant)), (18, cast(cast(N'n' as nchar(3)) as sql_variant)), (19, cast(-9223372036854775808 as sql_variant)),
+            (-1, cast(N'x''' + nchar(0x301) + nchar(10) + N'GO' + nchar(10) + N'PRINT 1' + nchar(10) + N'GO' + nchar(10) as sql_variant)), (-2, cast(nchar(0xFF07) + N'; ''' + nchar(0xFF07) as sql_variant)),
+            (-3, cast(cast(-1.2345678901234567e-7 as float) as sql_variant)), (-4, cast(cast(-3.4028235e38 as real) as sql_variant)), (-5, cast(cast('-0.0' as float) as sql_variant)),
+            (-6, cast(cast(replicate('x', 4990) + '''end' as varchar(8000)) as sql_variant)), (-7, cast(cast('ab' as char(8000)) as sql_variant)), (-8, cast(replicate(N'é', 4000) as sql_variant)),
             (20, cast(cast(0x01 as binary(3)) as sql_variant)), (21, cast(cast(1e300 as float) as sql_variant)), (22, cast(cast(12 as decimal(38, 0)) as sql_variant))) t(n, v)
         delete shop.[Every ]] type] where id = 210
         set identity_insert shop.[Every ]] type] off
@@ -159,7 +162,7 @@ extension SQLServerCatalogTests {
             _ = try await second.run(Self.everyType.components(separatedBy: "\nGO\n").prefix(3).joined(separator: "\nGO\n"), rowLimit: 1)
             let every = table(Self.every, "shop")
             let wanted = try await rows(Self.every, first)
-            #expect(wanted.count == 24)
+            #expect(wanted.count == 32)
 
             let whole = try await exported(every, structure: true) { try await connect(server, database: databases[0]) }
             // Dates are read the other way round, and names can be in quotes all the same.
@@ -177,7 +180,7 @@ extension SQLServerCatalogTests {
 
             // The rows alone, for the table that is there: row 10 refers to 20, which comes later.
             let data = try await exported(every, structure: false) { try await connect(server, database: databases[0]) }
-            #expect(!data.contains("CREATE TABLE") && !data.contains("DBCC"))
+            #expect(!data.contains("CREATE TABLE [") && !data.contains("DBCC"))
             _ = try await second.run("delete shop.[Every ]] type]; disable trigger shop.touching on shop.[Every ]] type]", rowLimit: 1)
             do { _ = try await second.run(data, rowLimit: 1) } catch { Issue.record("\(error)") }
             #expect(try await rows(Self.every, second) == wanted)
@@ -320,7 +323,191 @@ extension SQLServerCatalogTests {
         }
     }
 
+    /// The state is up to the table the rows go to, and not to the one they are from.
+    @Test(arguments: Servers.all) func aForeignKeyKeepsTheStateOfTheTableTheRowsGoTo(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.makers (id int primary key); insert dbo.makers values (1)
+                create table dbo.cars (id int primary key, a int, up int constraint fk_up references dbo.cars)
+                insert dbo.cars values (1, 1, 2), (2, 1, null)
+                alter table dbo.cars with nocheck add constraint fk_a foreign key (a) references dbo.makers (id)
+                """, rowLimit: 1)
+            let state = "select name, is_disabled, is_not_trusted from sys.foreign_keys order by name"
+            func text() async throws -> String { try await exported(table("cars"), structure: false) { try await connect(server, database: databases[0]) } }
+            let good = try await text()
+            _ = try await connection.run("alter table dbo.cars nocheck constraint fk_a; insert dbo.cars values (3, 9, null); alter table dbo.cars check constraint fk_a", rowLimit: 1)
+            let bad = try await text()
+            // The server trusts the key there, and still does after: the row that refers to nothing is refused.
+            _ = try await connection.run("delete dbo.cars; alter table dbo.cars with check check constraint fk_a", rowLimit: 1)
+            _ = try await connection.run(good, rowLimit: 1)
+            #expect(try await connection.run(state, rowLimit: 9).first?.rows == [["fk_a", "0", "0"], ["fk_up", "0", "0"]])
+            _ = try await connection.run("delete dbo.cars", rowLimit: 1)
+            await #expect { try await connection.run(bad, rowLimit: 1) } throws: { ($0 as? DatabaseError)?.code == "547" }
+            // Off there, off after.
+            _ = try await connection.run("delete dbo.cars; alter table dbo.cars nocheck constraint all\nGO\n" + bad, rowLimit: 1)
+            #expect(try await connection.run(state, rowLimit: 9).first?.rows == [["fk_a", "1", "1"], ["fk_up", "1", "1"]])
+            #expect(try await connection.run("select count(*) from dbo.cars", rowLimit: 9).first?.rows == [["3"]])
+            await connection.close()
+        }
+    }
+
+    /// Switched off, a unique one takes rows that it would refuse when it is made.
+    @Test(arguments: Servers.all) func whatIsUniqueAndOffTakesRepeats(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.twins (id int not null, a int, b int, constraint uq_a unique nonclustered (a))
+                create clustered index cx on dbo.twins (id); create unique index ux_b on dbo.twins (b); create index ix_b on dbo.twins (b)
+                alter index uq_a on dbo.twins disable; alter index ux_b on dbo.twins disable
+                insert dbo.twins values (1, 1, 1), (2, 1, 1)
+                """, rowLimit: 1)
+            let copy = try await connection.script(duplicating: table("twins"), as: .init(name: "copied", includesRows: true))
+            _ = try await connection.run(copy.create, rowLimit: 1)
+            let (ddl, text) = (
+                try await connection.ddl(for: table("twins")), try await exported(table("twins"), structure: true) { try await connect(server, database: databases[0]) })
+            _ = try await connection.run("drop table dbo.twins\nGO\n" + text, rowLimit: 1)
+            #expect(try await connection.ddl(for: table("twins")) == ddl)
+            for name in ["twins", "copied"] {
+                #expect(try await connection.run("select id, a, b from dbo.\(name) order by id", rowLimit: 9).first?.rows == [["1", "1", "1"], ["2", "1", "1"]])
+                let off = "select name from sys.indexes where object_id = object_id('dbo.\(name)') and is_disabled = 1 order by name"
+                #expect(try await connection.run(off, rowLimit: 9).first?.rows.count == 2, "\(name)")
+            }
+            await connection.close()
+        }
+    }
+
+    /// A user who may add rows and tables, and is no owner.
+    @Test(arguments: Servers.all) func aLoginWithFewRightsLoadsAndDuplicates(_ server: String) async throws {
+        try await withLogin(server) { databases, owner, login in
+            _ = try await owner.run("""
+                create schema work
+                GO
+                grant select, insert on schema::dbo to u; grant create table to u; grant alter, select, insert, references, view definition on schema::work to u
+                create table dbo.makers (id int primary key); insert dbo.makers values (1)
+                create table dbo.cars (id int primary key, maker int constraint fk_maker references dbo.makers); insert dbo.cars values (1, 1)
+                create table work.jobs (id int identity(10, 5) primary key, n int); insert work.jobs (n) values (1), (2)
+                """, rowLimit: 1)
+            let data = try await exported(table("cars"), structure: false) { try await connect(server, database: databases[0]) }
+            _ = try await owner.run("delete dbo.cars", rowLimit: 1)
+            let connection = try await connect(server, database: databases[0], user: login)
+            _ = try await connection.run(data, rowLimit: 1)
+            #expect(try await connection.run("select * from dbo.cars", rowLimit: 9).first?.rows == [["1", "1"]])
+            let copy = try await connection.script(duplicating: table("jobs", "work"), as: .init(name: "copied", includesRows: true))
+            _ = try await connection.run(copy.create, rowLimit: 1)
+            let next = "insert work.copied (n) values (3); select id, n from work.copied order by id"
+            #expect(try await connection.run(next, rowLimit: 9).last?.rows == [["10", "1"], ["15", "2"], ["20", "3"]])
+            await connection.close()
+        }
+    }
+
+    /// The server gives NULL for the names the login may not see, and the rest of the table as it is.
+    @Test(arguments: Servers.all) func whatHasAHiddenNameIsNotLeftOutInSilence(_ server: String) async throws {
+        try await withLogin(server) { databases, owner, login in
+            _ = try await owner.run("""
+                create column master key cmk with (key_store_provider_name = 'MSSQL_CERTIFICATE_STORE', key_path = 'Current User/My/AA')
+                create column encryption key cek with values (column_master_key = cmk, algorithm = 'RSA_OAEP', encrypted_value = 0x01)
+                revoke view any column encryption key definition from public
+                create xml schema collection dbo.shapes as N'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"><xsd:element name="a" type="xsd:string"/></xsd:schema>'
+                GO
+                create table dbo.secrets (id int, ssn varchar(200) collate Latin1_General_BIN2
+                  encrypted with (column_encryption_key = cek, encryption_type = deterministic, algorithm = 'AEAD_AES_256_CBC_HMAC_SHA_256'))
+                create table dbo.papers (id int, doc xml(dbo.shapes))
+                grant select, view definition on dbo.secrets to u; grant select, view definition on dbo.papers to u
+                """, rowLimit: 1)
+            let connection = try await connect(server, database: databases[0], user: login)
+            for (name, word) in [("secrets", "ssn"), ("papers", "doc")] {
+                await #expect { try await connection.script(duplicating: table(name), as: .init(name: "copied", includesRows: false)) } throws: {
+                    ($0 as? DatabaseError)?.message.contains(word) == true
+                }
+            }
+            for structure in [true, false] {
+                await #expect(throws: DatabaseError.self) {
+                    try await exported(table("secrets"), structure: structure) { try await connect(server, database: databases[0]) }
+                }
+            }
+            #expect(try await connection.ddl(for: table("papers")).contains("schema collection of the column doc"))
+            await connection.close()
+        }
+    }
+
+    /// Longer than the server gives as it is, and in letters that the database's code page does not have.
+    @Test(arguments: Servers.all) func aLongVariantOfAnotherCodePageStopsTheExport(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("create table dbo.long (v sql_variant); insert dbo.long select cast(replicate(cast(N'α' as nvarchar(max)), 5000) collate Greek_CI_AS as varchar(8000))", rowLimit: 1)
+            await #expect { try await exported(table("long"), structure: true) { try await connect(server, database: databases[0]) } } throws: {
+                "\($0)".contains("Greek_CI_AS")
+            }
+            await connection.close()
+        }
+    }
+
+    /// With a user `u` in the database.
+    private func withLogin(_ server: String, _ body: ([String], any DatabaseConnection, String) async throws -> Void) async throws {
+        let login = "ttyrant_l_\(UUID().uuidString.prefix(8))"
+        var failure: (any Error)?
+        do {
+            try await withDatabases(server) { databases, _ in
+                let owner = try await connect(server, database: databases[0])
+                _ = try await owner.run("create login [\(login)] with password = '\(Self.password)'; create user u for login [\(login)]", rowLimit: 1)
+                try await body(databases, owner, login)
+                await owner.close()
+            }
+        } catch { failure = error }
+        let master = try await connect(server)
+        for _ in 0..<20 where (try? await master.run("drop login [\(login)]", rowLimit: 1)) == nil { try await Task.sleep(for: .milliseconds(100)) }
+        await master.close()
+        if let failure { throw failure }
+    }
+
     // MARK: Duplicates
+
+    /// The trigger changes its own table by name, and so the copy's changes the copy.
+    @Test(arguments: Servers.all) func aCopiedTriggerLeavesTheOriginalAlone(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.orders (id int primary key, n int, changed int not null default 0); insert dbo.orders (id, n) values (1, 1)
+                GO
+                create trigger dbo.stamp on dbo.orders after update as
+                  if update(n) update o set changed = o.changed + 1 from dbo.orders o join inserted i on i.id = o.id
+                """, rowLimit: 1)
+            let copy = TableDuplicate(name: "orders_copy", includesRows: true, parts: [.triggers])
+            _ = try await connection.run(try await connection.script(duplicating: table("orders"), as: copy).create, rowLimit: 1)
+            _ = try await connection.run("update dbo.orders_copy set n = 2", rowLimit: 1)
+            #expect(try await connection.run("select changed from dbo.orders union all select changed from dbo.orders_copy", rowLimit: 9).first?.rows == [["0"], ["1"]])
+            _ = try await connection.run("create trigger dbo.loud on dbo.orders after delete as exec('update dbo.orders set n = 0')", rowLimit: 1)
+            await #expect { try await connection.script(duplicating: table("orders"), as: copy) } throws: { ($0 as? DatabaseError)?.message.contains("loud") == true }
+            await connection.close()
+        }
+    }
+
+    @Test(arguments: Servers.all) func aCopyKeepsTheTimesOfItsPeriod(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.prices (id int primary key, price int, since datetime2 generated always as row start hidden not null,
+                  until datetime2 generated always as row end not null, period for system_time (since, until)) with (system_versioning = on)
+                GO
+                insert dbo.prices (id, price) values (1, 2)
+                GO
+                waitfor delay '00:00:00.050'
+                """, rowLimit: 1)
+            let copy = try await connection.script(duplicating: table("prices"), as: .init(name: "copied", includesRows: true))
+            _ = try await connection.run(copy.create, rowLimit: 1)
+            let rows = { (name: String) in "select id, price, since, until from dbo.\(name)" }
+            #expect(try await connection.run(rows("copied"), rowLimit: 9).first?.rows == connection.run(rows("prices"), rowLimit: 9).first?.rows)
+            let hidden = "select name, is_hidden, generated_always_type from sys.columns where object_id = object_id('dbo.copied') and generated_always_type > 0 order by name"
+            #expect(try await connection.run(hidden, rowLimit: 9).first?.rows == [["since", "1", "1"], ["until", "0", "2"]])
+            _ = try await connection.run("alter table dbo.prices set (system_versioning = off)", rowLimit: 1)
+            for structure in [true, false] {
+                let text = try await exported(table("prices"), structure: structure) { try await connect(server, database: databases[0]) }
+                #expect(text.contains("-- The times of its period"))
+            }
+            await connection.close()
+        }
+    }
 
     @Test(arguments: Servers.all) func aTableIsDuplicatedWithItsRows(_ server: String) async throws {
         try await withDatabases(server) { databases, _ in
@@ -472,7 +659,7 @@ extension AzureSQLTests {
         do {
             _ = try await connection.run(script, rowLimit: 1)
             let (ddl, wanted) = (try await connection.ddl(for: every), try await tests.rows(every.name, connection, schema))
-            #expect(wanted.count == 24)
+            #expect(wanted.count == 32)
             let copy = try await connection.script(duplicating: every, as: .init(name: "copied", includesRows: true, parts: [.foreignKeys, .triggers]))
             _ = try await connection.run(copy.create, rowLimit: 1)
             #expect(try await tests.rows("copied", connection, schema) == wanted)

@@ -8,39 +8,57 @@ extension SQLServerConnection {
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
         let parts = try await parts(of: table)
         let writer = SQLServerTableWriter(parts)
+        if writer.isExternal { throw DatabaseError(kind: .query, message: "\(parts.name) is an external table: its rows are somewhere else.") }
         let sight = try await sight(of: parts)
-        var script = try writer.aroundRows(sight)
+        var script = try writer.aroundRows()
         var before = SQLServerScript()
-        for note in sight.notes { before.add(note: note) }
-        if parts.table["temporal_type"] == "2" {
-            before.add(note: "The times of its period are those of when this runs, and the rows of its history are not in here.")
-        }
+        for note in sight.notes + writer.periodNotes { before.add(note: note) }
         writer.addTable(to: &before)
+        writer.addIndexesBeforeRows(to: &before)
         var after = SQLServerScript()
-        writer.addRest(to: &after)
+        writer.addRest(to: &after, isAfterRows: true)
         script.before = before.text + "GO\n"
         script.after = after.batches.isEmpty ? "" : "GO\n\n" + after.text
         return script
     }
 
-    /// Has the foreign keys that are on not checked until all rows are there: one can refer to a later one. Then they are on again,
-    /// and all rows are checked for those that the server trusted.
+    /// Has the foreign keys that the rows could not go in with off until all are there: a key to the table itself, as a row can refer to
+    /// a later one, and one whose rows were never checked, as they can refer to nothing.
+    ///
+    /// What is done is up to the table the rows go to, when the file runs. A key that is off there stays off, one the server trusts is
+    /// checked again, and one with rows that refer to nothing is only off where the server does not trust it there either. A login that may
+    /// not alter the table still gets the rows in, if the keys let it.
     func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows {
         let parts = try await parts(of: table)
         let sight = try await sight(of: parts)
-        var script = try SQLServerTableWriter(parts).aroundRows(sight)
-        script.before = sight.notes.map { "-- \($0)\n" }.joined()
-        let keys = parts.foreignKeys.filter { $0["is_disabled"] != "1" }
+        let writer = SQLServerTableWriter(parts)
+        var script = try writer.aroundRows()
+        script.before = (sight.notes + writer.periodNotes).map { "-- \($0)\n" }.joined()
+        func text(_ value: String) -> String { SQLServerDriver.quoted(value, prefix: "N") }
+        func isOwn(_ key: Record) -> Bool { key["schema_name"] == parts.schema && key["table_name"] == parts.name }
+        let keys = parts.foreignKeys.filter { $0["is_disabled"] != "1" && (isOwn($0) || $0["is_not_trusted"] == "1") }
         guard !keys.isEmpty else { return script }
-        // The table the rows go to can have others, or none.
-        func alter(_ key: Record, _ words: String) -> String {
-            let (name, text) = (key["name"] ?? "", { SQLServerDriver.quoted($0, prefix: "N") })
-            return "IF EXISTS (SELECT * FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID(\(text(target))) AND name = \(text(name)))\n"
-                + "    ALTER TABLE \(target) \(words) CONSTRAINT \(Self.bracketed(name));\n"
+        let conditions = keys.map { key in
+            "(name = \(text(key["name"] ?? "")) AND \(isOwn(key) ? "referenced_object_id = parent_object_id" : "is_not_trusted = 1"))"
+        }.joined(separator: "\n        OR ")
+        let list = "#ttyrant_keys"
+        func alter(_ key: Record, _ words: String, _ condition: String = "") -> String {
+            let name = key["name"] ?? ""
+            return "IF EXISTS (SELECT * FROM \(list) WHERE name = \(text(name))\(condition)) ALTER TABLE \(target) \(words) CONSTRAINT \(Self.bracketed(name));\n"
         }
-        script.before += "-- Foreign keys are off until the end of this file. If it stops before that, they stay off.\n"
-            + keys.map { alter($0, "NOCHECK") }.joined() + "GO\n"
-        script.after = "GO\n\n" + keys.map { alter($0, "WITH \($0["is_not_trusted"] == "1" ? "NOCHECK" : "CHECK") CHECK") }.joined()
+        script.before += """
+            -- Foreign keys that could be in the way are off until the end of this file. If it stops before that, they stay off.
+            DROP TABLE IF EXISTS \(list);
+            CREATE TABLE \(list) (name sysname COLLATE DATABASE_DEFAULT, is_not_trusted bit);
+            INSERT INTO \(list) SELECT name, is_not_trusted FROM sys.foreign_keys
+            WHERE parent_object_id = OBJECT_ID(\(text(target))) AND is_disabled = 0 AND HAS_PERMS_BY_NAME(\(text(target)), 'OBJECT', 'ALTER') = 1
+                AND (\(conditions));
+            GO
+
+            """ + keys.map { alter($0, "NOCHECK") }.joined() + "GO\n"
+        script.after = "GO\n\n" + keys.map {
+            alter($0, "WITH CHECK CHECK", " AND is_not_trusted = 0") + alter($0, "WITH NOCHECK CHECK", " AND is_not_trusted = 1")
+        }.joined() + "DROP TABLE \(list);\n"
         return script
     }
 
@@ -56,13 +74,15 @@ extension SQLServerConnection {
         return "GO\n\n" + Self.counting(on: Self.qualified(table.schema, table.name), from: value, by: increment) + "\n"
     }
 
-    /// A table that never had a row takes the number itself for its first one, and any other goes on after it.
+    /// A table that never had a row takes the number itself for its first one, and any other goes on after it. Mostly the rows have
+    /// brought it there already, and not every login that can load them may set it.
     private static func counting(on table: String, from value: String, by increment: String) -> String {
         let name = SQLServerDriver.quoted(table, prefix: "N")
         return """
             DECLARE @last decimal(38, 0) = \(value);
-            IF EXISTS (SELECT * FROM sys.identity_columns WHERE object_id = OBJECT_ID(\(name)) AND last_value IS NULL) SET @last += \(increment);
-            IF @last IS NOT NULL DBCC CHECKIDENT (\(name), RESEED, @last) WITH NO_INFOMSGS;
+            DECLARE @now decimal(38, 0) = (SELECT CONVERT(decimal(38, 0), last_value) FROM sys.identity_columns WHERE object_id = OBJECT_ID(\(name)));
+            IF @now IS NULL SET @last += \(increment);
+            IF @last <> @now OR (@now IS NULL AND @last IS NOT NULL) DBCC CHECKIDENT (\(name), RESEED, @last) WITH NO_INFOMSGS;
             """
     }
 
@@ -99,12 +119,11 @@ extension SQLServerConnection {
 
 extension SQLServerTableWriter {
     /// What to know of the rows, without a script yet. Throws where an INSERT could not bring them back.
-    fileprivate func aroundRows(_ sight: SQLServerConnection.Sight) throws -> TableScriptAroundRows {
-        if isExternal { throw DatabaseError(kind: .query, message: "\(parts.name) is an external table: its rows are somewhere else.") }
+    fileprivate func aroundRows() throws -> TableScriptAroundRows {
         if isEdge {
             throw DatabaseError(kind: .query, message: "\(parts.name) is an edge table: its rows refer to rows by numbers that those only have here.")
         }
-        if let column = parts.ownColumns.first(where: { $0["encryption_key"] != nil }), let name = column["name"] {
+        if let column = parts.ownColumns.first(where: { $0["encryption_type"] != nil }), let name = column["name"] {
             throw DatabaseError(kind: .query, message: "\(name) is encrypted by its clients, and the server takes no such value from a script.")
         }
         return TableScriptAroundRows(
@@ -114,11 +133,20 @@ extension SQLServerTableWriter {
     }
 }
 
+extension SQLServerTableWriter {
+    /// The server takes no value for a period's times.
+    fileprivate var periodNotes: [String] {
+        guard parts.table["period_start"] != nil else { return [] }
+        return ["The times of its period are those of when this runs" + (parts.table["temporal_type"] == "2" ? ", and the rows of its history are not in here." : ".")]
+    }
+}
+
 // MARK: - Duplicating a table
 
 extension SQLServerConnection {
     /// All in one transaction, which ends with the first error. The server has names of constraints and triggers only once in a schema, so
-    /// the copy's get others. It is not versioned: a history belongs to one table.
+    /// the copy's get others. It is not versioned: a history belongs to one table. Its rows keep the times of their period, which the server
+    /// takes only before the columns are a period.
     func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
         var parts = try await parts(of: table)
         let original = Self.qualified(parts.schema, parts.name)
@@ -147,6 +175,16 @@ extension SQLServerConnection {
         for index in parts.foreignKeys.indices where parts.foreignKeys[index]["schema_name"] == parts.schema && parts.foreignKeys[index]["table_name"] == parts.name {
             parts.foreignKeys[index]["table_name"] = copy.name
         }
+        let text = SQLServerTriggerText(
+            schema: parts.schema, table: parts.name, database: await currentDatabase(), columns: parts.columns.compactMap { $0["name"] },
+            isCaseSensitive: ["_CS", "_BIN"].contains { parts.about["collation"]?.uppercased().contains($0) == true })
+        for index in parts.triggers.indices {
+            guard let definition = parts.triggers[index]["definition"] else { continue }
+            guard let own = text.renamed(definition, to: copy.name, quotesNames: parts.triggers[index]["uses_quoted_identifier"] != "0") else {
+                throw refusal("its trigger \(parts.triggers[index]["name"] ?? "") has the table's name where it can mean something else, and the copy's could change the original. Duplicate it without triggers.")
+            }
+            parts.triggers[index]["definition"] = own
+        }
         rename(&parts.indexes, "constraint_name")
         // The index of a key is called what the key is.
         for index in parts.indexes.indices { parts.indexes[index]["constraint_name"].map { parts.indexes[index]["name"] = $0 } }
@@ -156,6 +194,7 @@ extension SQLServerConnection {
         rename(&parts.triggers, "name")
         parts.table["temporal_type"] = "0"
         parts.about["name"] = copy.name
+        let period = copy.includesRows ? parts.takePeriod() : nil
 
         let writer = SQLServerTableWriter(parts)
         if let missing = writer.leftOut(withCompression: false).first { throw refusal(missing) }
@@ -165,6 +204,7 @@ extension SQLServerConnection {
         script.endBatch()
         writer.addTable(to: &script)
         if copy.includesRows {
+            writer.addIndexesBeforeRows(to: &script)
             script.endBatch()
             let columns = writer.columnsToCopy
             guard !columns.isEmpty else { throw refusal("it has no column that takes a value.") }
@@ -180,10 +220,30 @@ extension SQLServerConnection {
             }
         }
         script.endBatch()
-        writer.addRest(to: &script)
+        if let period {
+            let name = Self.qualified(parts.schema, copy.name)
+            script.add("ALTER TABLE \(name) ADD PERIOD FOR SYSTEM_TIME (\(Self.bracketed(period.start)), \(Self.bracketed(period.end)))")
+            for column in period.hidden { script.add("ALTER TABLE \(name) ALTER COLUMN \(Self.bracketed(column)) ADD HIDDEN") }
+            script.endBatch()
+        }
+        writer.addRest(to: &script, isAfterRows: copy.includesRows)
         script.endBatch()
         script.add("COMMIT TRANSACTION")
         return TableDuplicateScript(create: script.text)
+    }
+}
+
+extension SQLServerConnection.Parts {
+    /// Makes the columns of its period plain ones, and gives what it takes to have it again.
+    fileprivate mutating func takePeriod() -> (start: String, end: String, hidden: [String])? {
+        guard let start = table["period_start"], let end = table["period_end"] else { return nil }
+        (table["period_start"], table["period_end"]) = (nil, nil)
+        var hidden: [String] = []
+        for index in columns.indices where ["1", "2"].contains(columns[index]["generated_always_type"]) {
+            columns[index]["generated_always_type"] = "0"
+            if columns[index]["is_hidden"] == "1", let name = columns[index]["name"] { hidden.append(name) }
+        }
+        return (start, end, hidden)
     }
 }
 
@@ -196,8 +256,15 @@ extension SQLServerDriver {
         guard type.lowercased() == "sql_variant" else { return nil }
         func property(_ name: String) -> String { "convert(nvarchar(128), sql_variant_property(\(column), '\(name)'))" }
         let (base, text) = (property("BaseType"), "convert(nvarchar(max), \(column))")
-        // As `quoted` does.
-        let escaped = "replace(replace(replace(\(text), N'''', N''''''), N'\\' + nchar(10), N'\\\\' + nchar(10) + nchar(10)), "
+        // As it is, the server gives no more than 4,000 characters. Through `varchar` it gives all, in the code page of the database.
+        let whole = """
+            case when \(base) not in ('char', 'varchar') or datalength(\(column)) <= 4000 then \(text)
+            when collationproperty(\(property("Collation")), 'CodePage') = collationproperty(convert(nvarchar(128), databasepropertyex(db_name(), 'Collation')), 'CodePage')
+              then convert(nvarchar(max), convert(varchar(8000), \(column)))
+            else convert(nvarchar(max), convert(int, N'a sql_variant of over 4,000 characters, in a code page that is not the database''s: ' + \(property("Collation")))) end
+            """
+        // As `quoted` does. By its code alone: in other collations a quote with an accent after it is not one, and one of full width is.
+        let escaped = "replace(replace(replace((\(whole)) collate Latin1_General_BIN2, N'''', N''''''), N'\\' + nchar(10), N'\\\\' + nchar(10) + nchar(10)), "
             + "N'\\' + nchar(13), N'\\\\' + nchar(10) + nchar(13))"
         let length = "convert(int, sql_variant_property(\(column), 'MaxLength'))"
         func size(_ bytes: String) -> String { "N'(' + convert(nvarchar(10), isnull(nullif(\(bytes), 0), 1)) + N')'" }
@@ -205,7 +272,7 @@ extension SQLServerDriver {
             N'CAST(CAST(' + case
             when \(base) in ('char', 'varchar', 'nchar', 'nvarchar') then N'N''' + \(escaped) + N''' COLLATE ' + \(property("Collation"))
             when \(base) in ('binary', 'varbinary') then convert(nvarchar(max), convert(varbinary(8000), \(column)), 1)
-            when \(base) in ('float', 'real') then convert(nvarchar(max), convert(float, \(column)), 3)
+            when \(base) in ('float', 'real') then convert(nvarchar(50), convert(float, \(column)), 3)
             when \(base) in ('money', 'smallmoney') then convert(nvarchar(max), convert(money, \(column)), 2)
             when \(base) = 'uniqueidentifier' then N'''' + \(text) + N''''
             when \(base) like '%date%' or \(base) = 'time' then N'''' + convert(nvarchar(max), \(column), 126) + N''''
