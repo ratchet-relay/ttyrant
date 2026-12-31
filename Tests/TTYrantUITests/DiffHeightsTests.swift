@@ -6,8 +6,9 @@ import Testing
 
 @MainActor @Suite struct DiffHeightsTests {
     /// Worked out or drawn, a line is as tall.
-    @Test(arguments: ["Menlo", "Monaco", "Courier New", "Helvetica"]) func aLineIsAsTallAsItsRow(family: String) async throws {
-        let font = try #require(NSFont(name: family, size: 12))
+    @Test(arguments: ["Menlo", "Monaco", "Courier New", "Helvetica", nil]) func aLineIsAsTallAsItsRow(family: String?) async throws {
+        // Nil is a monospaced font that does not say so.
+        let font = try family.map { try #require(NSFont(name: $0, size: 12)) } ?? unflaggedMonospacedFont()
         let words = [
             "let", "value(of:", "a_much_longer_identifier", "/usr/local/share/x.swift", "->", "\"text\"", "x-y-z", "\t", "  ", "https://example.com/a?b=c&d=e",
             "caf\u{E9}", "\u{2192}", "\u{65E5}\u{672C}\u{8A9E}", "\u{1F600}", "e\u{301}",

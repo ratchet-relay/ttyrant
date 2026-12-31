@@ -83,17 +83,20 @@ extension Appearance {
             .sorted()
     }()
 
-    /// Whether the family is installed and its regular font says that it is
-    /// monospaced or gives all of ASCII one width. Patched fonts with wide
-    /// icons, such as most Nerd Fonts, do not say so.
+    /// Whether the family is installed and its regular font is monospaced.
     static func isMonospaced(family: String) -> Bool {
         let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary)
         let font = CTFontCreateWithFontDescriptor(descriptor, 12, nil)
         // For a family that is not installed Core Text opens another one.
-        guard CTFontCopyFamilyName(font) as String == family else { return false }
+        return CTFontCopyFamilyName(font) as String == family && isMonospaced(font)
+    }
+
+    /// Whether the font says that it is monospaced or gives all of ASCII one width.
+    /// Patched fonts with wide icons, such as most Nerd Fonts, do not say so.
+    static func isMonospaced(_ font: CTFont) -> Bool {
         if CTFontGetSymbolicTraits(font).contains(.traitMonoSpace) { return true }
 
-        let characters = (UInt16(0x21)...0x7E).map { UniChar($0) }
+        let characters = (UniChar(0x20)...0x7E).map { $0 }
         var glyphs = [CGGlyph](repeating: 0, count: characters.count)
         guard CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count) else { return false }
         var advances = [CGSize](repeating: .zero, count: glyphs.count)
