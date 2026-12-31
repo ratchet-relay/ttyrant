@@ -84,6 +84,18 @@ private struct SQLServerTableChange {
         try findWhatIsLost()
     }
 
+    /// Whether the database takes `a` and `A` for two names.
+    private var mindsCase: Bool {
+        guard let collation = details(SQLServerDriver.Details.collation).first?.part.uppercased() else { return false }
+        return collation.contains("_CS") || collation.contains("_BIN")
+    }
+    private func folded(_ name: String) -> String { mindsCase ? name : name.lowercased() }
+
+    /// The columns the server gives a graph table take no brackets.
+    private func columnName(_ name: String) -> String {
+        SQLServerDriver.graphColumns.contains(name) && !draft.columns.contains { $0.value.name == name } ? name : Self.quoted(name)
+    }
+
     private func details(_ kind: String) -> [TableDescription.Detail] { draft.original?.details.filter { $0.kind == kind } ?? [] }
 
     private static func quoted(_ name: String) -> String { SQLServerConnection.bracketed(name) }
@@ -129,7 +141,8 @@ private struct SQLServerTableChange {
             case (nil, nil), (.identity?, .identity?): break
             case (.expression(let was, let wasStored)?, .expression(let now, let isStored)?):
                 guard isStored || old.isNullable == new.isNullable else { throw Self.unstoredNullability(new) }
-                if was != now || old.isNullable != new.isNullable || old.type != new.type || old.collation != new.collation {
+                // The server renames no computed column.
+                if change.isRenamed || was != now || old.isNullable != new.isNullable || old.type != new.type || old.collation != new.collation {
                     recomputed.insert(new.name)
                 } else if wasStored, !isStored {
                     unstored.insert(new.name)
@@ -269,7 +282,7 @@ private struct SQLServerTableChange {
         for (change, _) in all(draft.foreignKeys, changes.foreignKeys) {
             let old = change.old
             if change.differs(ignoring: { $0.comment = nil }) || old.columns.contains(where: { moved.contains($0) || widened.contains($0) })
-                || (isOwn(old) && remadeKeys.contains(Set(old.referencedColumns)))
+                || (isOwn(old) && (remadeKeys.contains(Set(old.referencedColumns)) || old.referencedColumns.contains { moved.contains($0) || widened.contains($0) }))
             {
                 foreignKeys.append(change)
                 if untrusted.contains(old.name), !change.differs(ignoring: { $0.comment = nil }) { unchecked.insert(old.name) }
@@ -307,13 +320,48 @@ private struct SQLServerTableChange {
         let own = details(SQLServerDriver.Details.collation).first?.part
         let capabilities = SQLServerDriver().capabilities
         for change in changes.columns.changed where retyped.contains(change.new.name) {
-            let (was, now) = (capabilities.parts(of: change.old.type).base, capabilities.parts(of: change.new.type).base)
+            let (before, after) = (capabilities.parts(of: change.old.type), capabilities.parts(of: change.new.type))
+            if Self.losesDigits(before, after) {
+                warnings.append("\(change.new.name) keeps less of each value as \(change.new.type): what is there is rounded or cut off.")
+            }
+            let (was, now) = (before.base, after.base)
             let isOneByte = ["char", "varchar", "text"].contains
             guard isOneByte(now), ["nchar", "nvarchar", "ntext"].contains(was) || isOneByte(was) && change.old.collation != change.new.collation,
                 (change.new.collation ?? own)?.uppercased().contains("UTF8") != true
             else { continue }
             warnings.append("\(change.new.name) cannot hold every character: those its new type or collation lacks turn into question marks.")
         }
+    }
+
+    /// Whether numbers lose decimals, or times their date, their offset or a part of a second. The server says nothing of it.
+    private static func losesDigits(_ old: ColumnTypeParts, _ new: ColumnTypeParts) -> Bool {
+        func decimals(_ type: ColumnTypeParts) -> Int? {
+            switch type.base {
+            case "bit": -1
+            case "tinyint", "smallint", "int", "bigint": 0
+            case "decimal", "numeric": type.decimals ?? 0
+            case "money", "smallmoney": 4
+            case "real": 998
+            // Of up to 24 bits it is a real.
+            case "float": type.length.map { $0 <= 24 } == true ? 998 : 999
+            default: nil
+            }
+        }
+        if let before = decimals(old), let after = decimals(new) { return after < before }
+        /// The digits of its seconds, and whether it has a date and an offset.
+        func time(_ type: ColumnTypeParts) -> (digits: Int, hasDate: Bool, hasOffset: Bool)? {
+            switch type.base {
+            case "date": (-2, true, false)
+            case "smalldatetime": (-1, true, false)
+            case "datetime": (3, true, false)
+            case "datetime2": (type.length ?? 7, true, false)
+            case "datetimeoffset": (type.length ?? 7, true, true)
+            case "time": (type.length ?? 7, false, false)
+            default: nil
+            }
+        }
+        guard let before = time(old), let after = time(new) else { return false }
+        return after.digits < before.digits || before.hasDate && !after.hasDate || before.hasOffset && !after.hasOffset
     }
 
     // MARK: Names in expressions
@@ -332,17 +380,20 @@ private struct SQLServerTableChange {
                 chains.append([part])
             }
         }
-        let known = Dictionary((draft.original?.columns ?? []).map { ($0.name.lowercased(), $0.type) }, uniquingKeysWith: { $1 })
+        let known = Dictionary((draft.original?.columns ?? []).map { (folded($0.name), $0.type) }, uniquingKeysWith: { $1 })
         return chains.compactMap { chain in
             let (start, end) = (chain[0].range.location, NSMaxRange(chain[chain.count - 1].range))
             let before = text.substring(to: start).uppercased()
             // A type, and what is called on one or on a value.
             guard !["CONVERT(", " AS "].contains(where: before.hasSuffix), character(start - 1) != ".", character(start - 1) != ":", character(end) != ":"
             else { return nil }
-            if chain.count > 1, chain[0].name.lowercased() == draft.table.name.lowercased(), known[chain[1].name.lowercased()] != nil { return chain[1] }
+            let names = chain.map { folded($0.name) }
+            let table = folded(draft.table.name)
+            if names.count > 2, names[0] == draft.table.schema.map(folded), names[1] == table, known[names[2]] != nil { return chain[2] }
+            if names.count > 1, names[0] == table, known[names[1]] != nil { return chain[1] }
             if character(end) == "(" {
                 // `[dbo].[f](...)` is a function, and `[place].[STAsText]()` one of the column's.
-                let type = known[chain[0].name.lowercased()]
+                let type = known[names[0]]
                 guard chain.count > 1, let type, type.hasPrefix("[") || ["geography", "geometry", "hierarchyid", "xml"].contains(where: type.hasPrefix) else { return nil }
             }
             return chain[0]
@@ -350,7 +401,7 @@ private struct SQLServerTableChange {
     }
 
     private func names(_ column: String, in sql: String) -> Bool {
-        columns(in: sql).contains { $0.name.lowercased() == column.lowercased() }
+        columns(in: sql).contains { folded($0.name) == folded(column) }
     }
 
     /// The same for `ON [scheme]([column])`, the only names there are in where an index is kept.
@@ -365,12 +416,62 @@ private struct SQLServerTableChange {
     }
 
     private func renaming(_ names: [String: String], in sql: String) -> String {
-        let names = Dictionary(names.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { $1 })
+        let names = Dictionary(names.map { (folded($0.key), $0.value) }, uniquingKeysWith: { $1 })
         let text = NSMutableString(string: sql)
         for column in columns(in: sql).reversed() {
-            if let new = names[column.name.lowercased()] { text.replaceCharacters(in: column.range, with: Self.quoted(new)) }
+            if let new = names[folded(column.name)] { text.replaceCharacters(in: column.range, with: Self.quoted(new)) }
         }
         return text as String
+    }
+
+    /// What is inside of an expression that only converts to `type`, so that another type does not go around it and keep its limits.
+    private static func unwrapped(_ expression: String, from type: String) -> String? {
+        let (text, start) = (expression as NSString, "CONVERT(")
+        guard expression.uppercased().hasPrefix(start), expression.hasSuffix(")") else { return nil }
+        let quoted = SQLTokenizer.tokens(in: expression, dialect: .sqlServer).filter { [.string, .comment, .quotedIdentifier].contains($0.kind) }.map(\.range)
+        var (depth, comma) = (0, nil as Int?)
+        for place in start.utf16.count..<(text.length - 1) where !quoted.contains(where: { NSLocationInRange(place, $0) }) {
+            switch text.character(at: place) {
+            case 0x28: depth += 1
+            case 0x29: depth -= 1
+            case 0x2C where depth == 0:
+                // A third is a style.
+                guard comma == nil else { return nil }
+                comma = place
+            default: break
+            }
+            guard depth >= 0 else { return nil }
+        }
+        guard depth == 0, let comma else { return nil }
+        func plain(_ type: String) -> String { type.lowercased().filter { !"[] ".contains($0) } }
+        guard plain(text.substring(with: NSRange(location: start.utf16.count, length: comma - start.utf16.count))) == plain(type) else { return nil }
+        return SQLServerTableWriter.bare(text.substring(with: NSRange(location: comma + 1, length: text.length - comma - 2)))
+    }
+
+    /// A computed column to add again. An expression nobody edited follows the columns it uses, and gives way to another type.
+    private func remade(_ change: Change<Column>) -> Column {
+        var column = change.new
+        guard case .expression(let was, _)? = change.old.generation, case .expression(let now, let isStored)? = column.generation, was == now else { return column }
+        var expression = renaming(changes.columnNames, in: now)
+        if change.old.type != column.type, let inner = Self.unwrapped(expression, from: change.old.type) { expression = inner }
+        column.generation = .expression(expression, isStored: isStored)
+        return column
+    }
+
+    /// The permissions, each after the one that lets its grantor give it.
+    private func permissions(on columns: Set<String>) -> [TableDescription.Detail] {
+        var waiting = details(SQLServerDriver.Details.permission).filter { columns.contains(changes.columnNames[$0.part] ?? $0.part) }
+        var sorted: [TableDescription.Detail] = []
+        while !waiting.isEmpty {
+            let free = waiting.firstIndex { one in
+                !waiting.contains {
+                    $0 != one && $0.part == one.part && $0.values["state_desc"] == "GRANT_WITH_GRANT_OPTION"
+                        && $0.values["permission_name"] == one.values["permission_name"] && $0.values["grantee"] == one.values["grantor"]
+                }
+            }
+            sorted.append(waiting.remove(at: free ?? 0))
+        }
+        return sorted
     }
 
     // MARK: Taking away and renaming
@@ -396,7 +497,8 @@ private struct SQLServerTableChange {
         statements += dropping(constraints: (changes.uniqueConstraints.dropped + uniqueConstraints.map(\.old)).map(\.name))
         statements += dropping(constraints: (changes.primaryKey.dropped + primaryKey.map(\.old)).map(\.name))
         statements += dropping(constraints: try defaultsToDrop())
-        statements += bound(to: Set(changes.columns.dropped.map(\.name)).union(changes.columns.changed.filter { retyped.contains($0.new.name) }.map(\.old.name)))
+        statements += (bound(to: Set(changes.columns.dropped.map(\.name)).union(changes.columns.changed.filter { retyped.contains($0.new.name) }.map(\.old.name)))
+            + replacedDefaults.filter { !retyped.contains(changes.columnNames[$0.part] ?? $0.part) })
             .map { "EXEC sys.sp_unbind\($0.values["what"] == "rule" ? "rule" : "efault") \(Self.text(table + "." + Self.quoted($0.part)))" }
         let columns = changes.columns.dropped + changes.columns.changed.filter { recomputed.contains($0.new.name) }.map(\.old)
         // A column computed from another goes first.
@@ -407,6 +509,11 @@ private struct SQLServerTableChange {
     }
 
     private func bound(to columns: Set<String>) -> [TableDescription.Detail] { details(SQLServerDriver.Details.bound).filter { columns.contains($0.part) } }
+
+    /// Bound defaults of columns that get one of their own: there is room for one.
+    private var replacedDefaults: [TableDescription.Detail] {
+        bound(to: Set(changes.columns.changed.filter { $0.old.defaultValue == nil && $0.new.defaultValue != nil }.map(\.old.name))).filter { $0.values["what"] == "default" }
+    }
 
     private func isDefaultRemade(_ change: Change<Column>) -> Bool {
         change.old.defaultValue != change.new.defaultValue || retyped.contains(change.new.name)
@@ -421,7 +528,7 @@ private struct SQLServerTableChange {
 
     private func renames() throws -> [String] {
         func rename(_ pairs: [(old: String, new: String)], _ kind: String, _ path: (String) -> String) throws -> [String] {
-            try TableChanges.renames(pairs, ignoringCase: true).map { step in
+            try TableChanges.renames(pairs, ignoringCase: !mindsCase).map { step in
                 // The procedure would cut it, and say nothing.
                 guard step.new.utf16.count <= SQLServerDriver.longestName else {
                     throw Self.refusal("The name \(step.new) is too long: SQL Server takes \(SQLServerDriver.longestName) characters.")
@@ -499,22 +606,22 @@ private struct SQLServerTableChange {
 
     private func additions() throws -> [String] {
         let columns = try changes.columns.added.map { try definition($0) }
-            + changes.columns.changed.filter { recomputed.contains($0.new.name) }.map { try definition($0.new, $0.old) }
+            + changes.columns.changed.filter { recomputed.contains($0.new.name) }.map { try definition(remade($0), $0.old) }
         var statements: [String] = []
         if !columns.isEmpty {
             statements.append("ALTER TABLE \(table) ADD" + (columns.count == 1 ? " " : "\n    ") + columns.joined(separator: ",\n    "))
         }
         let names = changes.columnNames
-        for permission in details(SQLServerDriver.Details.permission) {
+        for permission in permissions(on: recomputed) {
             let name = names[permission.part] ?? permission.part
-            guard recomputed.contains(name) else { continue }
             let (values, state) = (permission.values, permission.values["state_desc"] ?? "")
             let isPassedOn = state == "GRANT_WITH_GRANT_OPTION"
             statements.append(
                 "\(isPassedOn ? "GRANT" : state) \(values["permission_name"] ?? "") ON \(table) (\(Self.quoted(name))) TO \(Self.quoted(values["grantee"] ?? ""))"
                     + (isPassedOn ? " WITH GRANT OPTION" : "") + (values["grantor"] == "dbo" ? "" : " AS \(Self.quoted(values["grantor"] ?? ""))"))
         }
-        for part in bound(to: Set(changes.columns.changed.filter { retyped.contains($0.new.name) }.map(\.old.name))) {
+        let replaced = replacedDefaults
+        for part in bound(to: Set(changes.columns.changed.filter { retyped.contains($0.new.name) }.map(\.old.name))) where !replaced.contains(part) {
             let column = table + "." + Self.quoted(names[part.part] ?? part.part)
             statements.append("EXEC sys.sp_bind\(part.values["what"] == "rule" ? "rule" : "efault") \(Self.text(part.values["name"] ?? "")), \(Self.text(column))")
         }
@@ -566,10 +673,10 @@ private struct SQLServerTableChange {
         guard let index = old.flatMap(changes.index(enforcing:)) else {
             // A primary key is clustered unless it is told not to be, and a table has one such index.
             let isTaken = kind == "PRIMARY KEY" && draft.indexes.contains { $0.value.constraint == nil && $0.value.method.hasPrefix("clustered") }
-            return Self.named(new.name) + kind + (isTaken ? " NONCLUSTERED " : " ") + Self.list(new.columns)
+            return Self.named(new.name) + kind + (isTaken ? " NONCLUSTERED (" : " (") + new.columns.map(columnName).joined(separator: ", ") + ")"
         }
         let columns = new.columns.map { column in
-            Self.quoted(column) + (index.parts.contains { $0.term == .column(column) && $0.isDescending } ? " DESC" : "")
+            columnName(column) + (index.parts.contains { [.column(column), .expression(column)].contains($0.term) && $0.isDescending } ? " DESC" : "")
         }
         return Self.named(new.name) + "\(kind) \(index.method.uppercased()) (\(columns.joined(separator: ", ")))" + (index.attributes.map { " " + placed($0) } ?? "")
     }
@@ -599,7 +706,6 @@ private struct SQLServerTableChange {
         guard !new.name.isEmpty else { throw Self.refusal("SQL Server needs a name for every index.") }
         guard !new.parts.contains(where: { $0.prefixLength != nil }) else { throw Self.refusal("SQL Server has no index on the start of a column.") }
         let isColumnstore = new.method == "nonclustered columnstore"
-        func column(_ name: String) -> String { SQLServerDriver.graphColumns.contains(name) ? name : Self.quoted(name) }
         var columns = try new.parts.map { part in
             let order = part.isDescending && !isColumnstore ? " DESC" : ""
             switch part.term {
@@ -620,11 +726,12 @@ private struct SQLServerTableChange {
             return definition
         }
         if isColumnstore, new.isUnique { throw Self.refusal("A columnstore index cannot be unique: \(new.name).") }
+        if columns.isEmpty { throw Self.refusal("The index \(new.name) needs a column.") }
         // The clustered one is the table itself, and a columnstore one only has columns.
         if new.method == "clustered", new.predicate != nil { throw Self.refusal("A clustered index cannot have a condition: \(new.name).") }
-        if isColumnstore { columns += new.includedColumns.map(column) }
+        if isColumnstore { columns += new.includedColumns.map(columnName) }
         var sql = "CREATE \(new.isUnique ? "UNIQUE " : "")\(new.method.uppercased()) INDEX \(Self.quoted(new.name)) ON \(table) (\(columns.joined(separator: ", ")))"
-        if !new.includedColumns.isEmpty, new.method == "nonclustered" { sql += " INCLUDE (\(new.includedColumns.map(column).joined(separator: ", ")))" }
+        if !new.includedColumns.isEmpty, new.method == "nonclustered" { sql += " INCLUDE (\(new.includedColumns.map(columnName).joined(separator: ", ")))" }
         if let predicate = new.predicate { sql += " WHERE \(predicate)" }
         // Those of another kind of index may not suit this one.
         let isAlike = old.map { $0.method == new.method || ["clustered", "nonclustered"].contains($0.method) && isPlain } ?? true

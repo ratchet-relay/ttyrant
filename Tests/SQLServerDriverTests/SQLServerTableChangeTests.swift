@@ -80,6 +80,26 @@ import Testing
         #expect(throws: DatabaseError.self) { try script(.init(columns: [plain, computed])) { $0.columns[0].value.type = "bigint" } }
     }
 
+    @Test func aTypeThatKeepsLessIsSaid() throws {
+        func warnings(_ old: String, _ new: String) throws -> Int {
+            try script(.init(columns: [.init(name: "a", type: old)])) { $0.columns[0].value.type = new }.warnings.count
+        }
+        for (old, new) in [
+            ("decimal(10,4)", "decimal(10,2)"), ("float", "int"), ("float", "real"), ("money", "bigint"), ("int", "bit"), ("datetime2(7)", "date"),
+            ("datetime2(7)", "datetime2(3)"), ("datetime", "time(7)"), ("datetimeoffset(7)", "datetime2(7)"), ("datetime", "smalldatetime"),
+        ] {
+            #expect(try warnings(old, new) == 1, "\(old) to \(new)")
+            #expect(try warnings(new, old) == (old == "datetime" && new == "time(7)" ? 1 : 0), "\(new) to \(old)")
+        }
+        #expect(try warnings("int", "bigint") == 0 && warnings("int", "varchar(20)") == 0)
+    }
+
+    @Test func aNameCanFollowItsSchemaAndItsTable() throws {
+        let check = TableDescription.Check(name: "ck", expression: "[dbo].[t].[a]>(0) AND [t].[a]<(9)")
+        let made = try script(.init(columns: [.init(name: "a", type: "int")], checks: [check])) { $0.renameColumn(at: 0, to: "b") }
+        #expect(made.statements.last?.hasSuffix("CHECK ([dbo].[t].[b]>(0) AND [t].[b]<(9))") == true)
+    }
+
     @Test func aTableInMemoryIsRefusedWithItsReason() {
         var description = TableDescription(columns: [.init(name: "a", type: "int")])
         description.fixedReason = "Not this one."
@@ -116,10 +136,10 @@ import Testing
 struct SQLServerTableChangeTests {
     private let driver = SQLServerDriver()
 
-    private func withDatabase(_ server: String, _ body: (any DatabaseConnection) async throws -> Void) async throws {
+    private func withDatabase(_ server: String, collation: String? = nil, _ body: (any DatabaseConnection) async throws -> Void) async throws {
         let name = "ttyrant_d_\(UUID().uuidString.prefix(8).lowercased())"
         let master = try await driver.connect(Servers.settings(server))
-        _ = try await master.run("create database [\(name)]", rowLimit: 1)
+        _ = try await master.run("create database [\(name)]" + (collation.map { " collate \($0)" } ?? ""), rowLimit: 1)
         var failure: (any Error)?
         do {
             var settings = Servers.settings(server)
@@ -550,6 +570,27 @@ struct SQLServerTableChangeTests {
                 column("c") { $0.generation = .expression("[a]*(2)", isStored: false) }, "select is_persisted from sys.computed_columns", ["0"]),
             ("create table t (a int, c as (a / 3))", column("c") { $0.type = "decimal(10,2)" },
                 "select concat(type_name(user_type_id), scale) from sys.computed_columns", ["decimal2"]),
+            // It follows a renamed column, does not keep the limits of the type it was given before, and has no rename of its own.
+            ("create table t (a int, c as (a * 2))", { try rename([("a", "b")])(&$0); try column("c") { $0.type = "bigint" }(&$0) },
+                "select definition from sys.computed_columns", ["(CONVERT([bigint],[b]*(2)))"]),
+            ("create table t (a int, c as (convert(decimal(10,2), a / 3.0)))", column("c") { $0.type = "decimal(10,4)" },
+                "select definition from sys.computed_columns", ["(CONVERT([decimal](10,4),[a]/(3.0)))"]),
+            ("create table t (a int, c as (a * 2) persisted, d as (a * 3)); create index ix on t (c) where a > 1", rename([("c", "cc"), ("d", "dd")]),
+                "select string_agg(name, ' ') within group (order by name) from sys.computed_columns", ["cc dd"]),
+            // Only the column a foreign key of the same table points at gets longer.
+            ("create table t (code varchar(10) not null, parent varchar(10)); create unique index ux on t (code); alter table t add foreign key (parent) references t (code)",
+                { try column("code") { $0.type = "varchar(20)" }(&$0); try column("parent") { $0.type = "varchar(20)" }(&$0) }, "select count(*) from sys.foreign_keys", ["1"]),
+            // A default of its own takes the place of a bound one.
+            ("create table t (a int, b int); exec sp_bindefault 'five', 't.a'; exec sp_bindefault 'five', 't.b'",
+                { try column("a") { $0.defaultValue = "3" }(&$0); try column("b") { $0.defaultValue = "4"; $0.type = "bigint" }(&$0) },
+                "select string_agg(definition, ' ') within group (order by parent_column_id) from sys.default_constraints", ["((3)) ((4))"]),
+            // A grant that somebody passed on needs the one it came from.
+            ("create table t (a int, c as (a * 2)); grant select on dbo.t (c) to r1 with grant option; grant select on dbo.t (c) to bob as r1",
+                column("c") { $0.generation = .expression("[a]*(3)", isStored: false) }, "select count(*) from sys.database_permissions where class = 1 and minor_id > 0", ["2"]),
+            // Keys of a graph's own columns.
+            ("create table t (w int, constraint u unique ($from_id, $to_id), constraint pk primary key ($edge_id)) as edge",
+                { $0.columns.append(.init(.init(name: "y", type: "int"))); $0.uniqueConstraints[0].value.name = "u2"; try column("w") { $0.type = "bigint" }(&$0) },
+                "select count(*) from sys.key_constraints where parent_object_id = object_id('t')", ["2"]),
             // Names that differ in case only.
             ("create table t (title int, name int)", rename([("name", "old_name"), ("title", "Name")]),
                 "select string_agg(name, ' ') within group (order by column_id) from sys.columns where object_id = object_id('t')", ["Name old_name"]),
@@ -564,7 +605,9 @@ struct SQLServerTableChangeTests {
                 """
                 create partition function pf (int) as range left for values (10, 20); create partition scheme ps as partition pf all to ([primary])
                 GO
-                create table t2 (id int primary key); insert t2 values (7)
+                create table t2 (id int primary key); insert t2 values (7); create user r1 without login; create user bob without login
+                GO
+                create default dbo.five as 5
                 """, rowLimit: 1)
             for (made, change, asked, answer) in cases {
                 _ = try await connection.run(made, rowLimit: 1)
@@ -577,6 +620,45 @@ struct SQLServerTableChangeTests {
                 }
                 _ = try await connection.run("drop table if exists o; drop table t", rowLimit: 1)
             }
+        }
+    }
+
+    /// There `a` and `A` are two columns.
+    @Test(arguments: Servers.all) func aDatabaseThatMindsCaseKeepsNamesApart(_ server: String) async throws {
+        try await withDatabase(server, collation: "Latin1_General_100_CS_AS") { connection in
+            _ = try await connection.run("create table t (a int, A int, c int, constraint ck check (A > 0))", rowLimit: 1)
+            let (_, made) = try await edit(table("t"), on: connection) { $0.renameColumn(at: 0, to: "b") }
+            #expect(made.checks.map(\.expression) == ["[A]>(0)"])
+            let (_, less) = try await edit(table("t"), on: connection) { $0.columns.removeFirst() }
+            #expect(less.checks.map(\.expression) == ["[A]>(0)"] && less.columns.map(\.name) == ["A", "c"])
+        }
+    }
+
+    /// By way of the design, which has no rows for a graph's own columns, no parts for an index of the whole table, and no text of
+    /// a trigger the server keeps to itself.
+    @Test(arguments: Servers.all) func whatTheDesignerCannotShowIsKept(_ server: String) async throws {
+        try await withDatabase(server) { connection in
+            _ = try await connection.run(
+                """
+                create table n (w int, constraint pk primary key ($node_id), constraint u unique ($node_id, w)) as node
+                GO
+                create trigger tr on n with encryption after insert as print 'x'
+                GO
+                create table facts (a int, b int, index cc clustered columnstore)
+                """, rowLimit: 1)
+            var design = TableDesign(editing: table("n"), try await connection.describe(table("n")))
+            design[0]?.name = "weight"
+            design[trigger: 0]?.isEnabled = false
+            #expect(design.problem == nil)
+            design = try await apply(design, on: connection)
+            #expect(design.original?.primaryKey?.columns == ["$node_id"] && design.original?.uniqueConstraints.first?.columns == ["$node_id", "weight"])
+            #expect(design.original?.triggers.first?.isEnabled == false)
+
+            design = TableDesign(editing: table("facts"), try await connection.describe(table("facts")))
+            design[index: 0]?.name = "all of it"
+            #expect(design.problem == nil)
+            design[index: 0]?.method = "clustered"
+            #expect(design.problem?.contains("needs a column") == true)
         }
     }
 

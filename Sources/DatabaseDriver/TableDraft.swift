@@ -312,8 +312,14 @@ public struct TableChanges: Sendable {
                     message: "The \(what)\(name.isEmpty ? "" : " \(name)") uses the column \(missing), which the table does not have.")
             }
         }
-        if let key = draft.primaryKey?.value { try check("primary key", "", key.columns) }
-        for key in draft.uniqueConstraints.map(\.value) { try check("unique constraint", key.name, key.columns) }
+        // One the description lacks too is the server's own, such as `$node_id` of a graph table.
+        let known = Set(draft.original?.columns.map(\.name) ?? [])
+        func check(_ what: String, _ name: String, _ used: [String], whichHad before: [String]?) throws {
+            let hidden = before?.filter { !known.contains($0) } ?? []
+            try check(what, name, used.filter { !hidden.contains($0) })
+        }
+        if let key = draft.primaryKey { try check("primary key", "", key.value.columns, whichHad: key.original?.columns) }
+        for key in draft.uniqueConstraints { try check("unique constraint", key.value.name, key.value.columns, whichHad: key.original?.columns) }
         for key in draft.foreignKeys.map(\.value) {
             try check("foreign key", key.name, key.columns)
             if key.points(at: draft.table) { try check("foreign key", key.name, key.referencedColumns) }
@@ -324,9 +330,8 @@ public struct TableChanges: Sendable {
                 .map(\.name))
         for index in draft.indexes where !(index.original?.constraint.map(replaced.contains) ?? false) {
             let parts = index.value.parts.compactMap { if case .column(let column) = $0.term { column } else { nil } }
-            // One the description lacks too is the server's own, such as `$node_id` of a graph table.
-            let hidden = index.original.map { $0.includedColumns.filter { name in draft.original?.columns.contains { $0.name == name } == false } } ?? []
-            try check("index", index.value.name, parts + index.value.includedColumns.filter { !hidden.contains($0) })
+            try check("index", index.value.name, parts)
+            try check("index", index.value.name, index.value.includedColumns, whichHad: index.original?.includedColumns)
         }
     }
 
