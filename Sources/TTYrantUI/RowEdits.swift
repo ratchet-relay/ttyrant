@@ -27,6 +27,7 @@ struct RowEdits: Equatable {
 
     let table: EditableRows
     private let shown: [[String?]]
+    /// Those of a row that is to be deleted wait here in case it is kept after all.
     private var changed: [Int: [Int: Value]] = [:]
     private var deleted: Set<Int> = []
     private var added: [[Int: Value]] = []
@@ -40,7 +41,7 @@ struct RowEdits: Equatable {
 
     var rowCount: Int { shown.count + added.count }
     /// How many rows would be written.
-    var count: Int { changed.count + deleted.count + added.count }
+    var count: Int { deleted.union(changed.keys).count + added.count }
     var isEmpty: Bool { count == 0 }
 
     func state(of row: Int) -> RowState {
@@ -51,6 +52,7 @@ struct RowEdits: Equatable {
 
     func value(row: Int, column: Int) -> Value {
         if row >= shown.count { return added[row - shown.count][column] ?? .standard }
+        if deleted.contains(row) { return Value(shown[row][column]) }
         return changed[row]?[column] ?? Value(shown[row][column])
     }
 
@@ -106,11 +108,13 @@ struct RowEdits: Equatable {
             if row >= shown.count {
                 added.remove(at: row - shown.count)
             } else {
-                changed[row] = nil
                 deleted.insert(row)
             }
         }
     }
+
+    /// Takes back that rows are to be deleted: they are as they were before.
+    mutating func keep(_ rows: IndexSet) { deleted.subtract(rows) }
 
     /// Puts rows back to what the result has. A new one goes.
     mutating func restore(_ rows: IndexSet) {
@@ -122,6 +126,13 @@ struct RowEdits: Equatable {
                 deleted.remove(row)
             }
         }
+    }
+
+    /// What a question says of changes that are about to go.
+    static func fate(mayBeSaved: Bool) -> String {
+        mayBeSaved
+            ? "They may be saved already: the connection was lost while saving. See what the table has before you make them again."
+            : "They were not saved to the database."
     }
 
     /// What the driver is to write, and the row of the grid each is of.
@@ -139,7 +150,7 @@ struct RowEdits: Equatable {
         var rows: [Int] = []
         for row in deleted.union(changed.keys).sorted() {
             changes.append(
-                changed[row].map { .update(row: shown[row], values: values($0)) } ?? .delete(row: shown[row]))
+                deleted.contains(row) ? .delete(row: shown[row]) : .update(row: shown[row], values: values(changed[row] ?? [:])))
             rows.append(row)
         }
         for (place, row) in added.enumerated() {

@@ -73,5 +73,8 @@ import Testing
         #expect(
             ActiveWork.warning([.query], unappliedDesigns: ["users"])
                 == "A query is running. Unapplied changes to “users” will be lost.")
+        #expect(
+            ActiveWork.warning([], uncertain: ["users"])
+                == "Changes to “users” may be saved already. Any that are not will be lost.")
     }
 }

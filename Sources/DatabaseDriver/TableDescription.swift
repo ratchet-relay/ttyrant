@@ -374,6 +374,9 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var hasCatalog: Bool
     /// Whether `DatabaseConnection.setSchema` can choose where names without a schema land.
     public var canSetSchema: Bool
+    /// Whether `DatabaseConnection.editability(of:)` clears the warnings and
+    /// row counts of the statement before it, which the user may ask for next.
+    public var editabilityClearsWarnings: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -388,7 +391,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
         maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil,
         planning: PlanSupport? = nil, hasTableStatistics: Bool = false, hasTableList: Bool = false,
-        hasCatalog: Bool = true, canSetSchema: Bool = true
+        hasCatalog: Bool = true, canSetSchema: Bool = true, editabilityClearsWarnings: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -424,6 +427,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.hasTableList = hasTableList
         self.hasCatalog = hasCatalog
         self.canSetSchema = canSetSchema
+        self.editabilityClearsWarnings = editabilityClearsWarnings
     }
 }
 

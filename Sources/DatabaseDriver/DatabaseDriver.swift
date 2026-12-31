@@ -320,6 +320,10 @@ public protocol DatabaseConnection: Sendable {
     /// result showed fails them all. Throws a `RowSaveError`.
     func save(_ script: RowScript) async throws -> SavedRows
 
+    /// Runs a query again by the app's own doing, as after a save. When it
+    /// fails or is stopped, the transaction the user has open is as it was.
+    func runAgain(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
+
     func close() async
 }
 

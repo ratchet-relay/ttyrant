@@ -106,7 +106,7 @@ public struct MySQLDriver: DatabaseDriver {
                 .init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation", isLongList: true),
             ],
             planning: PlanSupport(parameters: .sampleValues, changesRefusal: MySQLPlan.changesRefusal),
-            hasTableStatistics: true, hasTableList: true)
+            hasTableStatistics: true, hasTableList: true, editabilityClearsWarnings: true)
     }
 
     public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {

@@ -166,6 +166,8 @@ extension DatabaseConnection {
     }
     public func script(for changes: [RowChange], in rows: EditableRows) async throws -> RowScript { throw Self.cannotEdit }
     public func save(_ script: RowScript) async throws -> SavedRows { throw Self.cannotEdit }
+    /// For a server where a query that fails leaves the transaction as it is.
+    public func runAgain(_ sql: String, rowLimit: Int) async throws -> [QueryResult] { try await run(sql, rowLimit: rowLimit) }
     private static var cannotEdit: RowSaveError {
         RowSaveError(DatabaseError(kind: .query, message: "Rows cannot be edited here."))
     }

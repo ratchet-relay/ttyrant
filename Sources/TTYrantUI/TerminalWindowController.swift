@@ -678,11 +678,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// rows nobody saved, which quitting would lose.
     var unappliedDesigns: [String] {
         layout.panes.flatMap { id -> [String] in
-            if let query = panes[id] as? QueryPane { return query.tablesWithUnsavedRows }
+            if let query = panes[id] as? QueryPane { return query.tablesWithUnsavedRows.filter { !query.tablesMaybeSaved.contains($0) } }
             guard let edited = panes[id] as? any ReviewedPane, edited.hasUnappliedEdits else { return [] }
             return [edited.editedName]
         }
     }
+
+    /// The tables with changed rows that may be saved or not.
+    var uncertainRows: [String] { layout.panes.flatMap { (panes[$0] as? QueryPane)?.tablesMaybeSaved ?? [] } }
 
     // MARK: Views
 

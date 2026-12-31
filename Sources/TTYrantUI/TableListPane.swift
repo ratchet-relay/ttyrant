@@ -286,7 +286,7 @@ final class TableListPane: NSObject, Pane {
         let height = field.fittingSize.height
         field.frame = NSRect(x: cell.minX + 2, y: (cell.midY - height / 2).rounded(), width: max(cell.width - 4, 0), height: height)
         table.addSubview(field)
-        table.nameField = field
+        table.typingField = field
         renaming = (object, field)
         table.window?.makeFirstResponder(field)
     }
@@ -538,21 +538,6 @@ extension NSMenu {
 final class TableListView: ResultTableView {
     var onReturn: (() -> Bool)?
     var onShortcut: ((ConnectionsMenuItem.Shortcut) -> Bool)?
-    /// Over the cell whose name is being changed.
-    weak var nameField: NSTextField?
-
-    /// A row comes into being when it is first drawn, or scrolled to again,
-    /// and would cover the field. Sorted and not added again, the field keeps
-    /// the keyboard.
-    override func didAdd(_ rowView: NSTableRowView, forRow row: Int) {
-        super.didAdd(rowView, forRow: row)
-        guard let nameField, nameField.superview === self, subviews.last !== nameField else { return }
-        sortSubviews(
-            { one, other, _ in
-                one is NSTextField ? .orderedDescending : other is NSTextField ? .orderedAscending : .orderedSame
-            }, context: nil)
-    }
-
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags.isEmpty, [36, 76].contains(event.keyCode), onReturn?() == true { return }

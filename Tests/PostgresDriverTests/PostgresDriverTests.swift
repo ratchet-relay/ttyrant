@@ -3774,6 +3774,8 @@ private final class RowTab {
 
     init(_ settings: [String: String]) {
         pane = QueryPane(settings: settings, appearance: Appearance())
+        // Never the real question, which would wait for a click.
+        pane.confirm = { _, _, _ in true }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = pane.view
@@ -3962,6 +3964,23 @@ struct PostgresRowGridTests {
         #expect(tab.pane.footer.stringValue.hasPrefix("Saved 1 row · 1 row") && tab.pane.grid.selectedRows == [0])
         #expect(tab.shown(0).last == .text("New"))
         #expect(try await rows("select name from t_uuid", other) == [["New"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// The rows just saved are not lost with a query that then fails.
+    @Test func aQueryThatFailsWhenRunAgainKeepsTheTransaction() async throws {
+        let (tab, other) = try await open(
+            "grid_again",
+            "create table t_again (id int primary key, n int); insert into t_again values (1, 1), (2, 2)")
+        try await tab.run("begin")
+        try await tab.run("select id, n, 10 / n as part from t_again order by id")
+        try tab.change(0, 1, to: "0")
+        #expect(try await tab.save() == nil)
+        #expect(tab.pane.footer.stringValue.contains("Saved 1 row in the open transaction, but they could not be read again: "))
+        #expect(tab.pane.status.isInTransaction)
+        try await tab.run("commit")
+        #expect(try await rows("select n from t_again order by id", other) == [["0"], ["2"]])
         tab.close()
         await other.close()
     }

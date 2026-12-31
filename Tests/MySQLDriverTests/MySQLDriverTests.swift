@@ -3280,6 +3280,8 @@ private final class RowTab {
 
     init(_ settings: [String: String]) {
         pane = QueryPane(settings: settings, appearance: Appearance())
+        // Never the real question, which would wait for a click.
+        pane.confirm = { _, _, _ in true }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = pane.view
@@ -3294,6 +3296,12 @@ private final class RowTab {
     func run(_ sql: String) async throws {
         (pane.keyView as? NSTextView)?.string = sql
         pane.runAll()
+        try await wait { !pane.isBusy }
+    }
+
+    /// Goes to change a row, which is when the server is asked whether it can be.
+    func ask() async throws {
+        pane.grid.askFirst?({})
         try await wait { !pane.isBusy }
     }
 
@@ -3361,6 +3369,7 @@ struct MySQLRowGridTests {
             insert into grid_all (name, born, note) values ('Ann', '1990-01-02', 'x'), ('Bo', null, 'y'), ('Cy', '2001-05-06', null)
             """)
         try await tab.run("select * from grid_all order by id")
+        try await tab.ask()
         let hostile = "Zoë \"q\" \\ '; drop table grid_all; --"
         try tab.change(0, 1, to: hostile)
         tab.pane.grid.setValue(.null, row: 2, column: 2)
@@ -3394,6 +3403,7 @@ struct MySQLRowGridTests {
             insert into grid_bad values (1, 'a', null), (2, 'b', null), (3, 'c', null)
             """)
         try await tab.run("select * from grid_bad order by id")
+        try await tab.ask()
         try tab.change(0, 1, to: "A")
         tab.delete(1)
         try tab.change(2, 2, to: "not a date")
@@ -3421,6 +3431,7 @@ struct MySQLRowGridTests {
         let (tab, other) = try await open("create table grid_tx (id int primary key, name varchar(80)); insert into grid_tx values (1, 'a'), (2, 'b')")
         try await tab.run("start transaction")
         try await tab.run("select * from grid_tx order by id")
+        try await tab.ask()
         try tab.change(0, 1, to: "A")
         tab.delete(1)
         #expect(try await tab.save() == nil)
@@ -3432,6 +3443,7 @@ struct MySQLRowGridTests {
 
         try await tab.run("start transaction")
         try await tab.run("select * from grid_tx order by id")
+        try await tab.ask()
         try tab.change(0, 1, to: "A")
         #expect(try await tab.save() == nil)
         try await tab.run("commit")
@@ -3443,6 +3455,7 @@ struct MySQLRowGridTests {
     @Test func aSavedRowTheQueryNoLongerGivesIsSaid() async throws {
         let (tab, other) = try await open("create table grid_gone (id int primary key, name varchar(80)); insert into grid_gone values (1, 'a'), (2, 'a')")
         try await tab.run("select * from grid_gone where name = 'a' order by id")
+        try await tab.ask()
         try tab.change(0, 1, to: "b")
         #expect(try await tab.save() == nil)
         #expect(tab.pane.footer.stringValue.hasPrefix("Saved 1 row · 1 not in this result · 1 row"))
@@ -3456,6 +3469,7 @@ struct MySQLRowGridTests {
     @Test func aNewRowWithAKeyTheServerMakesIsSaved() async throws {
         let (tab, other) = try await open("create table grid_uuid (id varchar(36) default (uuid()) primary key, name varchar(80))")
         try await tab.run("select * from grid_uuid")
+        try await tab.ask()
         #expect(tab.pane.grid.edits?.isEmpty == true)
         tab.pane.grid.addRow()
         tab.pane.grid.commitTyping()
@@ -3464,6 +3478,19 @@ struct MySQLRowGridTests {
         #expect(tab.pane.footer.stringValue.hasPrefix("Saved 1 row · 1 row") && tab.pane.grid.selectedRows == [])
         #expect(tab.shown(0).last == .text("New"))
         #expect(try await rows("select name from grid_uuid", other) == [["New"]])
+        tab.close()
+        await other.close()
+    }
+
+    /// What a query leaves for the statement after it is still there.
+    @Test func aQueryKeepsItsWarningsAndRowCount() async throws {
+        let (tab, other) = try await open("create table grid_warn (id int primary key, name varchar(80)); insert into grid_warn values (1, 'a'), (2, 'b')")
+        try await tab.run("select * from grid_warn where id = '1x'")
+        try await tab.run("show warnings")
+        #expect(tab.pane.grid.result?.rows.first?[2]?.contains("1x") == true)
+        try await tab.run("select sql_calc_found_rows * from grid_warn limit 1")
+        try await tab.run("select found_rows()")
+        #expect(tab.pane.grid.result?.rows == [["2"]])
         tab.close()
         await other.close()
     }

@@ -393,6 +393,27 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    func runAgain(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+        try await withTaskCancellationHandler {
+            try await onQueue {
+                try self.checkMayRun()
+                guard self.transactionStatus == PQTRANS_INTRANS else { return try self.runScript(sql, rowLimit: rowLimit) }
+                func command(_ sql: String) throws { _ = try self.runBlocking(sql, rowLimit: 0, isCancelable: false) }
+                try command("savepoint ttyrant_again")
+                do {
+                    let results = try self.runScript(sql, rowLimit: rowLimit)
+                    try command("release savepoint ttyrant_again")
+                    return results
+                } catch {
+                    try? command("rollback to savepoint ttyrant_again; release savepoint ttyrant_again")
+                    throw error
+                }
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
     func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
         try await withTaskCancellationHandler {
             try await onQueue {

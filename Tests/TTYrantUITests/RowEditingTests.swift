@@ -84,6 +84,19 @@ private let shown = QueryResult(
         #expect(edits.add() == nil && edits.count == 1 && edits.refusal(row: 1, column: 1) == "why")
     }
 
+    @Test func aRowThatIsKeptAfterAllHasItsChanges() {
+        var edits = RowEdits(shown, people)
+        edits.set(.text("Bo"), row: 1, column: 1)
+        edits.delete([1])
+        #expect(edits.count == 1 && edits.changes.changes == [.delete(row: shown.rows[1])])
+        #expect(edits.value(row: 1, column: 1) == .null)
+        edits.keep([1])
+        #expect(edits.changes.changes == [.update(row: shown.rows[1], values: [.init(1, "Bo")])])
+        edits.delete([1])
+        edits.restore([1])
+        #expect(edits.isEmpty)
+    }
+
     @Test func newRowsGoWithoutATrace() {
         var edits = RowEdits(shown, people)
         for name in ["x", "y", "z"] {
@@ -115,6 +128,10 @@ private struct RowServer: DatabaseDriver {
         var holdsRun = false
         var holdsAnswer = false
         var asked = 0
+        var asksLate = false
+        var runAgainFailure: DatabaseError?
+        /// Whether that failure ends the transaction too.
+        var endsTransaction = false
         var connects = 0
     }
     let state = OSAllocatedUnfairLock(initialState: State())
@@ -123,6 +140,7 @@ private struct RowServer: DatabaseDriver {
     let dialect = SQLDialect(keywords: ["select", "from"])
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
+    var capabilities: DriverCapabilities { .init(editabilityClearsWarnings: state.withLock { $0.asksLate }) }
 
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.connects += 1 }
@@ -152,6 +170,15 @@ private struct RowServer: DatabaseDriver {
                 return result
             }
         }
+        func runAgain(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            let failure = server.state.withLock { state in
+                if state.runAgainFailure != nil, state.endsTransaction { state.isInTransaction = false }
+                return state.runAgainFailure
+            }
+            if let failure { throw failure }
+            return try await run(sql, rowLimit: rowLimit)
+        }
+        func setSchema(_ name: String) async throws {}
         func editability(of result: QueryResult) async throws -> RowEditability {
             server.state.withLock { $0.asked += 1 }
             while server.state.withLock({ $0.holdsAnswer }) { try? await Task.sleep(for: .milliseconds(2)) }
@@ -207,6 +234,7 @@ private struct RowServer: DatabaseDriver {
 @Suite struct RowEditingTests {
     @MainActor private final class Asked {
         var questions: [String] = []
+        var details: [String] = []
         var answer = true
     }
 
@@ -224,8 +252,9 @@ private struct RowServer: DatabaseDriver {
         window.isReleasedWhenClosed = false
         window.contentView = pane.view
         window.layoutIfNeeded()
-        pane.confirm = { [asked] question, _, _ in
+        pane.confirm = { [asked] question, detail, _ in
             asked.questions.append(question)
+            asked.details.append(detail)
             return asked.answer
         }
     }
@@ -400,8 +429,11 @@ private struct RowServer: DatabaseDriver {
             $0.failure?.endedTransaction = true
         }
         let review = try #require(await review())
+        #expect(review.note.hasPrefix("The tab has a transaction open."))
         review.save()
         await wait { review.failure != nil }
+        // The next save is for good.
+        #expect(!review.isInTransaction && !review.note.contains("transaction open"))
         #expect(review.failure == "no\nThe transaction you had open was rolled back, with everything done in it.")
         #expect(review.failed == 0 && review.phase == .asking && pane.grid.selectedRows == [1])
         #expect(pane.grid.edits?.count == 1 && !pane.status.isInTransaction)
@@ -431,7 +463,35 @@ private struct RowServer: DatabaseDriver {
         pane.reviewRows()
         #expect(!pane.isBusy && pane.rowReview == nil && server.state.withLock { $0.saves.isEmpty })
         // What was typed is there to copy until the user lets it go.
-        #expect(pane.tablesWithUnsavedRows == ["people"])
+        #expect(pane.tablesWithUnsavedRows == ["people"] && pane.tablesMaybeSaved == ["people"])
+        // No question about them says that they were not saved.
+        asked.answer = false
+        pane.runAll()
+        pane.discardRows()
+        var prompts = QueryPrompts()
+        // Never the real question, which would wait for a click.
+        prompts.closing = { _, _ in .cancel }
+        prompts.discardRows = { [asked] in asked.details.append($1); return false }
+        #expect(!pane.offerToSave(prompts))
+        #expect(asked.details.count == 3 && asked.details.allSatisfy { $0.hasPrefix("They may be saved already") })
+        finish()
+    }
+
+    @Test(arguments: [true, false]) func rowsSavedAndNotReadAgainAreSaidToBeWhereTheyAre(ends: Bool) async throws {
+        server.state.withLock { $0.isInTransaction = true }
+        await run()
+        server.state.withLock {
+            $0.runAgainFailure = DatabaseError(kind: .query, message: "too slow")
+            $0.endsTransaction = ends
+        }
+        try #require(await review()).save()
+        await wait { pane.footer.stringValue.contains("too slow") && !pane.isBusy }
+        #expect(
+            pane.footer.stringValue.hasPrefix(
+                ends
+                    ? "The open transaction was rolled back, with the rows just saved in it: "
+                    : "Saved 1 row in the open transaction, but they could not be read again: "))
+        #expect(pane.status.isInTransaction == !ends)
         finish()
     }
 
@@ -475,20 +535,114 @@ private struct RowServer: DatabaseDriver {
         pane.choose(database: "other")
         await wait { !pane.isBusy }
         #expect(pane.grid.edits?.count == 1 && pane.connectedDatabase == "app")
+        pane.choose(schema: "tenant_b")
+        await wait { !pane.isBusy }
+        #expect(pane.grid.edits?.count == 1)
         pane.discardRows()
         #expect(pane.grid.edits?.count == 1)
-        #expect(asked.questions == Array(repeating: "Discard the changes to a row of “people”?", count: 3))
+        #expect(asked.questions == Array(repeating: "Discard the changes to a row of “people”?", count: 4))
+        #expect(asked.details == Array(repeating: "They were not saved to the database.", count: 4))
 
         var prompts = QueryPrompts()
+        // Never the real question, which would wait for a click.
+        prompts.closing = { _, _ in .cancel }
         var closing: [String] = []
-        prompts.discardDesign = { closing.append($0); return false }
-        #expect(!pane.offerToSave(prompts) && closing == ["people"])
+        prompts.discardRows = { closing = [$0, $1]; return false }
+        #expect(!pane.offerToSave(prompts))
+        #expect(closing == ["Discard the changes to a row of “people”?", "They were not saved to the database."])
 
         asked.answer = true
         pane.choose(database: "other")
         await wait { !pane.isBusy }
         // These rows are of the other database.
         #expect(pane.grid.edits == nil && pane.rowNote.stringValue == "Read-only: run the query again to edit these rows")
+        finish()
+    }
+
+    /// Without its schema, the query is of another table there.
+    @Test func anotherSchemaLetsGoOfTheRows() async {
+        await run()
+        pane.choose(schema: "tenant_b")
+        await wait { !pane.isBusy }
+        #expect(asked.questions.isEmpty && pane.grid.edits == nil)
+        #expect(pane.rowNote.stringValue == "Read-only: run the query again to edit these rows")
+        finish()
+    }
+
+    /// The question would take the warnings the user may ask for next.
+    @Test func aServerThatForgetsWarningsIsAskedAtTheFirstChange() async throws {
+        server.state.withLock { $0.asksLate = true }
+        await run("select x from people join other")
+        #expect(pane.rowNote.stringValue == "Read-only: the query joins tables")
+        await run()
+        #expect(server.state.withLock { $0.asked } == 0 && pane.grid.edits == nil && pane.rowNote.stringValue.isEmpty)
+        pane.grid.open(row: 0, column: 1)
+        await wait { !pane.isBusy }
+        // And goes on with what was asked for.
+        type("Al")
+        press(#selector(NSResponder.insertNewline(_:)))
+        #expect(server.state.withLock { $0.asked } == 1 && pane.grid.edits?.value(row: 0, column: 1) == .text("Al"))
+
+        pane.discardRows()
+        await run()
+        server.state.withLock { $0.editability = .readOnly("it has no key") }
+        pane.grid.select([1])
+        pane.grid.deleteRows()
+        await wait { !pane.isBusy }
+        #expect(pane.grid.edits == nil && pane.rowNote.stringValue == "Read-only: it has no key")
+        finish()
+    }
+
+    /// Two results that are the same, one of them known to be read-only.
+    @Test func anAnswerThereIsIsNotAskedForAgain() async throws {
+        server.state.withLock { $0.asksLate = true; $0.editability = .readOnly("it has no key") }
+        await run("select * from people; select * from people")
+        for index in [1, 0, 1] {
+            try pick(index)
+            await wait { !pane.isBusy }
+            pane.grid.open(row: 0, column: 1)
+            await wait { !pane.isBusy }
+            #expect(pane.grid.askFirst == nil && pane.rowNote.stringValue == "Read-only: it has no key")
+        }
+        #expect(server.state.withLock { $0.asked } == 2)
+        finish()
+    }
+
+    /// A field would put spaces in place of the line breaks.
+    @Test func linesPastedInACellGoOnInAPopover() async throws {
+        await run()
+        pane.grid.edit(row: 1, column: 1)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("line one\nline two", forType: .string)
+        let editor = try #require(field?.currentEditor() as? NSTextView)
+        #expect(!editor.smartInsertDeleteEnabled)
+        #expect(editor.readSelection(from: board, type: .string))
+        #expect(field == nil)
+        let popover = try #require(pane.grid.popover)
+        let view = try #require(popover.contentViewController?.view.descendants(NSTextView.self).first)
+        #expect(view.string == "line one\nline two" && !view.smartInsertDeleteEnabled)
+        pane.grid.popoverWillClose(Notification(name: NSPopover.willCloseNotification, object: popover))
+        #expect(pane.grid.edits?.value(row: 1, column: 1) == .text("line one\nline two"))
+        finish()
+    }
+
+    /// Rows are made at the next layout, and would lie on top of the field.
+    @Test func whatIsTypedIsNotCovered() async throws {
+        await run()
+        let table = try #require(table)
+        pane.grid.addRow()
+        window.layoutIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        #expect(table.rowView(atRow: 3, makeIfNecessary: true) != nil && table.subviews.last === field)
+        type("New")
+        press(#selector(NSResponder.insertNewline(_:)))
+        pane.grid.edit(row: 0, column: 0)
+        type("5")
+        press(#selector(NSResponder.insertTab(_:)))
+        window.layoutIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        #expect(field != nil && table.subviews.last === field)
         finish()
     }
 

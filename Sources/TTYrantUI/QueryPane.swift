@@ -843,7 +843,7 @@ final class QueryPane: NSObject, Pane {
             show(error, sql: sql, after: before)
         }
         // Before anything else, as it looks at what the session is set to.
-        if self.connection != nil, !Task.isCancelled { await askWhetherEditable(connection) }
+        if self.connection != nil, !Task.isCancelled { await seeWhetherEditable(connection) }
         let isOpen = await connection.isInTransaction()
         // It may have been closed meanwhile, from the Connections panel.
         isInTransaction = isOpen && self.connection != nil
@@ -1158,7 +1158,7 @@ final class QueryPane: NSObject, Pane {
         guard let connection, connectedTo == rowsKey else { return setRows(.readOnly(Self.isOld)) }
         idleClose?.cancel()
         running = Task { [weak self] in
-            await self?.askWhetherEditable(connection)
+            await self?.seeWhetherEditable(connection)
             self?.endRowTask()
         }
         querying = true
@@ -1182,7 +1182,14 @@ final class QueryPane: NSObject, Pane {
     /// The tables with changed rows that are not saved, each once.
     var tablesWithUnsavedRows: [String] {
         grid.commitTyping()
-        return unsavedRows.map(\.table.table.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        return Self.tables(unsavedRows)
+    }
+
+    /// Those of them whose changes may be saved after all.
+    var tablesMaybeSaved: [String] { Self.tables(unsavedRows.filter { $0.lock != nil }) }
+
+    private static func tables(_ rows: [RowEdits]) -> [String] {
+        rows.map(\.table.table.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     /// Whether Save is for the changed rows, and not for the query's text.
@@ -1192,14 +1199,17 @@ final class QueryPane: NSObject, Pane {
 
     /// Whether changed rows may go. True when there are none, or the user says so.
     private func mayDiscardRows() -> Bool {
-        let tables = tablesWithUnsavedRows
-        guard !tables.isEmpty else { return true }
-        let count = unsavedRows.map(\.count).reduce(0, +)
-        let names = tables.map { "“\($0)”" }.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
-        return confirm(
-            "Discard the changes to \(count == 1 ? "a row" : "\(count.formatted()) rows") of \(names)?",
-            "They were not saved to the database.", "Discard")
+        grid.commitTyping()
+        return unsavedRows.isEmpty || confirm(Self.discarding(unsavedRows), Self.fate(of: unsavedRows), "Discard")
     }
+
+    private static func discarding(_ rows: [RowEdits]) -> String {
+        let count = rows.map(\.count).reduce(0, +)
+        let names = tables(rows).map { "“\($0)”" }.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+        return "Discard the changes to \(count == 1 ? "a row" : "\(count.formatted()) rows") of \(names)?"
+    }
+
+    private static func fate(of rows: [RowEdits]) -> String { RowEdits.fate(mayBeSaved: rows.contains { $0.lock != nil }) }
 
     private func setRows(_ state: RowState, of index: Int? = nil) {
         let index = index ?? pickedIndex
@@ -1207,6 +1217,42 @@ final class QueryPane: NSObject, Pane {
         guard index == pickedIndex else { return }
         grid.allow(pickedEdits)
         showRowBar()
+    }
+
+    /// Asks once a run is over, or only says what the query's text says, where
+    /// to ask would take the warnings and counts the user may want of it next.
+    private func seeWhetherEditable(_ connection: any DatabaseConnection) async {
+        guard driver?.capabilities.editabilityClearsWarnings == true else { return await askWhetherEditable(connection) }
+        guard let driver, let result = pickedResult, !result.columns.isEmpty, rowStates[pickedIndex] == nil else { return }
+        guard let sql = result.source?.sql else { return setRows(.readOnly("it is not known where these rows are from")) }
+        do {
+            _ = try EditableQuery.table(in: sql, dialect: driver.dialect)
+        } catch let refusal as EditableQuery.Refusal {
+            // What is in double quotes goes by the session: only the server can tell.
+            if !sql.contains("\"") { return setRows(.readOnly(refusal.reason)) }
+        } catch {}
+        grid.askFirst = { [weak self] in self?.askNow(then: $0) }
+        showRowBar()
+    }
+
+    /// The user goes to change a row for the first time: asks, then goes on with it.
+    private func askNow(then goOn: @escaping () -> Void) {
+        guard running == nil else { return NSSound.beep() }
+        guard let connection, connectedTo == rowsKey else {
+            setRows(.readOnly(Self.isOld))
+            return goOn()
+        }
+        idleClose?.cancel()
+        running = Task { [weak self] in
+            await self?.askWhetherEditable(connection)
+            self?.endRowTask()
+            // Answered, also when it was already: going on is not to ask again.
+            self?.grid.askFirst = nil
+            self?.showRowBar()
+            goOn()
+        }
+        querying = true
+        showRunning(true)
     }
 
     /// Asks the server whether the rows shown can be changed, and those of
@@ -1245,7 +1291,8 @@ final class QueryPane: NSObject, Pane {
     private func showRowBar() {
         let isShown = !grid.scrollView.isHidden && pickedResult?.columns.isEmpty == false
         let edits = pickedEdits
-        for button in rowButtons { button.isHidden = !isShown || edits == nil }
+        let isAsked = grid.askFirst == nil
+        for button in rowButtons { button.isHidden = !isShown || edits == nil && isAsked }
         rowNote.isHidden = !isShown
         let changed = edits?.count ?? 0
         let isFree = running == nil && edits?.lock == nil
@@ -1267,11 +1314,7 @@ final class QueryPane: NSObject, Pane {
     @objc func discardRows() {
         grid.commitTyping()
         guard running == nil, let edits = pickedEdits, !edits.isEmpty, let result = pickedResult else { return NSSound.beep() }
-        let count = edits.count
-        guard confirm(
-            "Discard the changes to \(count == 1 ? "a row" : "\(count.formatted()) rows") of “\(edits.table.table.name)”?",
-            "They were not saved to the database.", "Discard")
-        else { return }
+        guard confirm(Self.discarding([edits]), Self.fate(of: [edits]), "Discard") else { return }
         // What may be saved already cannot be told from what is not.
         setRows(edits.lock == nil ? .editable(RowEdits(result, edits.table)) : .readOnly(Self.isOld))
     }
@@ -1397,9 +1440,10 @@ final class QueryPane: NSObject, Pane {
             defer { endRowTask() }
             querying = true
             wait(for: "Running…")
+            let wasInTransaction = await connection.isInTransaction()
             do {
                 let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
-                guard let fresh = try await connection.run(sql, rowLimit: cap.count).last(where: { !$0.columns.isEmpty }) else {
+                guard let fresh = try await connection.runAgain(sql, rowLimit: cap.count).last(where: { !$0.columns.isEmpty }) else {
                     return say(done)
                 }
                 waiting = nil
@@ -1420,10 +1464,18 @@ final class QueryPane: NSObject, Pane {
                     found.flatMap { $0.missing == 0 ? nil : "\($0.missing.formatted()) not in this result" }, QueryText.count(fresh),
                 ].compactMap { $0 }.joined(separator: " · "))
             } catch {
-                showProblem("\(done), but they could not be read again: \(ConnectionStore.describe(error))")
-                if (error as? DatabaseError)?.kind == .connection {
-                    dropConnection()
+                let isLost = (error as? DatabaseError)?.kind == .connection
+                let isOpen = isLost ? false : await connection.isInTransaction()
+                let why = ConnectionStore.describe(error)
+                if wasInTransaction, !isOpen {
+                    // They were only part of it.
+                    uncommitted = CatalogChanges()
+                    isInTransaction = false
+                    showProblem("The open transaction was rolled back, with the rows just saved in it: \(why)")
+                } else {
+                    showProblem("\(done)\(isOpen ? " in the open transaction" : ""), but they could not be read again: \(why)")
                 }
+                if isLost { dropConnection() }
             }
         }
         showRunning(true)
@@ -1910,6 +1962,8 @@ final class QueryPane: NSObject, Pane {
     func choose(schema name: String) {
         guard name != schema, driver?.capabilities.canSetSchema != false else { return showTarget() }
         change { pane in
+            // The rows are of the table its name led to before.
+            guard pane.mayDiscardRows() else { return }
             if let connection = pane.connection {
                 do {
                     try await connection.setSchema(name)
@@ -1918,6 +1972,7 @@ final class QueryPane: NSObject, Pane {
                     return
                 }
             }
+            pane.forgetRows()
             pane.clearErrorMark()
             pane.forgetMissing()
             pane.schema = name
@@ -2007,7 +2062,8 @@ final class QueryPane: NSObject, Pane {
     /// Before the tab closes: asks what to do with unsaved changes. False
     /// when it should stay open, a save called off or failed among them.
     func offerToSave(_ prompts: QueryPrompts) -> Bool {
-        for table in tablesWithUnsavedRows where !prompts.discardDesign(table) { return false }
+        grid.commitTyping()
+        if !unsavedRows.isEmpty, !prompts.discardRows(Self.discarding(unsavedRows), Self.fate(of: unsavedRows)) { return false }
         guard isEdited else { return true }
         if let viewTab { return prompts.discardDesign(viewTab.title) }
         return switch prompts.closing(file?.name ?? title, file != nil) {
@@ -2630,6 +2686,9 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var hasRows: Bool { !(result?.rows.isEmpty ?? true) }
     /// The rows as the user changed them, or nil where they cannot be.
     private(set) var edits: RowEdits?
+    /// Whether the rows can be changed is not known. Called when the user goes
+    /// to change one, with what to do once it is.
+    var askFirst: ((@escaping () -> Void) -> Void)?
     /// Nothing can be changed for now. What is being typed is kept first.
     var isHeld = false { willSet { if newValue { commitTyping() } } }
     /// The user changed something in a row.
@@ -2650,7 +2709,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
     private(set) var popover: NSPopover?
     private let table = ResultTableView()
-    private var result: QueryResult?
+    private(set) var result: QueryResult?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var textColor = NSColor.textColor
     private var rowColor = NSColor.clear
@@ -2706,6 +2765,8 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     /// changed in them.
     func show(_ result: QueryResult?, edits: RowEdits? = nil) {
         dropTyping()
+        // The same result drawn again is still to be asked about.
+        if edits != nil || result != self.result { askFirst = nil }
         self.result = result
         self.edits = edits
         for column in table.tableColumns { table.removeTableColumn(column) }
@@ -2757,6 +2818,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     /// From here on the rows can be changed, or no longer: the same rows stay where they are.
     func allow(_ edits: RowEdits?) {
         dropTyping()
+        askFirst = nil
         self.edits = edits
         redraw()
     }
@@ -2789,6 +2851,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     @objc func addRow() {
+        if let askFirst { return askFirst { [weak self] in self?.goOn { $0.addRow() } } }
         commitTyping()
         if let refusal = edits?.refusalToAdd {
             onRefuse?(refusal)
@@ -2805,21 +2868,34 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
     }
 
+    /// After asking: only where the rows can be changed, as the bar says why not.
+    private func goOn(_ body: (ResultGrid) -> Void) {
+        if edits != nil { body(self) } else { NSSound.beep() }
+    }
+
     /// Marks the selected rows to be deleted, or puts them back when all of
     /// them are marked. False when they cannot be.
     @discardableResult
     func deleteSelectedRows() -> Bool {
+        if let askFirst, !table.selectedRowIndexes.isEmpty {
+            askFirst { [weak self] in self?.goOn { $0.deleteSelectedRows() } }
+            return true
+        }
         commitTyping()
         let rows = table.selectedRowIndexes
         guard let edits, edits.lock == nil, !isHeld, !rows.isEmpty else { return false }
         let areDeleted = rows.allSatisfy { edits.state(of: $0) == .deleted }
-        change { areDeleted ? $0.restore(rows) : $0.delete(rows) }
+        change { areDeleted ? $0.keep(rows) : $0.delete(rows) }
         return true
     }
 
     @objc func deleteRows() { if !deleteSelectedRows() { NSSound.beep() } }
 
     private func editSelectedRow() -> Bool {
+        if let askFirst, !table.selectedRowIndexes.isEmpty {
+            askFirst { [weak self] in self?.goOn { _ = $0.editSelectedRow() } }
+            return true
+        }
         guard let edits, let row = table.selectedRowIndexes.first,
             let column = table.tableColumns.indices.first(where: { edits.refusal(row: row, column: $0) == nil })
         else { return false }
@@ -2841,7 +2917,8 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         if text.utf16.count > 200 || text.contains(where: \.isNewline) {
             return showValue(row: row, column: column, isEditing: true)
         }
-        let field = NSTextField(string: text)
+        let field = ValueField(string: text)
+        field.editor.onLines = { [weak self] in self?.typeLines($0) }
         field.font = font
         field.textColor = textColor
         field.backgroundColor = table.backgroundColor
@@ -2862,8 +2939,17 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             width: max(cell.width - GridCell.padding.width * 2 + 4, 20), height: height)
         typing = Typing(row: row, column: column, before: before, field: field)
         table.addSubview(field)
+        table.typingField = field
         table.window?.makeFirstResponder(field)
         (field.currentEditor() as? NSTextView)?.typesPlainly()
+    }
+
+    /// Goes on in the popover with text of several lines, which a cell would
+    /// take the line breaks out of.
+    private func typeLines(_ text: String) {
+        guard let old = typing else { return }
+        dropTyping()
+        showValue(row: old.row, column: old.column, isEditing: true, typed: text)
     }
 
     /// Ends the typing there is and keeps what was typed.
@@ -2910,7 +2996,12 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     /// A double click: edits what can be edited, and shows the rest.
     @objc private func openClickedValue() {
         let (row, column) = (table.clickedRow, table.clickedColumn)
+        open(row: row, column: column)
+    }
+
+    func open(row: Int, column: Int) {
         guard has(row: row, column: column) else { return }
+        if let askFirst { return askFirst { [weak self] in self?.open(row: row, column: column) } }
         if edits?.refusal(row: row, column: column) == nil, edits != nil { return edit(row: row, column: column) }
         viewValue(row: row, column: column)
     }
@@ -2947,12 +3038,12 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     /// To be edited, it is shown as it is, and closing the popover keeps
     /// what was typed; Escape does not.
-    private func showValue(row: Int, column: Int, isEditing: Bool) {
+    private func showValue(row: Int, column: Int, isEditing: Bool, typed: String? = nil) {
         guard let result, has(row: row, column: column) else { return }
         let info = result.columns[column]
         let shown = self.value(row: row, column: column)
         let value = self.text(row: row, column: column)
-        var text = value ?? (shown == .standard ? "DEFAULT" : "NULL")
+        var text = typed ?? value ?? (shown == .standard ? "DEFAULT" : "NULL")
         if !isEditing, value != nil, CatalogIcon.valueKind(info.typeName) == .document { text = QueryText.prettyJSON(text) }
 
         let textView = NSTextView()
@@ -3003,7 +3094,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         popover.contentViewController = controller
         popover.delegate = self
         self.popover = popover
-        if isEditing { typing = Typing(row: row, column: column, before: shown) }
+        if isEditing { typing = Typing(row: row, column: column, before: shown, text: typed) }
         table.scrollColumnToVisible(column)
         popover.show(relativeTo: table.frameOfCell(atColumn: column, row: row), of: table, preferredEdge: .maxY)
         box.window?.makeFirstResponder(textView)
@@ -3036,6 +3127,11 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 }
             }
             if edits.refusalToAdd == nil { menu.addItem(item("Add Row", #selector(addRow))) }
+            menu.addItem(.separator())
+        }
+        if askFirst != nil, !isHeld {
+            if has(row: row, column: column) { menu.addItem(item("Edit Value", #selector(openClickedValue))) }
+            menu.addItem(item("Add Row", #selector(addRow)))
             menu.addItem(.separator())
         }
         if hasRows {
@@ -3119,6 +3215,9 @@ extension ResultGrid: NSTextFieldDelegate, NSTextViewDelegate, NSPopoverDelegate
         case #selector(NSResponder.insertBacktab(_:)): moveTyping(by: -1)
         case #selector(NSResponder.insertNewline(_:)): commitTyping()
         case #selector(NSResponder.cancelOperation(_:)): dropTyping()
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            let whole = textView.string as NSString
+            typeLines(whole.replacingCharacters(in: textView.selectedRange(), with: "\n"))
         default: return false
         }
         return true
@@ -3141,6 +3240,44 @@ extension ResultGrid: NSTextFieldDelegate, NSTextViewDelegate, NSPopoverDelegate
     }
 }
 
+/// The field over a cell. Its editor is its own, to see what is pasted before
+/// the field takes the line breaks out.
+final class ValueField: NSTextField {
+    final class Editor: NSTextView {
+        /// Text with line breaks was pasted or dropped: the whole value with it.
+        var onLines: ((String) -> Void)?
+
+        override func paste(_ sender: Any?) { if !takesLines(of: .general) { super.paste(sender) } }
+        override func pasteAsPlainText(_ sender: Any?) { if !takesLines(of: .general) { super.pasteAsPlainText(sender) } }
+        override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+            takesLines(of: board) || super.readSelection(from: board, type: type)
+        }
+
+        private func takesLines(of board: NSPasteboard) -> Bool {
+            guard let onLines, let text = board.string(forType: .string), text.contains(where: \.isNewline) else { return false }
+            onLines((string as NSString).replacingCharacters(in: selectedRange(), with: text))
+            return true
+        }
+    }
+
+    /// Keeps nothing itself: AppKit copies cells without retaining what Swift stores in them.
+    private final class Cell: NSTextFieldCell {
+        override func fieldEditor(for view: NSView) -> NSTextView? { (view as? ValueField)?.editor }
+    }
+
+    let editor: Editor = {
+        let editor = Editor()
+        editor.isFieldEditor = true
+        editor.allowsUndo = true
+        return editor
+    }()
+
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set {}
+    }
+}
+
 extension RowEdits.Value {
     fileprivate var isText: Bool { if case .text = self { true } else { false } }
 }
@@ -3149,6 +3286,8 @@ extension NSTextView {
     /// What is typed is what is saved: macOS changes no quotes, dashes or words of it.
     fileprivate func typesPlainly() {
         isAutomaticQuoteSubstitutionEnabled = false
+        // It adds a space beside a word that is pasted.
+        smartInsertDeleteEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticTextReplacementEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
@@ -3343,6 +3482,21 @@ class ResultTableView: NSTableView {
     /// Return, and Delete with Command or without. False when there is nothing to do.
     var onReturnKey: (() -> Bool)?
     var onDeleteKey: (() -> Bool)?
+
+    /// Over the cell that is being typed in.
+    weak var typingField: NSTextField?
+
+    /// A row comes into being when it is first drawn, or scrolled to again,
+    /// and would cover the field. Sorted and not added again, the field keeps
+    /// the keyboard.
+    override func didAdd(_ rowView: NSTableRowView, forRow row: Int) {
+        super.didAdd(rowView, forRow: row)
+        guard let typingField, typingField.superview === self, subviews.last !== typingField else { return }
+        sortSubviews(
+            { one, other, _ in
+                one is NSTextField ? .orderedDescending : other is NSTextField ? .orderedAscending : .orderedSame
+            }, context: nil)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {

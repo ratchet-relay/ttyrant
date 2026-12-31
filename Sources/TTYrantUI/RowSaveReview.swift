@@ -17,8 +17,9 @@ final class RowSaveReview {
 
     let place: String
     let script: RowScript
-    /// The tab has a transaction open, which the changes become part of.
-    let isInTransaction: Bool
+    /// The tab has a transaction open, which the changes become part of. A
+    /// save that fails can end it: the next one is then for good.
+    private(set) var isInTransaction: Bool
     private(set) var phase = Phase.asking
     private(set) var failure: String?
     /// The change that could not be saved, by its place in the script's.
@@ -64,10 +65,13 @@ final class RowSaveReview {
     }
 
     private func show(_ error: any Error) {
-        let error = error as? RowSaveError
+        var error = error as? RowSaveError
             ?? RowSaveError(
                 error as? DatabaseError
                     ?? DatabaseError(kind: error is CancellationError ? .canceled : .query, message: String(describing: error)))
+        // It goes with its connection too.
+        if isInTransaction, error.error.kind == .connection { error.endedTransaction = true }
+        if error.endedTransaction { isInTransaction = false }
         onFailed(error)
         if error.error.kind == .canceled, !error.mayBeSaved, !error.endedTransaction { return onClose() }
         failure = Self.describe(error)
