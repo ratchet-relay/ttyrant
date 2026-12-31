@@ -468,11 +468,18 @@ struct SQLServerTableWriter {
         isInMemory ? [] : plainIndexes.filter { [.clustered, .clusteredColumnstore].contains(kind($0)) || takesRepeats($0) }
     }
 
+    /// Those to one of the table's own that is off. They are made while it is on, and are switched off with it.
+    private var keysBeforeRows: [Record] {
+        let off = Set((isInMemory ? [] : ownIndexes.filter(takesRepeats)).compactMap { $0["index_id"] })
+        return parts.foreignKeys.filter { $0["schema_name"] == parts.schema && $0["table_name"] == parts.name && off.contains($0["key_index_id"] ?? "") }
+    }
+
     /// Those that are off are made and switched off while there are no rows for them to refuse. The clustered one is before them, as
     /// making it builds the others again.
     func addIndexesBeforeRows(to script: inout SQLServerScript) {
         indexesBeforeRows.compactMap(statement).forEach { script.add($0) }
         guard !isInMemory else { return }
+        for key in keysBeforeRows { if let reference = reference(key) { add(key, reference, to: &script) } }
         for index in ownIndexes where takesRepeats(index) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
     }
 
@@ -482,7 +489,8 @@ struct SQLServerTableWriter {
         let made = isAfterRows ? Set(indexesBeforeRows.compactMap { $0["index_id"] }) : []
         if !isInMemory { plainIndexes.filter { !made.contains($0["index_id"] ?? "") }.compactMap(statement).forEach { script.add($0) } }
         for check in parts.checks where check["definition"] != nil { add(check, self.check(check), to: &script) }
-        for key in parts.foreignKeys { if let reference = reference(key) { add(key, reference, to: &script) } }
+        let there = isAfterRows ? Set(keysBeforeRows.compactMap { $0["object_id"] }) : []
+        for key in parts.foreignKeys where !there.contains(key["object_id"] ?? "") { if let reference = reference(key) { add(key, reference, to: &script) } }
         let written = ownIndexes.filter(isWritten)
         for column in parts.ownColumns {
             // The older way to have a default or a check, made once and bound to many columns.

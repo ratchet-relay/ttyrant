@@ -25,6 +25,8 @@ public struct InsertSession: Equatable, Sendable {
 public struct TableScriptAroundRows: Equatable, Sendable {
     public var before: String
     public var after: String
+    /// What each later batch of rows begins with, in a database that runs a file in those.
+    public var batchStart = ""
     /// Columns the rows are written without, as others have their values too.
     public var omitted: Set<String>
     /// What has to be written after the table's name to read its rows.

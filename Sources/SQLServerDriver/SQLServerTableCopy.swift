@@ -28,6 +28,10 @@ extension SQLServerConnection {
     /// What is done is up to the table the rows go to, when the file runs. A key that is off there stays off, one the server trusts is
     /// checked again, and one with rows that refer to nothing is only off where the server does not trust it there either. A login that may
     /// not alter the table still gets the rows in, if the keys let it.
+    ///
+    /// All of it is one transaction, so that a load that fails leaves the keys as they were. `sqlcmd` goes on after an error, and what comes
+    /// then must not be loaded alone: the list of keys is gone with the transaction, and without it nothing runs. A memory-optimized table
+    /// cannot be altered in a transaction. It goes without, and a list that is left of a load that failed is used by the next one.
     func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows {
         let parts = try await parts(of: table)
         let sight = try await sight(of: parts)
@@ -36,29 +40,48 @@ extension SQLServerConnection {
         script.before = (sight.notes + writer.periodNotes).map { "-- \($0)\n" }.joined()
         func text(_ value: String) -> String { SQLServerDriver.quoted(value, prefix: "N") }
         func isOwn(_ key: Record) -> Bool { key["schema_name"] == parts.schema && key["table_name"] == parts.name }
-        let keys = parts.foreignKeys.filter { $0["is_disabled"] != "1" && (isOwn($0) || $0["is_not_trusted"] == "1") }
-        guard !keys.isEmpty else { return script }
-        let conditions = keys.map { key in
-            "(name = \(text(key["name"] ?? "")) AND \(isOwn(key) ? "referenced_object_id = parent_object_id" : "is_not_trusted = 1"))"
-        }.joined(separator: "\n        OR ")
-        let list = "#ttyrant_keys"
-        func alter(_ key: Record, _ words: String, _ condition: String = "") -> String {
-            let name = key["name"] ?? ""
-            return "IF EXISTS (SELECT * FROM \(list) WHERE name = \(text(name))\(condition)) ALTER TABLE \(target) \(words) CONSTRAINT \(Self.bracketed(name));\n"
-        }
+        let unchecked = parts.foreignKeys.filter { !isOwn($0) && $0["is_disabled"] != "1" && $0["is_not_trusted"] == "1" }.compactMap { $0["name"] }
+        guard !unchecked.isEmpty || parts.foreignKeys.contains(where: isOwn) else { return script }
+        let (list, object) = ("#ttyrant_keys", "OBJECT_ID(\(text(target)))")
+        let others = unchecked.isEmpty ? "" : " OR (is_not_trusted = 1 AND name IN (\(unchecked.map(text).joined(separator: ", "))))"
+        func alter(_ words: String) -> String { "\(text("ALTER TABLE \(target) ")) + \(words) + N' CONSTRAINT ' + QUOTENAME(name) + N';'" }
+        script.batchStart = "IF OBJECT_ID(N'tempdb..\(list)') IS NULL SET NOEXEC ON;\n"
         script.before += """
-            -- Foreign keys that could be in the way are off until the end of this file. If it stops before that, they stay off.
-            DROP TABLE IF EXISTS \(list);
-            CREATE TABLE \(list) (name sysname COLLATE DATABASE_DEFAULT, is_not_trusted bit);
-            INSERT INTO \(list) SELECT name, is_not_trusted FROM sys.foreign_keys
-            WHERE parent_object_id = OBJECT_ID(\(text(target))) AND is_disabled = 0 AND HAS_PERMS_BY_NAME(\(text(target)), 'OBJECT', 'ALTER') = 1
-                AND (\(conditions));
+            -- All rows are loaded, or none. Foreign keys that could be in the way are off until the end.
+            SET XACT_ABORT ON;
+            IF ISNULL(OBJECTPROPERTY(\(object), 'TableIsMemoryOptimized'), 0) = 0 BEGIN TRANSACTION;
+            IF OBJECT_ID(N'tempdb..\(list)') IS NULL CREATE TABLE \(list) (parent int, name sysname COLLATE DATABASE_DEFAULT, is_not_trusted bit);
+            INSERT INTO \(list) SELECT parent_object_id, name, is_not_trusted FROM sys.foreign_keys
+            WHERE parent_object_id = \(object) AND is_disabled = 0 AND HAS_PERMS_BY_NAME(\(text(target)), 'OBJECT', 'ALTER') = 1
+                AND (referenced_object_id = parent_object_id\(others));
+            GO
+            \(script.batchStart)DECLARE @off nvarchar(max) = N'';
+            SELECT @off += \(alter("N'NOCHECK'")) FROM \(list) WHERE parent = \(object);
+            EXEC (@off);
+            GO
+            \(script.batchStart)
+            """
+        script.after = """
             GO
 
-            """ + keys.map { alter($0, "NOCHECK") }.joined() + "GO\n"
-        script.after = "GO\n\n" + keys.map {
-            alter($0, "WITH CHECK CHECK", " AND is_not_trusted = 0") + alter($0, "WITH NOCHECK CHECK", " AND is_not_trusted = 1")
-        }.joined() + "DROP TABLE \(list);\n"
+            \(script.batchStart)DECLARE @on nvarchar(max) = N'', @unchecked nvarchar(max) = N'';
+            SELECT @on += \(alter("CASE is_not_trusted WHEN 1 THEN N'WITH NOCHECK CHECK' ELSE N'WITH CHECK CHECK' END")),
+                @unchecked += \(alter("N'WITH NOCHECK CHECK'")) FROM \(list) WHERE parent = \(object);
+            BEGIN TRY
+                EXEC (@on);
+            END TRY
+            BEGIN CATCH
+                IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+                ELSE BEGIN EXEC (@unchecked); DROP TABLE \(list); END;
+                THROW;
+            END CATCH;
+            DROP TABLE \(list);
+            IF @@TRANCOUNT > 0 COMMIT TRANSACTION;
+            SET XACT_ABORT OFF;
+            GO
+            SET NOEXEC OFF;
+
+            """
         return script
     }
 

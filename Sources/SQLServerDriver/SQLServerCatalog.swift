@@ -243,7 +243,7 @@ extension SQLServerConnection {
                 select c.name, c.definition, c.is_disabled, c.is_not_trusted, c.is_not_for_replication, \(Self.comment(1, "c.object_id"))
                 from sys.check_constraints c where c.parent_object_id = @id order by c.name;
 
-                select f.object_id, f.name, s.name schema_name, t.name table_name, f.is_disabled, f.is_not_trusted, f.is_not_for_replication,
+                select f.object_id, f.name, f.key_index_id, s.name schema_name, t.name table_name, f.is_disabled, f.is_not_trusted, f.is_not_for_replication,
                        f.delete_referential_action_desc on_delete, f.update_referential_action_desc on_update, \(Self.comment(1, "f.object_id"))
                 from sys.foreign_keys f left join sys.tables t on t.object_id = f.referenced_object_id left join sys.schemas s on s.schema_id = t.schema_id
                 where f.parent_object_id = @id order by f.name;

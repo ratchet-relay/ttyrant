@@ -160,6 +160,8 @@ struct InsertStyle {
     var refused: Set<String>?
     /// The columns whose values the server has written as SQL already.
     var written: Set<String> = []
+    /// What a batch begins with, after the first.
+    var batchStart = ""
 
     /// Whether an INSERT gives this one a value. The result knows only of the table it came from, which can be another.
     func writes(_ column: QueryResult.Column) -> Bool {
@@ -250,7 +252,7 @@ final class ExportWriter {
                 batch = (batch.rows + statement.rows, batch.size + statement.size)
                 statement = (0, 0)
                 if let end = style.batchEnd, batch.rows >= InsertStyle.batchRows || batch.size >= InsertStyle.sizeLimit {
-                    text += end
+                    text += end + style.batchStart
                     batch = (0, 0)
                 }
             }

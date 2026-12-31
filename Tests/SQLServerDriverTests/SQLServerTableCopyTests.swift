@@ -249,8 +249,11 @@ extension SQLServerCatalogTests {
             let rows = "select id, note from dbo.quick order by id"
             #expect(try await connection.run(rows, rowLimit: 9).first?.rows == [["1", "a"], ["2", "é"]])
             let data = try await exported(table("quick"), structure: false) { try await connect(server, database: databases[0]) }
+            // Without a transaction, but the key is on again all the same after a load that failed and one that did not.
+            await #expect(throws: DatabaseError.self) { try await connection.run(data, rowLimit: 1) }
             _ = try await connection.run("delete dbo.quick\nGO\n" + data, rowLimit: 1)
             #expect(try await connection.run(rows, rowLimit: 9).first?.rows == [["1", "a"], ["2", "é"]])
+            #expect(try await connection.run("select is_disabled from sys.foreign_keys", rowLimit: 9).first?.rows == [["0"]])
             await #expect { try await connection.script(duplicating: table("quick"), as: .init(name: "other", includesRows: true)) } throws: {
                 ($0 as? DatabaseError)?.message.contains("memory-optimized") == true
             }
@@ -352,6 +355,39 @@ extension SQLServerCatalogTests {
         }
     }
 
+    /// The keys are as they were after it, and so is the next load.
+    @Test(arguments: Servers.all) func aLoadThatFailsLeavesNothing(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.staff (id int primary key, boss int, constraint fk_boss foreign key (boss) references dbo.staff)
+                insert dbo.staff values (1, 3), (2, 1), (3, null)
+                """, rowLimit: 1)
+            let state = "select is_disabled, is_not_trusted from sys.foreign_keys; select count(*) from dbo.staff; select @@trancount"
+            func isAs(_ rows: String, _ comment: Comment) async throws {
+                #expect(try await connection.run(state, rowLimit: 9).map(\.rows) == [[["0", "0"]], [[rows]], [["0"]]], comment)
+            }
+            let good = try await exported(table("staff"), structure: false) { try await connect(server, database: databases[0]) }
+            // One row is there already.
+            _ = try await connection.run("delete dbo.staff where id < 3", rowLimit: 1)
+            await #expect { try await connection.run(good, rowLimit: 1) } throws: { ($0 as? DatabaseError)?.code == "2627" }
+            try await isAs("1", "rows that are there")
+            _ = try await connection.run("delete dbo.staff", rowLimit: 1)
+            _ = try await connection.run(good, rowLimit: 1)
+            try await isAs("3", "loaded again")
+            // A row without the one it refers to, as the first rows of a table can be.
+            _ = try await connection.run("alter table dbo.staff nocheck constraint fk_boss; update dbo.staff set boss = 9 where id = 2", rowLimit: 1)
+            let bad = try await exported(table("staff"), structure: false) { try await connect(server, database: databases[0]) }
+            _ = try await connection.run("delete dbo.staff; alter table dbo.staff with check check constraint fk_boss", rowLimit: 1)
+            await #expect { try await connection.run(bad, rowLimit: 1) } throws: { ($0 as? DatabaseError)?.code == "547" }
+            try await isAs("0", "refers to nothing")
+            // The key is off where the rows are from, and has another name where they go.
+            _ = try await connection.run("exec sp_rename 'dbo.fk_boss', 'fk_boss_copy', 'OBJECT'\nGO\n" + bad.replacingOccurrences(of: ", 9)", with: ", 3)"), rowLimit: 1)
+            try await isAs("3", "another name")
+            await connection.close()
+        }
+    }
+
     /// Switched off, a unique one takes rows that it would refuse when it is made.
     @Test(arguments: Servers.all) func whatIsUniqueAndOffTakesRepeats(_ server: String) async throws {
         try await withDatabases(server) { databases, _ in
@@ -360,9 +396,13 @@ extension SQLServerCatalogTests {
                 create table dbo.twins (id int not null, a int, b int, constraint uq_a unique nonclustered (a))
                 create clustered index cx on dbo.twins (id); create unique index ux_b on dbo.twins (b); create index ix_b on dbo.twins (b)
                 alter index uq_a on dbo.twins disable; alter index ux_b on dbo.twins disable
-                insert dbo.twins values (1, 1, 1), (2, 1, 1)
+                alter table dbo.twins add up int
+                GO
+                alter index uq_a on dbo.twins rebuild; alter table dbo.twins add constraint fk_up foreign key (up) references dbo.twins (a)
+                alter index uq_a on dbo.twins disable
+                insert dbo.twins values (1, 1, 1, 9), (2, 1, 1, 1)
                 """, rowLimit: 1)
-            let copy = try await connection.script(duplicating: table("twins"), as: .init(name: "copied", includesRows: true))
+            let copy = try await connection.script(duplicating: table("twins"), as: .init(name: "copied", includesRows: true, parts: [.foreignKeys]))
             _ = try await connection.run(copy.create, rowLimit: 1)
             let (ddl, text) = (
                 try await connection.ddl(for: table("twins")), try await exported(table("twins"), structure: true) { try await connect(server, database: databases[0]) })
@@ -372,6 +412,8 @@ extension SQLServerCatalogTests {
                 #expect(try await connection.run("select id, a, b from dbo.\(name) order by id", rowLimit: 9).first?.rows == [["1", "1", "1"], ["2", "1", "1"]])
                 let off = "select name from sys.indexes where object_id = object_id('dbo.\(name)') and is_disabled = 1 order by name"
                 #expect(try await connection.run(off, rowLimit: 9).first?.rows.count == 2, "\(name)")
+                let key = "select is_disabled from sys.foreign_keys where parent_object_id = object_id('dbo.\(name)')"
+                #expect(try await connection.run(key, rowLimit: 9).first?.rows == [["1"]], "\(name)")
             }
             await connection.close()
         }
@@ -500,6 +542,17 @@ extension SQLServerCatalogTests {
             #expect(try await connection.run(rows("copied"), rowLimit: 9).first?.rows == connection.run(rows("prices"), rowLimit: 9).first?.rows)
             let hidden = "select name, is_hidden, generated_always_type from sys.columns where object_id = object_id('dbo.copied') and generated_always_type > 0 order by name"
             #expect(try await connection.run(hidden, rowLimit: 9).first?.rows == [["since", "1", "1"], ["until", "0", "2"]])
+            // A row that somebody else changes after the copy has begun is in it, with a start that is later than that.
+            let other = try await connect(server, database: databases[0])
+            let late = try await connection.script(duplicating: table("prices"), as: .init(name: "late", includesRows: true)).create
+            let insert = try #require(late.range(of: "INSERT INTO"))
+            let start = try #require(late[..<insert.lowerBound].range(of: "GO\n", options: .backwards))
+            _ = try await connection.run(String(late[..<start.lowerBound]), rowLimit: 1)
+            _ = try await other.run("waitfor delay '00:00:00.200'; update dbo.prices set price = 3", rowLimit: 1)
+            _ = try await connection.run(String(late[start.upperBound...]), rowLimit: 1)
+            await other.close()
+            #expect(try await connection.run(rows("late"), rowLimit: 9).first?.rows == connection.run(rows("prices"), rowLimit: 9).first?.rows)
+            #expect(try await connection.run("select price from dbo.late", rowLimit: 9).first?.rows == [["3"]])
             _ = try await connection.run("alter table dbo.prices set (system_versioning = off)", rowLimit: 1)
             for structure in [true, false] {
                 let text = try await exported(table("prices"), structure: structure) { try await connect(server, database: databases[0]) }
