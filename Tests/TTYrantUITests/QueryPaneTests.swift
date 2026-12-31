@@ -102,7 +102,7 @@ import TTYrantKit
         (";with a as (select 1 x) sel|ect * from a; delete t", "with a as (select 1 x) select * from a;"),
         ("begin tran; del|ete t; commit", "delete t;"), ("begin transaction;| delete t", "begin transaction;"),
         ("begin try; delete t; end try begin catch throw; end catch; sel|ect 1", "select 1"),
-        ("select case when a = 1 then 2 end from t; sel|ect 2", "select 2"),
+        ("select case when a = 1 then 2 end from t; sel|ect 2", "select 2"), ("begin select 1 as row end; sel|ect 2", "select 2"),
         ("declare @a int = 1; exec| p @a = 1, @b = 'x'; delete t", "exec p @a = 1, @b = 'x';"),
         ("dec|lare @a int = f(1), @b int; select @a", "declare @a int = f(1), @b int;"), ("select 1; select| @@rowcount", "select @@rowcount"),
         ("delete t; in|sert t (a) output inserted.a select a from u union all select 2; delete u", "insert t (a) output inserted.a select a from u union all select 2;"),
@@ -126,6 +126,9 @@ import TTYrantKit
         "if @x = 1 delete a; el|se delete b;", "if 1 = 0 begin; delete a; dele|te b; end; select 1", "begin try delete a; del|ete b; end try begin catch; end catch",
         "while 1 = 1 begin; delete| a; end", "begin; begin tran; del|ete a; commit; end", "begin delete a; sel|ect 1",
         "select 1; create view v as sel|ect 1", "select 1; create procedure p as select 1; del|ete t",
+        // The `END` of a column closes no block, and one after a column called `row` does.
+        "if 1 = 0\nbegin\n create table t (a int, s datetime2 generated always as row start, e datetime2 generated always as row end, period for system_time (s, e));\n delete| from o;\nend",
+        "begin\n create table t (a bigint generated always as transaction_id end, b bigint generated always as sequence_number end hidden);\n delete| from o;\nend",
         // Nothing need end the statement before a routine, and all after it is its code.
         "use shop\ncreate procedure purge as\nset nocount on;\ndelete| from orders;", "if object_id('p') is not null drop procedure p\ncreate or alter proc p as select 1;\ndelete| t;",
         "print 'a'\nalter view v as select 1; sel|ect 2",

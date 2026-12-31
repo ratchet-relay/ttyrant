@@ -1443,6 +1443,10 @@ import TTYrantKit
         for text in ["begin tran", "begin transaction", "end conversation @h", "select [begin]", "select @begin", "select 1 -- begin"] {
             #expect(editor.pressed(Self.newline, in: "\(text)¦") == "\(text)\n¦", "\(text)")
         }
+        for (inside, after) in [("create table t (e datetime2 generated always as row end)", "\nend "), ("select case a when 1 then 2 end as row", "\nend ")] {
+            _ = editor.pressed(Self.newline, in: "if 1 = 0\nbegin\n\(i)\(inside)¦")
+            #expect(editor.typed("end ") == "if 1 = 0\nbegin\n\(i)\(inside)\(after)¦", "\(inside)")
+        }
         let block = "while 1 = 1\nbegin\n\(i)begin tran\n\(i)end conversation @h\n\(i)set @a = case\n\(i)\(i)when 1 = 1 then 2"
         _ = editor.pressed(Self.newline, in: block + "¦")
         #expect(editor.typed("end ") == block + "\n\(i)end ¦")

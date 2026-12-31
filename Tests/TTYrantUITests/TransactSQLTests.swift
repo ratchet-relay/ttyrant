@@ -102,6 +102,10 @@ import TTYrantKit
         }
         #expect(texts("select * from Orders o where exists (select 1 from Customers c where o.Pl|)") == ["Placed"])
         #expect(texts("select OrderID from Orders union all select 1 from Customers where Em|").first == "Email")
+        // Also where the next one starts right after the cursor.
+        #expect(texts("select * from Orders where Em|\nselect * from Customers") == [])
+        #expect(texts("select * from Orders where Pl|\nselect * from Customers").first == "Placed")
+        #expect(texts("select OrderID from Orders union all\nselect Em| from Customers\nselect * from Orders").contains("Email"))
         #expect(texts("merge Ord|").first == "Orders")
         // `GO` is written whole, and Return after it only starts a line.
         #expect(texts("select 1\ngo|") == [])
@@ -132,6 +136,18 @@ import TTYrantKit
     private func unread(_ marked: String) -> [SQLCompletion.Item] {
         let cursor = (marked as NSString).range(of: "|").location
         return SQLCompletion.at(cursor, in: marked.replacingOccurrences(of: "|", with: ""), dialect: .sqlServer, names: .init())?.items ?? []
+    }
+
+    @Test func aKeywordIsAGuessWhereAColumnGoes() {
+        for script in ["select id, seq|", "select match|", "select 1 from t where value|", "select 1 from t order by follow|", "select f(persist|"] {
+            #expect(!unread(script).isEmpty && unread(script).allSatisfy(\.isGuess), "\(script)")
+        }
+        // Only a keyword goes here.
+        for script in ["sel|", "select 1 fro|", "begin\n  sel|", "begin try\n  sel|", "select 1 from t order b|", "select 1 from t left jo|", "insert int|"] {
+            let keywords = unread(script).filter { $0.kind == .keyword }
+            #expect(!keywords.isEmpty && keywords.allSatisfy { !$0.isGuess }, "\(script)")
+        }
+        #expect(items("select id, seq|").allSatisfy { !$0.isGuess })
     }
 
     @Test func aTableIsNotTakenForATemporaryOne() {

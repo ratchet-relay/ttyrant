@@ -181,7 +181,7 @@ struct SQLCompletion: Equatable {
         for index in words.indices {
             if words[index].isMark("(") { depth += 1 }
             if words[index].isMark(")") { depth -= 1 }
-            if depth <= 0, index > 0, startsQuery(index, in: words) { return index }
+            if depth <= 0, startsQuery(index, in: words) { return index }
         }
         return words.count
     }
@@ -604,8 +604,18 @@ private struct Finder {
         addRoutines(.function)
         addFunctions(dialect.functions)
         // `left` is both, and a value goes here.
+        let count = found.count
         addKeywords(except: dialect.functions)
+        // `seq` may be a column as well as the start of `sequence`. After `begin` or `order` only a keyword goes.
+        guard isTransact, names.catalog.isEmpty, last.word.map(Self.beforeValue.contains) ?? true else { return }
+        for index in count..<found.count { found[index].item.isGuess = true }
     }
+
+    /// The words of T-SQL that a value comes after, such as the name of a column.
+    private static let beforeValue: Set<String> = [
+        "all", "and", "between", "by", "case", "distinct", "else", "having", "if", "in", "like", "not", "on", "or", "output", "print",
+        "return", "select", "set", "then", "when", "where", "while",
+    ]
 
     private var isTransact: Bool { dialect.batchSeparator != nil }
 

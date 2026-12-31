@@ -62,10 +62,19 @@ struct SQLBlockReader {
         var closed = 0
         var next: String?
         var found: NSRange?
-        document.codeAbove(start, longest: "conversation".utf16.count) { part in
+        /// The words before the last `END`, up to three, while nothing else is between them.
+        var beforeEnd: [String]?
+        document.codeAbove(start, longest: "sequence_number".utf16.count) { part in
             defer { next = part.word }
+            if let words = beforeEnd {
+                beforeEnd = part.word.flatMap { words.count < 3 ? [$0] + words : nil }
+                if let beforeEnd, SQLScript.isColumnEnd(after: beforeEnd) { closed -= 1 }
+            }
             guard part.isKeyword, let word = part.word else { return true }
-            if word == "end", next != "conversation" { closed += 1 }
+            if word == "end", next != "conversation" {
+                closed += 1
+                beforeEnd = []
+            }
             guard word == "case" || (word == "begin" && !(next.map(statements.contains) ?? false)) else { return true }
             closed -= 1
             if closed < 0 { found = part.range }

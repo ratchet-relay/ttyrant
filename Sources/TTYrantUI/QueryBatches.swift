@@ -68,7 +68,7 @@ extension QueryText {
             switch part.word {
             case "begin" where dialect.statementsWithBegin?.contains(next) != true: depth += 1
             case "case": depth += 1
-            case "end" where next != "conversation": depth = max(0, depth - 1)
+            case "end" where next != "conversation" && !SQLScript.isColumnEnd(after: parts[max(index - 3, 0)..<index].map(\.word)): depth = max(0, depth - 1)
             case ";" where depth == 0:
                 pieces.append(start..<part.end)
                 start = part.end
