@@ -165,11 +165,12 @@ import TTYrantKit
         controller.selectTab(offset: -1)
         #expect(await waitUntil { controller.gitModel.status?.branch == "side" })
 
-        // With the tree gone, the work is where Claude is.
+        // With the tree gone, the work is where Claude is. Nobody tells the
+        // window: the Git panel finds out by itself.
         try #require(await git(["worktree", "remove", "--force", linked], in: repo) != nil)
-        controller.showAgentStatus()
-        #expect(controller.workingDirectory(of: first) == repo)
         #expect(await waitUntil { controller.gitModel.status?.branch == "trunk" })
+        #expect(controller.workingDirectory(of: first) == repo)
+        #expect(controller.statusBar.shownPath == PathDisplay.abbreviated(repo, home: NSHomeDirectory()))
     }
 
     /// The folder and the branch in the status bar are of the same place: the

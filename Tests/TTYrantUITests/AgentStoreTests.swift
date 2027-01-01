@@ -942,6 +942,92 @@ import TTYrantKit
         }
     }
 
+    /// A worktree is where an agent works until its own directory moves to
+    /// another repository, and again once it is back.
+    @Test func anAgentThatMovesToAnotherRepositoryLeavesItsWorktree() async throws {
+        let (repo, tree) = try await repository(withWorktrees: ["one"])
+        let other = try await repository("other")
+        defer { for url in [repo, tree("one"), other] { try? FileManager.default.removeItem(at: url) } }
+        let store = AgentStore()
+        func current() -> String? { store.roster["pane-1"]?.currentWorktree.map { ($0 as NSString).lastPathComponent } }
+        let one = tree("one").lastPathComponent
+        func edit(from cwd: URL) {
+            store.apply(event("PreToolUse", cwd: cwd.path, tool: "Edit", detail: tree("one").path + "/a.txt"))
+        }
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        edit(from: repo)
+        try await wait { current() == one }
+        #expect(current() == one)
+
+        store.apply(event("PostToolUse", cwd: other.path))
+        try await wait { current() == nil }
+        #expect(current() == nil)
+        // A `cd` that is reset after the command was no move.
+        store.apply(event("PostToolUse", cwd: repo.path))
+        try await wait { current() == one }
+        #expect(current() == one)
+
+        // Writing in the worktree from the other repository is work there.
+        store.apply(event("PostToolUse", cwd: other.path))
+        try await wait { current() == nil }
+        edit(from: other)
+        try await wait { current() == one }
+        #expect(current() == one)
+    }
+
+    /// The worktree a session is resumed in comes before those it worked in
+    /// before, and a repository without one before those of another.
+    @Test func aResumedSessionIsWhereItIsResumed() async throws {
+        let (repo, tree) = try await repository(withWorktrees: ["one", "two"])
+        let other = try await repository("other")
+        defer { for url in [repo, tree("one"), tree("two"), other] { try? FileManager.default.removeItem(at: url) } }
+        let store = AgentStore()
+        func current() -> String? { store.roster["pane-1"]?.currentWorktree.map { ($0 as NSString).lastPathComponent } }
+        func resume(in directory: URL) {
+            var start = event("SessionStart", cwd: directory.path)
+            start.reason = "resume"
+            store.apply(start)
+        }
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: tree("one").path + "/a.txt"))
+        try await wait { current() == tree("one").lastPathComponent }
+        #expect(current() == tree("one").lastPathComponent)
+
+        resume(in: tree("two"))
+        try await wait { current() == tree("two").lastPathComponent }
+        #expect(current() == tree("two").lastPathComponent)
+        resume(in: other)
+        try await wait { current() == nil }
+        #expect(current() == nil)
+        // From the main checkout, it goes on in its worktree.
+        resume(in: repo)
+        try await wait { current() == tree("two").lastPathComponent }
+        #expect(current() == tree("two").lastPathComponent)
+    }
+
+    /// A submodule is a repository of its own, also inside a linked worktree.
+    @Test func aRepositoryIsToldFromItsFolders() throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-repository-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        func folder(_ path: String, link: String? = nil) throws -> String {
+            let folder = base.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if let link {
+                try "gitdir: \(link)\n".write(to: folder.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+            }
+            return folder.path
+        }
+        _ = try folder("app/.git/worktrees/b7/modules/lib")
+        let main = GitSnapshot.repository(of: try folder("app/Sources"))
+        #expect(main?.hasSuffix("/app/.git") == true)
+        let linked = try folder("app-b7", link: base.path + "/app/.git/worktrees/b7")
+        #expect(GitSnapshot.repository(of: linked) == main)
+        #expect(GitSnapshot.repository(of: try folder("app-b8", link: "../app/.git/worktrees/b8")) == main)
+        let module = try folder("app-b7/lib", link: "../../app/.git/worktrees/b7/modules/lib")
+        #expect(GitSnapshot.repository(of: module)?.hasSuffix("/modules/lib") == true)
+        #expect(GitSnapshot.repository(of: try folder("plain")) == nil)
+    }
+
     /// Changed by shell commands alone, with nothing committed yet.
     @Test func gitIsAskedAboutAWorktreeTheAgentMakes() async throws {
         let (repo, tree) = try await repository(withWorktrees: [])

@@ -518,8 +518,17 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// The linked working trees the current session worked in, the latest last.
     public var worktrees: [String] { sessionDetails[sessionID ?? ""]?.worktrees ?? [] }
     /// The latest of them that is still there. Claude often works in one by
-    /// its path, and its own directory never changes. Reads the disk.
-    public var currentWorktree: String? { worktrees.last(where: GitSnapshot.isLinked) }
+    /// its path, and its own directory never changes. Only one of the
+    /// repository it has moved to since, if it has. Reads the disk.
+    public var currentWorktree: String? {
+        worktrees.last {
+            GitSnapshot.isLinked($0) && (movedRepository == nil || GitSnapshot.repository(of: $0) == movedRepository)
+        }
+    }
+    /// The repository its directory last moved to, or its session began in,
+    /// as `GitSnapshot.repository` has it. Nil once it works in a linked
+    /// working tree after that.
+    public internal(set) var movedRepository: String?
     /// The sessions its pane still shows: its own, and those before a
     /// `/clear` with turns left.
     public var heldSessions: Set<String> {
@@ -1413,10 +1422,17 @@ public struct AgentRoster: Equatable, Sendable {
     /// `isLatest` is false and it is known already.
     public mutating func note(worktree: String, isLatest: Bool = true, session: String?, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        if isLatest { agents[agent].movedRepository = nil }
         let known = agents[agent].sessionDetails[session ?? ""]?.worktrees ?? []
         guard isLatest ? known.last != worktree : !known.contains(worktree) else { return }
         agents[agent].sessionDetails[session ?? "", default: .init()].worktrees =
             Agent.SessionDetails.worktrees(saved: known, found: [worktree])
+    }
+
+    /// An agent's own directory is in this repository now.
+    public mutating func note(movedTo repository: String, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[agent].movedRepository = repository
     }
 
     /// A working tree as it stood when a turn began, or when the turn came

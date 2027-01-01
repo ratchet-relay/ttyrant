@@ -301,6 +301,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         agentsModel.onOpenSubagent = { [weak self] in self?.openSubagent(of: $0, subagent: $1) }
         git.onChange = { [weak self] in self?.showGitStatus() }
+        // A worktree was removed: the work is somewhere else now.
+        git.onDirectoryGone = { [weak self] in self?.showAgentStatus() }
 
         keepWindowButtonsCentered()
         apply(app.appearance)
@@ -3273,6 +3275,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func worktreeRemoved(_ worktree: GitWorktree, _ problem: String?) {
         gitModel.busyWorktrees.remove(worktree.path)
         if let problem { Confirm.tell("\(worktree.name) was not removed cleanly.", detail: problem) }
+        // The active pane's agent may have worked there.
+        showAgentStatus()
         git.refresh()
     }
 
