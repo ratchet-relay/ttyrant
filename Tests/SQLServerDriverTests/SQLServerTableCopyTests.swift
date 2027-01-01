@@ -293,11 +293,13 @@ extension SQLServerCatalogTests {
             _ = try await connection.run("""
                 create table dbo.gone (id int identity(10, 5), n int); insert dbo.gone (n) values (1), (2); delete dbo.gone
                 create table dbo.never (id int identity(10, 5), n int)
+                create table dbo.told (id int identity(10, 5), n int); dbcc checkident ('dbo.told', reseed, 1000)
+                create table dbo.cut (id int identity(10, -5), n int); insert dbo.cut (n) values (1); truncate table dbo.cut; dbcc checkident ('dbo.cut', reseed, 1000)
                 create table dbo.full_up (id tinyint identity(255, 1), n int); insert dbo.full_up (n) values (1); delete dbo.full_up
                 create table dbo.full_down (id decimal(38) identity(-99999999999999999999999999999999999999, -1), n int); insert dbo.full_down (n) values (1); delete dbo.full_down
                 """, rowLimit: 1)
             // After the last number there is no next one.
-            for (name, next) in [("gone", "20"), ("never", "10"), ("full_up", "255"), ("full_down", "-" + String(repeating: "9", count: 38))] {
+            for (name, next) in [("gone", "20"), ("never", "10"), ("told", "1000"), ("cut", "1000"), ("full_up", "255"), ("full_down", "-" + String(repeating: "9", count: 38))] {
                 let text = try await exported(table(name), structure: true) { try await connect(server, database: databases[0]) }
                 let copy = try await connection.script(duplicating: table(name), as: .init(name: "copy_of_" + name, includesRows: true))
                 _ = try await connection.run(copy.create + "\nGO\ndrop table dbo.\(name)\nGO\n" + text, rowLimit: 1)
@@ -485,6 +487,50 @@ extension SQLServerCatalogTests {
             let text = try await exported(table("chain"), structure: false) { try await connect(server, database: databases[0]) }
             _ = try await connection.run("delete dbo.chain\nGO\n" + text, rowLimit: 1)
             #expect(try await connection.run("select count(*), sum(next) from dbo.chain", rowLimit: 1).first?.rows == [["2500", "3126249"]])
+            await connection.close()
+        }
+    }
+
+    /// More than a row or a table takes, were they not sparse.
+    @Test(arguments: Servers.all) func aTableOfManySparseColumnsRefersToItself(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            func columns(_ count: Int, _ type: String) -> String { (1...count).map { "c\($0) \(type) sparse" }.joined(separator: ", ") }
+            _ = try await connection.run("""
+                create table dbo.long (id int primary key, parent int references dbo.long, \(columns(520, "uniqueidentifier")))
+                insert dbo.long (id, parent, c520) values (1, 2, '00000000-0000-0000-0000-000000000007'), (2, null, null)
+                create table dbo.wide (id int primary key, parent int references dbo.wide, \(columns(1100, "int")), every_one xml column_set for all_sparse_columns)
+                insert dbo.wide (id, parent, c1100) values (1, 2, 7), (2, null, null)
+                """, rowLimit: 1)
+            for (name, last) in [("long", "c520"), ("wide", "c1100")] {
+                let rows = "select id, parent, convert(varchar(40), \(last)) from dbo.\(name) order by id"
+                let before = try await connection.run(rows, rowLimit: 9).first?.rows
+                #expect(before?.count == 2)
+                let text = try await exported(table(name), structure: false) { try await connect(server, database: databases[0]) }
+                _ = try await connection.run("delete dbo.\(name)\nGO\n" + text, rowLimit: 1)
+                #expect(try await connection.run(rows, rowLimit: 9).first?.rows == before, "\(name)")
+            }
+            await connection.close()
+        }
+    }
+
+    /// The server tells a login that may only read that a column is computed, but not how.
+    @Test(arguments: Servers.all) func aHiddenExpressionIsNoPlainColumn(_ server: String) async throws {
+        try await withLogin(server) { databases, owner, login in
+            _ = try await owner.run("""
+                alter role db_datareader add member u
+                create table dbo.staff (id int identity primary key, boss int references dbo.staff, n int, twice as n * 2)
+                insert dbo.staff (boss, n) values (2, 1), (null, 2)
+                """, rowLimit: 1)
+            func text(_ structure: Bool) async throws -> String {
+                try await exported(table("staff"), structure: structure) { try await connect(server, database: databases[0], user: login) }
+            }
+            let data = try await text(false)
+            _ = try await owner.run("delete dbo.staff\nGO\n" + data, rowLimit: 1)
+            #expect(try await owner.run("select * from dbo.staff order by id", rowLimit: 9).first?.rows == [["1", "2", "1", "2"], ["2", nil, "2", "4"]])
+            await #expect { try await text(true) } throws: { "\($0)".contains("twice is computed") }
+            let connection = try await connect(server, database: databases[0], user: login)
+            #expect(try await connection.ddl(for: table("staff")).contains("-- Not written: that the column twice is computed"))
             await connection.close()
         }
     }

@@ -92,20 +92,27 @@ struct SQLServerTableWriter {
     /// Those that a copy's rows are given values for, as SQL. A set of sparse columns has the values of the others.
     var columnsToCopy: [String] {
         (isEdge ? ["$from_id", "$to_id"] : []) + parts.ownColumns.filter {
-            $0["computed_definition"] == nil && $0["type_name"] != "timestamp" && ["0", nil].contains($0["generated_always_type"])
+            !Self.isOn($0, "is_computed") && $0["type_name"] != "timestamp" && ["0", nil].contains($0["generated_always_type"])
                 && !Self.isOn($0, "is_column_set")
         }.map { Self.quoted($0["name"]) }
     }
 
-    /// The same with their types, for a temporary table: that database has none of a user's types. A value of a user's own class is its bytes.
+    /// Those the server computes, and does not tell this login how.
+    var columnsOfHiddenExpressions: [String] {
+        parts.ownColumns.filter { Self.isOn($0, "is_computed") && $0["computed_definition"] == nil }.compactMap { $0["name"] }
+    }
+
+    /// The same as `columnsToCopy` with their types, for a temporary table: that database has none of a user's types. A value of a user's own
+    /// class is its bytes. Sparse ones stay that, with their set, or a row could be too long for the server and the columns too many.
     var columnsOfRows: [String] {
         let taken = Set(columnsToCopy)
-        return parts.ownColumns.filter { taken.contains(Self.quoted($0["name"])) }.map { column in
+        return parts.ownColumns.filter { taken.contains(Self.quoted($0["name"])) || Self.isOn($0, "is_column_set") }.map { column in
             var plain = column
             if column["type_schema"] != nil || column["type_name"] == "sysname" { plain["type_name"] = column["base_name"] }
             (plain["type_schema"], plain["xml_collection"]) = (nil, nil)
             let isOwnClass = column["type_schema"] != nil && column["base_name"] == nil
-            return "\(Self.quoted(column["name"])) \(isOwnClass ? "varbinary(max)" : type(plain))" + (column["collation_name"].map { " COLLATE \($0)" } ?? "") + " NULL"
+            let end = Self.isOn(column, "is_column_set") ? " COLUMN_SET FOR ALL_SPARSE_COLUMNS" : Self.isOn(column, "is_sparse") ? " SPARSE NULL" : " NULL"
+            return "\(Self.quoted(column["name"])) \(isOwnClass ? "varbinary(max)" : type(plain))" + (column["collation_name"].map { " COLLATE \($0)" } ?? "") + end
         }
     }
 
@@ -404,6 +411,9 @@ struct SQLServerTableWriter {
         if parts.about["sees_all"] == "0" { notes.append("This login may not see all of this definition. Parts of it can be missing.") }
         for column in parts.ownColumns where Self.isOn(column, "type_is_hidden") {
             notes.append("The column \(column["name"] ?? "") has a type this login may not see. What is written is the type it is made from, if any.")
+        }
+        for name in columnsOfHiddenExpressions {
+            notes.append("Not written: that the column \(name) is computed, with an expression this login may not see.")
         }
         // A name the login may not see is NULL.
         for column in parts.ownColumns where column["encryption_type"] != nil && column["encryption_key"] == nil {

@@ -9,6 +9,10 @@ extension SQLServerConnection {
         let parts = try await parts(of: table)
         let writer = SQLServerTableWriter(parts)
         if writer.isExternal { throw DatabaseError(kind: .query, message: "\(parts.name) is an external table: its rows are somewhere else.") }
+        if let column = writer.columnsOfHiddenExpressions.first {
+            throw DatabaseError(
+                kind: .query, message: "\(column) is computed, and this login may not see how: the new table would have no values in it. Export the data only, or with a login that has VIEW DEFINITION on the table.")
+        }
         let sight = try await sight(of: parts)
         var script = try writer.aroundRows()
         var before = SQLServerScript()
@@ -80,7 +84,7 @@ extension SQLServerConnection {
         let name = Self.qualified(table.schema, table.name)
         let last = try await read(
             Self.finding(table) + """
-                select convert(nvarchar(40), i.last_value), convert(nvarchar(40), i.increment_value), convert(nvarchar(9), i.system_type_id),
+                select convert(nvarchar(40), \(Self.lastNumber(of: name))), convert(nvarchar(40), i.increment_value), convert(nvarchar(9), i.system_type_id),
                        convert(nvarchar(9), i.precision), convert(nvarchar(1), t.is_memory_optimized), i.name
                 from sys.identity_columns i join sys.tables t on t.object_id = i.object_id where i.object_id = @id
                 """
@@ -96,6 +100,17 @@ extension SQLServerConnection {
         guard there != "1" else { return end }
         return "GO\n\n-- The last number the original gave out is \(value), of a row that is gone. The server cannot set that for a memory-optimized table: "
             + "this one goes on after its last row.\n" + end
+    }
+
+    /// SQL for the last number a table's identity gave out, NULL if the first is to come. A table without rows can have been told where to
+    /// begin: the server then has no last number, but the next one.
+    private static func lastNumber(of table: String) -> String {
+        let name = SQLServerDriver.quoted(table, prefix: "N")
+        return """
+            (SELECT COALESCE(CONVERT(decimal(38, 0), last_value), CASE WHEN IDENT_CURRENT(\(name)) <> CONVERT(decimal(38, 0), seed_value)
+                THEN IDENT_CURRENT(\(name)) - CONVERT(decimal(38, 0), increment_value) END)
+            FROM sys.identity_columns WHERE object_id = OBJECT_ID(\(name)))
+            """
     }
 
     /// The least and the most a whole number of a type can be. The numbers of `sys.types.system_type_id`.
@@ -258,9 +273,8 @@ extension SQLServerConnection {
             if let increment = identity?["increment"] {
                 script.add("SET IDENTITY_INSERT \(name) OFF")
                 // Now, as rows can have come since the original was looked at.
-                let last = "(SELECT CONVERT(decimal(38, 0), last_value) FROM sys.identity_columns WHERE object_id = OBJECT_ID(\(SQLServerDriver.quoted(original, prefix: "N"))))"
                 script.add(String(Self.counting(
-                    on: name, from: last, by: increment, in: Self.range(type: identity?["system_type_id"], precision: identity?["precision"])).dropLast()))
+                    on: name, from: Self.lastNumber(of: original), by: increment, in: Self.range(type: identity?["system_type_id"], precision: identity?["precision"])).dropLast()))
             }
         }
         script.endBatch()
