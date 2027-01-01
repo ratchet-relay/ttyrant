@@ -23,6 +23,8 @@ private struct ViewServer: DatabaseDriver {
         var open = 0
         var connects = 0
         var failure: DatabaseError?
+        /// What the connection says of a new view.
+        var warning: String?
         var waits = false
         var canSetSchema = true
         var sessionSchema: String?
@@ -78,6 +80,9 @@ private struct ViewServer: DatabaseDriver {
         func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
             server.state.withLock { $0.explained.append(sql) }
             throw DatabaseError(kind: .query, message: "no plan")
+        }
+        func warning(creating object: CatalogObject) async throws -> String? {
+            server.state.withLock { $0.warning.map { "\(object.kind.rawValue) \(object.name): \($0)" } }
         }
         func close() async { server.state.withLock { $0.open -= 1 } }
     }
@@ -226,6 +231,38 @@ private struct ViewServer: DatabaseDriver {
         model.readIfNeeded()
         await waitFor { model.phase == .asking }
         #expect(model.canSave && model.isOutdated && model.sql == "REPLACE\nSELECT 2\nCHECKED\n;\n")
+    }
+
+    @Test func aNewViewAsksAboutAWarningAndAChangedOneDoesNot() async throws {
+        server.state.withLock { $0.warning = "reader@% reads it." }
+        let change = try model(editing(), text: "SELECT 2")
+        var saves = 0
+        change.confirm = { _, _ in
+            Issue.record("asked")
+            return false
+        }
+        change.onSaved = { _ in saves += 1 }
+        change.save()
+        await waitFor { saves == 1 }
+        server.state.withLock { $0.ran = [] }
+
+        let new = try model(ViewTab(), text: "select 1")
+        new.name = " fresh "
+        var (asked, closed) = ([String](), 0)
+        new.confirm = {
+            asked.append("\($0) \($1)")
+            // No, then yes.
+            return asked.count > 1
+        }
+        new.onClose = { closed += 1 }
+        new.onSaved = { _ in saves += 1 }
+        new.save()
+        await waitFor { asked.count == 1 && new.phase == .asking }
+        #expect(asked == ["Create “fresh”? view fresh: reader@% reads it."])
+        #expect(ran.isEmpty && closed == 0 && new.failure == nil)
+        new.save()
+        await waitFor { saves == 2 }
+        #expect(asked.count == 2 && closed == 1 && ran == ["CREATE VIEW shop.fresh AS\nselect 1\n;\n"])
     }
 
     /// The tab was moved to a connection it has not asked yet.

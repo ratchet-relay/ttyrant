@@ -2231,12 +2231,20 @@ struct MySQLRenameTests {
         let warning = try #require(try await connection.warning(creating: copy))
         #expect(warning.contains("left on the name left_copy") && warning.hasSuffix(": left_reader@%."))
         #expect(try await connection.warning(creating: CatalogObject(kind: .table, name: "left_other")) == nil)
+        // A view gets those of a table, which is true of them too.
+        var others = settings
+        (others["user"], others["password"]) = ("left_reader", "reads")
+        let view = CatalogObject(kind: .view, name: copy.name)
+        #expect(try await connection.warning(creating: view)?.contains("apply to this view: left_reader@%") == true)
+        try await run("create view left_copy as select * from left_over")
+        let viewer = try await driver.connect(others)
+        _ = try await viewer.run("select * from left_copy", rowLimit: 1)
+        await viewer.close()
+        try await run("drop view left_copy")
         // The warning is true: the copy can be read, and the original cannot.
         let script = try await connection.script(
             duplicating: CatalogObject(kind: .table, name: "left_over"), as: .init(name: copy.name, includesRows: true))
         for sql in [script.setup, script.create, script.finish] where !sql.isEmpty { try await run(sql) }
-        var others = settings
-        (others["user"], others["password"]) = ("left_reader", "reads")
         let reader = try await driver.connect(others)
         _ = try await reader.run("select * from left_copy", rowLimit: 1)
         await #expect(throws: DatabaseError.self) { try await reader.run("select * from left_over", rowLimit: 1) }

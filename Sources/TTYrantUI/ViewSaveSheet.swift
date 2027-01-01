@@ -51,6 +51,8 @@ final class ViewSaveModel {
     private var current: ViewDefinition?
     @ObservationIgnored private let store: ConnectionStore
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The question, and who gets to a new view.
+    @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Create") }
     @ObservationIgnored var onClose: () -> Void = {}
     /// It is saved: the tab as it is from now on.
     @ObservationIgnored var onSaved: (ViewTab) -> Void = { _ in }
@@ -178,6 +180,12 @@ final class ViewSaveModel {
                     connection, database: database, sql: sql, willSend: { self.phase = .running },
                     check: { connection in
                         if let current, try await connection.viewDefinition(of: view) != current { throw Outdated() }
+                        if self.isNew, let warning = try await connection.warning(creating: view) {
+                            let goesOn = await Confirm.fromTask {
+                                self.task?.isCancelled == false && self.confirm("Create “\(view.name)”?", warning)
+                            }
+                            guard goesOn else { throw CancellationError() }
+                        }
                         // Names in the query mean what they do in the tab.
                         if let schema = self.schema, self.driver.capabilities.canSetSchema { try await connection.setSchema(schema) }
                     })
@@ -226,6 +234,11 @@ final class ViewSaveModel {
     private func failed(_ error: any Error) async {
         // Canceled while connecting: the sheet is gone already.
         if phase == .connecting, Task.isCancelled { return }
+        // The user said no to a warning, and may choose another name.
+        if phase == .connecting, error is CancellationError {
+            phase = .asking
+            return
+        }
         if error is Outdated {
             phase = .reading
             return await read()
