@@ -87,6 +87,71 @@ import Testing
         #expect(Git.run(["ls-files", "--stage"], in: root) == index)
     }
 
+    /// A turn that comes to a repository partway through, with work in it
+    /// that is not committed, some of it changed again since the turn began.
+    @Test func workFromBeforeTheTurnIsInTheSnapshotOfARepositoryItComesToLater() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        for name in ["notes.md", "gone/old.txt", "both.txt", "removed.txt", "clean.txt"] { try write("start\n", name, in: root) }
+        try #require(Git.run(["add", "."], in: root) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: root) != nil)
+        try write("mine\n", "notes.md", in: root)
+        try write("mine\n", "todo.txt", in: root)
+        try write("mine\n", "both.txt", in: root)
+        try FileManager.default.removeItem(atPath: (root as NSString).appendingPathComponent("gone/old.txt"))
+        let index = Git.run(["ls-files", "--stage"], in: root)
+
+        Thread.sleep(forTimeInterval: 0.02)
+        let started = Date()
+        Thread.sleep(forTimeInterval: 0.02)
+        try write("turn\n", "both.txt", in: root)
+        try write("turn\n", "[new] file.txt", in: root)
+        try FileManager.default.removeItem(atPath: (root as NSString).appendingPathComponent("removed.txt"))
+
+        let arrival = try #require(GitSnapshot.arrival(in: root, since: started))
+        #expect(arrival.unsure.sorted() == ["[new] file.txt", "both.txt", "removed.txt"])
+        #expect(Git.run(["ls-files", "--stage"], in: root) == index)
+        var part = Agent.Turn.Part(root: root, before: arrival.before, unsure: arrival.unsure)
+        try write("turn\n", "clean.txt", in: root)
+        let after = try #require(GitSnapshot.take(in: root))
+        part.after = after
+        part.files = GitSnapshot.changes(from: part.before, to: after, in: root)
+        #expect(TurnRevert.states(of: part, running: false, later: []) == [
+            "[new] file.txt": .locked(.unsure), "both.txt": .locked(.unsure), "removed.txt": .locked(.unsure), "clean.txt": .ready,
+        ])
+
+        let all = part.files?.map(\.path) ?? []
+        #expect(TurnRevert.revert(all, in: part, later: []) == ["clean.txt"])
+        #expect(read("notes.md", in: root) == "mine\n")
+        #expect(read("todo.txt", in: root) == "mine\n")
+        #expect(read("both.txt", in: root) == "turn\n")
+        #expect(read("clean.txt", in: root) == "start\n")
+    }
+
+    /// Nothing in a folder made during the turn is older than the turn.
+    @Test func aRepositoryMadeDuringTheTurnIsMeasuredFromItsCommit() throws {
+        let started = Date()
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try write("turn\n", "a.txt", in: root)
+        let arrival = try #require(GitSnapshot.arrival(in: root, since: started))
+        #expect(arrival == GitSnapshot.Arrival(before: try #require(GitSnapshot.head(in: root)), unsure: []))
+    }
+
+    /// No commit yet: everything there is not committed.
+    @Test func aRepositoryWithNoCommitKeepsItsFilesToo() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try write("mine\n", "a.txt", in: root)
+        Thread.sleep(forTimeInterval: 0.02)
+        let started = Date()
+        Thread.sleep(forTimeInterval: 0.02)
+        try write("turn\n", "b.txt", in: root)
+        let arrival = try #require(GitSnapshot.arrival(in: root, since: started))
+        #expect(arrival.unsure == ["b.txt"])
+        #expect(GitSnapshot.changes(from: try #require(GitSnapshot.head(in: root)), to: arrival.before, in: root)?.map(\.path) == ["a.txt"])
+    }
+
     @Test func aFileChangedSinceTheTurnIsLockedAndLeftAlone() throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(atPath: root) }

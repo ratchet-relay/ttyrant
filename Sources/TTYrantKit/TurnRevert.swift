@@ -12,6 +12,9 @@ public enum TurnRevert {
         case tooLarge
         case snapshotGone
         case treeGone
+        /// Changed before the turn's first snapshot of its repository, so
+        /// what the user had in it is not known.
+        case unsure
         /// A later turn changed the file and still holds that change; named
         /// as the user would find it, such as "turn 5".
         case laterTurn(String)
@@ -25,6 +28,7 @@ public enum TurnRevert {
             case .tooLarge: "Too large to be in the turn's snapshots, so it cannot be put back"
             case .snapshotGone: "Git has pruned this turn's snapshots"
             case .treeGone: "Its working tree is gone"
+            case .unsure: "Changed before the turn's first snapshot here: reverting could lose work that was not committed"
             case .laterTurn(let turn): "Changed again in \(turn): revert it there first"
             case .changedSince:
                 reverted
@@ -59,6 +63,7 @@ public enum TurnRevert {
     public static func states(of part: Agent.Turn.Part, running: Bool, later: [Later]) -> [String: State] {
         let files = part.files ?? []
         let reverted = Set(part.reverted ?? [])
+        let unsure = Set(part.unsure ?? [])
         func all(_ lock: Lock) -> [String: State] {
             Dictionary(files.map { ($0.path, reverted.contains($0.path) ? .reverted(lock) : .locked(lock)) }) { first, _ in first }
         }
@@ -89,6 +94,7 @@ public enum TurnRevert {
             }
             let lock: Lock? =
                 if file.isTooLarge == true { .tooLarge }
+                else if unsure.contains(path) { .unsure }
                 else if let holder { .laterTurn(holder.name) }
                 else if movedFromAfter.contains(path) || movedFromBefore.contains(path) { .changedSince }
                 else { nil }

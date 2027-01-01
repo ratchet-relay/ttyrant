@@ -516,11 +516,14 @@ final class AgentStore {
                 guard let root = GitSnapshot.root(of: folder),
                     let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id })
                 else { return nil }
-                // A tree first come to now is measured from its commit: the
-                // write that brought the turn here may have landed already.
-                let before = known.snapshots.contains { $0.root == root } ? nil : GitSnapshot.head(in: root)
+                // The write that brought the turn here may have landed already.
+                let isKnown = known.snapshots.contains { $0.root == root }
+                let arrival = isKnown ? nil : GitSnapshot.arrival(in: root, since: known.started)
                 return { roster in
-                    if let before { roster.note(root: root, before: before, turn: turn.id, paneID: pane) }
+                    if let arrival {
+                        let unsure = arrival.unsure.isEmpty ? nil : arrival.unsure
+                        roster.note(root: root, before: arrival.before, unsure: unsure, turn: turn.id, paneID: pane)
+                    }
                     roster.touch(root: root, turn: turn.id, paneID: pane)
                     roster.work(in: root, turn: turn.id, paneID: pane)
                 }

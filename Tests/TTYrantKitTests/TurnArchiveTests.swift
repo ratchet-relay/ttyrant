@@ -53,7 +53,7 @@ import Testing
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 11)
+        #expect(raw?["version"] as? Int == 12)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -117,7 +117,7 @@ import Testing
     @Test func aVersion1FileIsUpgraded() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(TurnArchive.format.currentVersion == 11)
+        #expect(TurnArchive.format.currentVersion == 12)
         let url = dir.appendingPathComponent("s1.json")
         try Data(Self.version1.utf8).write(to: url)
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
@@ -128,7 +128,7 @@ import Testing
         #expect(saved.turns[0].parts.first?.reverted == nil)
         #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["version"] as? Int == 11)
+        #expect(object["version"] as? Int == 12)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
     }
 
@@ -241,6 +241,21 @@ import Testing
         #expect(saved.tickets?.first?.ticket == "o/r/12")
         #expect(saved.ticketQuestions?.map(\.plugin) == ["github", "jira"])
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 10)) == Data(Self.version10.utf8))
+    }
+
+    /// Version 11, as builds wrote it before a part could hold `unsure`:
+    /// frozen, never to be edited.
+    static let version11 = #"{"sessionID":"s1","turns":[{"id":1,"prompt":"p","reviewed":false,"snapshots":[{"before":"b1","root":"/r"}],"started":"2026-12-30T10:00:00Z","subagents":[],"toolCount":0,"tools":[],"touched":["/r"],"worktrees":[],"looked":true}],"version":11}"#
+
+    @Test func aVersion11FileIsUpgradedWithNoFileUnsure() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version11.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.turns.first?.parts.first?.before == "b1")
+        #expect(saved.turns.first?.parts.first?.unsure == nil)
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 11)) == Data(Self.version11.utf8))
     }
 
     @Test func theLatestWorktreeStaysLastWhenMerged() {

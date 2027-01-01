@@ -584,6 +584,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
             public var root: String
             /// The working tree as a git tree when the turn came to it.
             public var before: String
+            /// The files that had changed by then, maybe by the turn: in
+            /// `before` as committed, so they cannot be reverted. Nil when
+            /// there are none, and in turns saved before they were kept.
+            public var unsure: [String]?
             /// The working tree as last looked at: when the turn ended, or
             /// now and then while it ran.
             public var after: String?
@@ -593,9 +597,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
             /// Nil when none are, and in turns saved before they could be.
             public var reverted: [String]?
 
-            public init(root: String, before: String) {
+            public init(root: String, before: String, unsure: [String]? = nil) {
                 self.root = root
                 self.before = before
+                self.unsure = unsure
             }
         }
 
@@ -1437,11 +1442,11 @@ public struct AgentRoster: Equatable, Sendable {
 
     /// A working tree as it stood when a turn began, or when the turn came
     /// to it. Nothing changes when the turn already has it.
-    public mutating func note(root: String, before: String, turn: Int, paneID: String) {
+    public mutating func note(root: String, before: String, unsure: [String]? = nil, turn: Int, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         _ = change(turn: turn, of: agent) { turn in
             guard !turn.snapshots.contains(where: { $0.root == root }) else { return }
-            turn.snapshots.append(Agent.Turn.Part(root: root, before: before))
+            turn.snapshots.append(Agent.Turn.Part(root: root, before: before, unsure: unsure))
         }
     }
 
