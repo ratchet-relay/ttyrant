@@ -49,21 +49,24 @@ import TTYrantKit
         window.layoutIfNeeded()
         func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
         let scroll = try #require(window.contentView.flatMap(find))
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
-        func height(_ text: String) -> CGFloat {
-            NSAttributedString(string: text, attributes: [.font: font]).boundingRect(
-                with: NSSize(width: scroll.contentSize.width - 20, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
-        }
-        /// For the width there is now: scroll bars that stay in sight take some of it after the first layout.
-        var bottom: CGFloat { 10 + height(before) }
+        var bottom: CGFloat { 10 + Self.height(before, in: scroll) }
         func isShown() -> Bool {
             window.layoutIfNeeded()
             let visible = scroll.documentVisibleRect
-            return review.failure != nil && visible.minY <= bottom - height("x") && visible.maxY >= bottom
+            return review.failure != nil && visible.minY <= bottom - Self.height("x", in: scroll) && visible.maxY >= bottom
         }
         review.run()
         await waitUntil(isShown)
         #expect(isShown(), "\(scroll.documentVisibleRect), and the mark ends at \(bottom)")
+    }
+
+    /// How high the dialog's text is at the width it is laid out at. The scroll view can be narrower than that:
+    /// when a scroll bar appears late, SwiftUI may leave the text as it was.
+    private static func height(_ text: String, in scroll: NSScrollView) -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        let width = (scroll.documentView?.frame.width ?? 0) - 20
+        return NSAttributedString(string: text, attributes: [.font: font]).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
     }
 
     /// A scroll bar that appears after the first scroll takes some of the width, and the lines before the mark wrap again.
@@ -117,11 +120,9 @@ import TTYrantKit
         var nope: NSRange { (sql as NSString).range(of: "nope") }
         var mark: NSRange?
 
-        /// Where the mark ends at the width there is now.
+        /// Where the mark ends as the text is laid out now.
         func bottom(in scroll: NSScrollView) -> CGFloat {
-            let font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
-            return 10 + NSAttributedString(string: (sql as NSString).substring(to: NSMaxRange(nope)), attributes: [.font: font]).boundingRect(
-                with: NSSize(width: scroll.contentSize.width - 20, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
+            10 + CodeTextTests.height((sql as NSString).substring(to: NSMaxRange(nope)), in: scroll)
         }
 
         func isShown(in scroll: NSScrollView) -> Bool {
