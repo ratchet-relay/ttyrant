@@ -149,10 +149,20 @@ final class ConnectionStore {
     @ObservationIgnored private var attempts: [String: Int] = [:]
     /// What `connect` is doing for each, to stop when that is not wanted any more.
     @ObservationIgnored private var connecting: [String: Task<Void, Never>] = [:]
-    /// The latest reread of each catalog, by connection id, then database.
-    @ObservationIgnored private var rereads: [String: [String: Int]] = [:]
-    /// The latest reread of each connection's list of databases.
-    @ObservationIgnored private var listRereads: [String: Int] = [:]
+    /// A reread under way. There is one at a time: on a slow server more of
+    /// them only make each other slower.
+    private struct Reread {
+        /// Tells it from a later one, when it was given up on meanwhile.
+        let number: Int
+        /// Something may have changed since it began: another read follows.
+        var isAskedAgain = false
+        /// What the panel shows is newer than what it will find.
+        var isOutdated = false
+    }
+    /// That of each catalog, by connection id, then database.
+    private var rereads: [String: [String: Reread]] = [:]
+    /// That of each connection's list of databases.
+    private var listRereads: [String: Reread] = [:]
     @ObservationIgnored private var lastReread = 0
 
     /// Open query-tab connections, by saved connection id, then database
@@ -325,6 +335,7 @@ final class ConnectionStore {
         guard let connection = saved.connection(id), let driver = driver(of: connection) else { return }
         let attempt = (attempts[id] ?? 0) + 1
         attempts[id] = attempt
+        forgetRereads(id)
         catalogs[id] = nil
         states[id] = .connecting
         connecting[id]?.cancel()
@@ -525,7 +536,7 @@ final class ConnectionStore {
             await opened.close()
             throw error
         }
-        reread(id, database: database) { opened }
+        reread(id, database: database, on: opened)
     }
 
     /// Makes a database, then lists the server's again. Returns its name as
@@ -604,7 +615,7 @@ final class ConnectionStore {
             return
         }
         // A list being read since before the change does not know of it.
-        listRereads[id] = nil
+        listRereads[id]?.isOutdated = true
         // Not read, as when a late cancel stopped that instead of the
         // statement: what is known, with the change made to it.
         var listed = databases ?? known.filter { $0 != dropped }
@@ -746,7 +757,7 @@ final class ConnectionStore {
             throw error
         }
         show(copy.name, of: table, id, database: database)
-        reread(id, database: database) { opened }
+        reread(id, database: database, on: opened)
     }
 
     /// Takes a copy away again, on a new connection if its own is gone. Not
@@ -791,10 +802,7 @@ final class ConnectionStore {
     /// keeps what it shows until the new one is there.
     func reread(_ id: String, database: String?) {
         guard case .loaded? = catalog(id, database: database) else { return loadCatalog(id, database: database) }
-        reread(id, database: database) { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try await open(id, database: database)
-        }
+        reread(id, database: database, on: nil)
     }
 
     /// Reads again what some SQL changed, as far as the panel has it. A
@@ -811,11 +819,7 @@ final class ConnectionStore {
     /// One still being read is read again too: it may have been asked for
     /// before the change.
     private func rereadKnown(_ id: String, key: String) {
-        let database = key == Self.onlyDatabase ? nil : key
-        reread(id, database: database) { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try await open(id, database: database)
-        }
+        reread(id, database: key == Self.onlyDatabase ? nil : key, on: nil)
     }
 
     /// Reads the server's list of databases again, and forgets the catalogs
@@ -824,54 +828,114 @@ final class ConnectionStore {
         guard case .connected(_, .some, _) = state(id), let connection = saved.connection(id),
             let driver = driver(of: connection)
         else { return }
-        let attempt = attempts[id]
+        guard listRereads[id] == nil else {
+            listRereads[id]?.isAskedAgain = true
+            return
+        }
         lastReread += 1
-        let reread = lastReread
-        listRereads[id] = reread
+        let number = lastReread
+        listRereads[id] = Reread(number: number)
         Task { [weak self] in
-            let state: State
-            do {
-                guard let settings = try await self?.settings(for: id) else { return }
-                let opened = try await Self.connectToBrowse(driver, settings)
-                let databases = try? await opened.databases()
-                await opened.close()
-                // Not allowed to list them: what is shown is as good as it gets.
-                guard let databases else { return }
-                state = .connected(summary: opened.summary, databases: databases, current: opened.database)
-            } catch {
-                state = .failed(Self.describe(error))
-            }
-            guard let self, self.attempts[id] == attempt, self.listRereads[id] == reread else { return }
-            self.states[id] = state
-            if case .connected(_, let databases?, _) = state {
-                self.catalogs[id] = self.catalogs[id]?.filter { databases.contains($0.key) }
+            while true {
+                let state: State?
+                do {
+                    guard let settings = try await self?.settings(for: id) else {
+                        if self?.listRereads[id]?.number == number { self?.listRereads[id] = nil }
+                        return
+                    }
+                    let opened = try await Self.connectToBrowse(driver, settings)
+                    let databases = try? await opened.databases()
+                    await opened.close()
+                    // Not allowed to list them: what is shown is as good as it gets.
+                    state = databases.map { .connected(summary: opened.summary, databases: $0, current: opened.database) }
+                } catch {
+                    state = .failed(Self.describe(error))
+                }
+                guard let self, let reread = self.listRereads[id], reread.number == number else { return }
+                var isFailed = false
+                if case .failed = state { isFailed = true }
+                // One that failed says nothing yet when it is tried again.
+                if let state, !reread.isOutdated, !(isFailed && reread.isAskedAgain) {
+                    self.states[id] = state
+                    if case .connected(_, let databases?, _) = state {
+                        self.catalogs[id] = self.catalogs[id]?.filter { databases.contains($0.key) }
+                    }
+                }
+                guard reread.isAskedAgain else {
+                    self.listRereads[id] = nil
+                    return
+                }
+                self.listRereads[id] = Reread(number: number)
             }
         }
     }
 
-    private func reread(
-        _ id: String, database: String?, on connection: @escaping @MainActor () async throws -> any DatabaseConnection
-    ) {
+    /// Whether what the panel shows of a database is being read again.
+    func isRereading(_ id: String, database: String?) -> Bool {
+        rereads[id]?[database ?? Self.onlyDatabase] != nil
+    }
+
+    /// Whether a connection's list of databases is being read again.
+    func isRereadingList(_ id: String) -> Bool { listRereads[id] != nil }
+
+    /// What they find is not shown any more, and the next does not wait for them.
+    private func forgetRereads(_ id: String) {
+        rereads[id] = nil
+        listRereads[id] = nil
+    }
+
+    /// `opened` is the connection that just changed the database, if the panel
+    /// did that itself: it is read on that one, which is closed either way.
+    private func reread(_ id: String, database: String?, on opened: (any DatabaseConnection)?) {
         noteChange(id, database: database)
-        guard saved.connection(id).flatMap(driver)?.capabilities.hasCatalog != false else { return }
-        let attempt = attempts[id]
         let key = database ?? Self.onlyDatabase
-        lastReread += 1
-        let reread = lastReread
-        rereads[id, default: [:]][key] = reread
-        Task { [weak self] in
-            let catalog: Catalog
-            do {
-                catalog = .loaded(try await Self.readCatalog(try await connection()))
-            } catch {
-                catalog = .failed(Self.describe(error))
+        let isUnderWay = rereads[id]?[key] != nil
+        guard !isUnderWay, catalogs[id]?[key] != nil,
+            saved.connection(id).flatMap(driver)?.capabilities.hasCatalog != false
+        else {
+            if isUnderWay { rereads[id]?[key]?.isAskedAgain = true }
+            if let opened {
+                // The panel may show the change already: do not take it back.
+                if isUnderWay { rereads[id]?[key]?.isOutdated = true }
+                Task { await opened.close() }
             }
-            // Not when it was turned off, or closed, since, nor when a later
-            // reread is on its way: that one knows more.
-            guard let self, self.attempts[id] == attempt, self.rereads[id]?[key] == reread,
-                self.catalogs[id]?[key] != nil
-            else { return }
-            self.catalogs[id, default: [:]][key] = catalog
+            return
+        }
+        lastReread += 1
+        let number = lastReread
+        rereads[id, default: [:]][key] = Reread(number: number)
+        Task { [weak self] in
+            var changed = opened
+            while true {
+                let catalog: Catalog
+                var isFailed = false
+                do {
+                    let connection: any DatabaseConnection
+                    if let opened = changed {
+                        connection = opened
+                        changed = nil
+                    } else {
+                        guard let opened = try await self?.open(id, database: database) else { return }
+                        connection = opened
+                    }
+                    catalog = .loaded(try await Self.readCatalog(connection))
+                } catch {
+                    catalog = .failed(Self.describe(error))
+                    isFailed = true
+                }
+                // Not when it was turned off since.
+                guard let self, let reread = self.rereads[id]?[key], reread.number == number else { return }
+                let isShown = self.catalogs[id]?[key] != nil
+                // One that failed says nothing yet when it is tried again.
+                if isShown, !reread.isOutdated, !(isFailed && reread.isAskedAgain) {
+                    self.catalogs[id, default: [:]][key] = catalog
+                }
+                guard isShown, reread.isAskedAgain else {
+                    self.rereads[id]?[key] = nil
+                    return
+                }
+                self.rereads[id]?[key] = Reread(number: number)
+            }
         }
     }
 
@@ -916,6 +980,7 @@ final class ConnectionStore {
     /// Forgets a database's catalog, and has the tabs on it let go of it.
     func closeDatabase(_ id: String, _ database: String?) {
         catalogs[id]?[database ?? Self.onlyDatabase] = nil
+        rereads[id]?[database ?? Self.onlyDatabase] = nil
         dropUsers(id, database: database)
     }
 
@@ -931,6 +996,7 @@ final class ConnectionStore {
     /// of their connections. A tab connects again when it next runs.
     func disconnect(_ id: String) {
         attempts[id] = (attempts[id] ?? 0) + 1
+        forgetRereads(id)
         connecting.removeValue(forKey: id)?.cancel()
         states[id] = nil
         catalogs[id] = nil

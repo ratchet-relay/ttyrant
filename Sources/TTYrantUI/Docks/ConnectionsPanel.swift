@@ -614,6 +614,10 @@ private struct ConnectionRow: View {
                         .foregroundStyle(Color.part(.faintText, on: surface))
                         .help("This build of TTYrant has no driver for “\(connection.driver)”.")
                 }
+                // A server without databases has no other row to show it on.
+                if model.store.isRereadingList(connection.id) || model.store.isRereading(connection.id, database: nil) {
+                    RefreshSpinner()
+                }
             }
             .opens(row, in: model, minHeight: 26)
             if driver != nil, isHovered {
@@ -697,6 +701,7 @@ private struct DatabaseRow: View {
                     .truncationMode(.tail)
                     .foregroundStyle(Color.part(.text, on: surface))
                 Spacer(minLength: 4)
+                if model.store.isRereading(connection, database: database) { RefreshSpinner() }
             }
             .opens(row, in: model)
             if isHovered {
@@ -721,6 +726,25 @@ private struct DatabaseRow: View {
         .simultaneousGesture(TapGesture().onEnded { model.visit(path) })
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .treeElement(row, in: model) { model.onOpenQuery(connection, database, nil) }
+    }
+}
+
+/// Says that what shows is being read again. Most servers are done before it
+/// would be seen, so it waits a moment and does not flicker.
+private struct RefreshSpinner: View {
+    @State private var isLate = false
+
+    var body: some View {
+        ProgressView()
+            .controlSize(.mini)
+            .opacity(isLate ? 1 : 0)
+            .help("Refreshing")
+            .accessibilityLabel("Refreshing")
+            .accessibilityHidden(!isLate)
+            .task {
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { isLate = true }
+            }
     }
 }
 

@@ -115,6 +115,8 @@ private final class TableServer: Sendable {
         var reads: [String: Int] = [:]
         /// Reading a catalog waits while this is so.
         var isHeld = false
+        /// How many of those that wait go on all the same.
+        var letsThrough = 0
         var isDown = false
     }
     let state = OSAllocatedUnfairLock(initialState: State())
@@ -187,7 +189,12 @@ private struct TableDriver: DatabaseDriver {
                 return state.databases[name]
             }
             guard let tables else { throw DatabaseError(kind: .query, message: "no database \(name)") }
-            while driver.server.state.withLock({ $0.isHeld }) { try? await Task.sleep(for: .milliseconds(5)) }
+            while driver.server.state.withLock({ state in
+                guard state.isHeld else { return false }
+                guard state.letsThrough > 0 else { return true }
+                state.letsThrough -= 1
+                return false
+            }) { try? await Task.sleep(for: .milliseconds(5)) }
             let nodes = tables.map { CatalogNode(name: $0, kind: "table") }
             return driver.hasSchemas ? [CatalogNode(name: "public", kind: "schema", children: nodes)] : nodes
         }
@@ -368,5 +375,70 @@ private struct TableDriver: DatabaseDriver {
         server.state.withLock { $0.isDown = true }
         store.refresh("s")
         await waitFor { store.state("s") == .failed("down") }
+    }
+
+    /// However often it is asked for, one read runs at a time. What it finds
+    /// shows when it is done, and one more finds what changed meanwhile.
+    @Test func refreshingAgainKeepsTheReadUnderWay() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["first"], true) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        #expect(store.isRereading("s", database: "app") && !store.isRereading("s", database: "other"))
+        server.state.withLock { $0.databases["app"] = ["second"] }
+        for _ in 0..<5 { store.reread("s", database: "app") }
+        await pause()
+        #expect(reads("app") == 2 && tables(store, "app") == ["orders"])
+
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["second"] && !store.isRereading("s", database: "app") }
+        await pause()
+        #expect(reads("app") == 3)
+    }
+
+    /// The one under way is shown even while the next is being read.
+    @Test func aSlowReadIsShownBeforeTheNextIsDone() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["first"], true) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        store.reread("s", database: "app")
+        server.state.withLock { ($0.databases["app"], $0.letsThrough) = (["second"], 1) }
+        await waitFor { reads("app") == 3 }
+        #expect(tables(store, "app") == ["first"] && store.isRereading("s", database: "app"))
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["second"] }
+    }
+
+    /// A read from before the panel's own change does not take that back.
+    @Test func aReadFromBeforeAChangeIsNotShown() async throws {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["stale"], true) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        try await store.change("s", database: "app", sql: "create table lines")
+        server.state.withLock { $0.letsThrough = 1 }
+        await waitFor { reads("app") == 3 }
+        #expect(tables(store, "app") == ["orders"])
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["stale", "lines"] }
+    }
+
+    /// Turned off and on again, it does not wait for a read that hangs.
+    @Test func connectingAgainGivesUpOnARead() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { $0.isHeld = true }
+        store.refresh("s")
+        await waitFor { reads("app") == 2 }
+        store.disconnect("s")
+        #expect(!store.isRereading("s", database: "app") && !store.isRereadingList("s"))
+        store.connect("s")
+        await waitFor { databases(store) != nil }
+        store.loadCatalog("s", database: "app")
+        await waitFor { reads("app") == 3 }
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["new"], false) }
+        await waitFor { tables(store, "app") != nil }
+        store.reread("s", database: "app")
+        await waitFor { tables(store, "app") == ["new"] && !store.isRereading("s", database: "app") }
     }
 }
