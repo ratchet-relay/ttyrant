@@ -239,9 +239,16 @@ final class AgentStore {
     @ObservationIgnored private var contextReaders: [String: ContextReader] = [:]
     /// Each pane's latest read of its transcript, which the next waits for.
     @ObservationIgnored private var usageReads: [String: Task<Void, Never>] = [:]
-    /// Each pane's git snapshots, one after another, so a turn's end is never
-    /// taken before its start.
-    @ObservationIgnored private var snapshots: [String: Task<Void, Never>] = [:]
+    /// An agent's git snapshots, one after another, so a turn's end is never
+    /// taken before its start. Those still to come when it goes are for it,
+    /// not for the next agent in its pane.
+    @MainActor private final class SnapshotQueue {
+        var latest: Task<Void, Never>?
+        /// The roster with the agent as it went; nil while it is there.
+        var left: AgentRoster?
+    }
+    /// The queue of each pane's agent.
+    @ObservationIgnored private var snapshots: [String: SnapshotQueue] = [:]
     /// When a running turn's changes were last looked at, by pane.
     @ObservationIgnored private var snapshotAsked: [String: Date] = [:]
     /// The folders the running turn has been seen working in, by pane, so
@@ -331,8 +338,6 @@ final class AgentStore {
         guard knowsPanes else { return }
         let known = Set(roster.paneOrder)
         guard roster.agents.contains(where: { !known.contains($0.paneID) }) else { return }
-        // Only what the roster has is saved.
-        if saving != nil { saveNow() }
         change { roster in
             for agent in roster.agents where !known.contains(agent.paneID) { roster.remove(paneID: agent.paneID) }
         }
@@ -512,9 +517,9 @@ final class AgentStore {
             folders.append((path as NSString).deletingLastPathComponent)
         }
         for folder in folders where seenFolders[pane, default: []].insert(folder).inserted {
-            enqueueSnapshot(pane: pane) { [weak self] in
+            enqueueSnapshot(pane: pane) { agent in
                 guard let root = GitSnapshot.root(of: folder),
-                    let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id })
+                    let known = await agent()?.turns.first(where: { $0.id == turn.id })
                 else { return nil }
                 // A tree first come to now is measured from its commit: the
                 // write that brought the turn here may have landed already.
@@ -535,8 +540,8 @@ final class AgentStore {
                 commands[pane]?.removeFirst(count - Self.commandLimit)
             }
             let publishing = publishCommands
-            enqueueSnapshot(pane: pane) { [weak self] in
-                guard let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id }) else { return nil }
+            enqueueSnapshot(pane: pane) { agent in
+                guard let known = await agent()?.turns.first(where: { $0.id == turn.id }) else { return nil }
                 let named = known.snapshots.map(\.root).filter { !known.touched.contains($0) && GitSnapshot.names($0, in: input) }
                 let published = known.snapshots.map(\.root).filter {
                     GitSnapshot.publishes(from: $0, in: input, commands: publishing)
@@ -609,7 +614,7 @@ final class AgentStore {
         let session = agent.sessionID
         // A tree of a subagent's own is not where the session works.
         let own = event.subagentID == nil ? nil : event.directory
-        enqueueSnapshot(pane: pane) { [folders, moved] in
+        enqueueSnapshot(pane: pane) { [folders, moved] _ in
             let repository = moved.flatMap(GitSnapshot.repository)
             let ownRoot = own.flatMap(GitSnapshot.root)
             let trees = folders.compactMap(GitSnapshot.root).filter { $0 != ownRoot && GitSnapshot.isLinked($0) }
@@ -634,7 +639,7 @@ final class AgentStore {
         commands[pane] = []
         // The agent's own tree first, and alone: its first edit may come
         // in moments, and the turn's start must be taken before it.
-        enqueueSnapshot(pane: pane) {
+        enqueueSnapshot(pane: pane) { _ in
             let clock = ContinuousClock.now
             guard let here = directory.flatMap(GitSnapshot.root), let before = GitSnapshot.take(in: here) else { return nil }
             Self.log("start", pane: pane, trees: 1, since: clock)
@@ -646,7 +651,7 @@ final class AgentStore {
         }
         // Then every other tree the agent may come to: its repositories'
         // other worktrees, and those it worked in before.
-        enqueueSnapshot(pane: pane) {
+        enqueueSnapshot(pane: pane) { _ in
             let clock = ContinuousClock.now
             let here = directory.flatMap(GitSnapshot.root)
             var roots = [here].compactMap { $0 }
@@ -689,9 +694,9 @@ final class AgentStore {
     private func enqueueChanges(pane: String, turn: Int) {
         let commands = self.commands[pane] ?? []
         let publishing = publishCommands
-        enqueueSnapshot(pane: pane) { [weak self] in
+        enqueueSnapshot(pane: pane) { agent in
             // The turn's parts are known by now: the snapshots run in order.
-            guard let started = await self?.roster[pane].flatMap({ agent in
+            guard let started = await agent().flatMap({ agent in
                 (agent.turns + agent.clearedTurns).first { $0.id == turn }
             }) else { return nil }
             var parts = started.parts
@@ -756,20 +761,26 @@ final class AgentStore {
     }
 
     /// Runs `work` off the main thread after the pane's earlier snapshots,
-    /// then applies what it gives to the roster.
+    /// then applies what it gives to the roster. `work` is given a way to ask
+    /// for the agent as it is by then, also once it has left the roster.
     private func enqueueSnapshot(
-        pane: String, _ work: @escaping @Sendable () async -> (@Sendable (inout AgentRoster) -> Void)?
+        pane: String,
+        _ work: @escaping @Sendable (_ agent: @Sendable () async -> Agent?) async -> (@Sendable (inout AgentRoster) -> Void)?
     ) {
-        let previous = snapshots[pane]
-        snapshots[pane] = Task.detached(priority: .utility) { [weak self] in
+        let queue = snapshots[pane] ?? SnapshotQueue()
+        snapshots[pane] = queue
+        let previous = queue.latest
+        queue.latest = Task.detached(priority: .utility) { [weak self] in
             await previous?.value
-            guard let apply = await work() else { return }
-            await self?.applySnapshot(apply)
+            guard let apply = await work({ [weak self] in await self?.agent(in: pane, of: queue) }) else { return }
+            await self?.applySnapshot(apply, of: queue)
         }
     }
 
-    private func applySnapshot(_ apply: (inout AgentRoster) -> Void) {
-        change(apply)
+    private func agent(in pane: String, of queue: SnapshotQueue) -> Agent? { (queue.left ?? roster)[pane] }
+
+    private func applySnapshot(_ apply: (inout AgentRoster) -> Void, of queue: SnapshotQueue) {
+        if queue.left == nil { change(apply) } else { apply(&queue.left!) }
     }
 
     /// Reads the transcript for the model and how full the context is, which
@@ -1403,6 +1414,7 @@ final class AgentStore {
                 }
             }
         }
+        for agent in before.agents where changed[agent.paneID] == nil { saveLast(of: agent, in: before) }
         for pane in lastDirectory.keys where changed[pane] == nil { lastDirectory[pane] = nil }
         for pane in lastWritten.keys where changed[pane] == nil { lastWritten[pane] = nil }
         for pane in restored.keys where changed[pane] == nil { restored[pane] = nil }
@@ -1479,10 +1491,10 @@ final class AgentStore {
         }
         guard let archive else { return }
         let agents = unsaved.compactMap { roster[$0] }
-        let archives = agents.flatMap(Self.archives)
-        let moved = movedPulls
         unsaved = []
         guard !agents.isEmpty else { return }
+        let archives = agents.flatMap(Self.archives)
+        let moved = movedPulls
         let write: @Sendable () -> Void = {
             for saved in archives {
                 do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(saved.sessionID): \(error)") }
@@ -1490,6 +1502,53 @@ final class AgentStore {
             for agent in agents { Self.saveTurnless(of: agent, moved: moved, in: archive) }
         }
         if synchronously { Self.archiveQueue.sync(execute: write) } else { Self.archiveQueue.async(execute: write) }
+    }
+
+    /// Saves an agent that has just left the roster, and then what git still
+    /// has to say of its last turn. Claude can be gone moments after a turn's
+    /// end, or in the middle of one.
+    private func saveLast(of agent: Agent, in before: AgentRoster) {
+        let pane = agent.paneID
+        let isUnsaved = unsaved.remove(pane) != nil
+        guard let archive else { return }
+        var left = before
+        let running = agent.turns.last.flatMap { $0.isRunning ? $0.id : nil }
+        if let running {
+            left.apply(AgentEvent(paneID: pane, name: "Interrupt"))
+            enqueueChanges(pane: pane, turn: running)
+        }
+        guard let last = left[pane] else { return }
+        if isUnsaved || running != nil {
+            let moved = movedPulls
+            Self.archiveQueue.async { Self.saveMerged(last, moved: moved, in: archive) }
+        }
+        guard let queue = snapshots[pane], let looks = queue.latest else { return }
+        queue.left = left
+        Task { [weak self] in
+            await looks.value
+            guard let looked = queue.left?[pane] else { return }
+            self?.saveChanges(of: looked, since: last, in: archive)
+        }
+    }
+
+    /// Adds to the saved sessions what git said of them after `last` was
+    /// saved. One may have been resumed since, and have new turns: those stay,
+    /// in the file and in the agent that has it now.
+    private func saveChanges(of looked: Agent, since last: Agent, in archive: URL) {
+        for session in looked.sessions(changedSince: last) {
+            Self.archiveQueue.async { [weak self] in
+                guard let was = TurnArchive.load(sessionID: session, from: archive) else { return }
+                var saved = was
+                saved.note(changesOf: looked, since: last)
+                if saved != was {
+                    do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(session): \(error)") }
+                }
+                // After the file, so that an agent given its turns from before has them by now.
+                Task { @MainActor in
+                    self?.change { $0.note(changesOf: looked, since: last, session: session) }
+                }
+            }
+        }
     }
 
     /// An agent's turns by the session they were asked in.
@@ -1508,6 +1567,24 @@ final class AgentStore {
                 }, tickets: agent.sessionTickets[session],
                 worktrees: details.flatMap { $0.worktrees.isEmpty ? nil : $0.worktrees })
         }
+    }
+
+    /// Saves all there is of an agent that is gone, added to what is in its
+    /// sessions' files: one just resumed may not have its turns back yet.
+    private nonisolated static func saveMerged(_ agent: Agent, moved: [String: String], in archive: URL) {
+        for var saved in archives(of: agent) {
+            let session = saved.sessionID
+            if var was = TurnArchive.load(sessionID: session, from: archive) {
+                was.follow(movedPullRequests: moved)
+                was.merge(turnsOf: agent)
+                was.merge(
+                    details: agent.sessionDetails[session], pullRequests: agent.sessionPullRequests[session] ?? [],
+                    tickets: agent.sessionTickets[session], transcriptPath: agent.transcripts[session])
+                saved = was
+            }
+            do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(session): \(error)") }
+        }
+        saveTurnless(of: agent, moved: moved, in: archive)
     }
 
     /// Saves what is known of an agent's sessions that have no turns, as

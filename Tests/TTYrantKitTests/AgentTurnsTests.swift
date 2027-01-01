@@ -183,6 +183,48 @@ import Testing
         #expect(roster.removeFinishedTurns().isEmpty)
     }
 
+    /// What git says of a turn once its agent is gone, for whoever has the session by then: it leaves what the user
+    /// did meanwhile, and is there when cleared turns come back.
+    @Test func changesFoundLateReachTheTurnWhereverItIs() throws {
+        let start = Date(timeIntervalSince1970: 1000)
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","session_id":"a"}"#), at: start)
+        for root in ["/x", "/y"] {
+            roster.note(root: root, before: "b", turn: 1, paneID: "p")
+            roster.touch(root: root, turn: 1, paneID: "p")
+        }
+        roster.apply(try event(#"{"hook_event_name":"Stop","session_id":"a"}"#), at: start + 5)
+        let last = try #require(roster["p"])
+        var late = roster
+        for root in ["/x", "/y"] {
+            late.note(after: "c", files: [.init(path: "f", added: 1, deleted: 0)], root: root, turn: 1, paneID: "p")
+        }
+        late.note(worktree: "/y", session: "a", paneID: "p")
+        let looked = try #require(late["p"])
+        #expect(looked.sessions(changedSince: last) == ["a"] && last.sessions(changedSince: last) == [])
+
+        // The user reverted a file in the meantime, in the agent and in the file.
+        roster.set(reverted: ["f"], root: "/x", turn: 1, paneID: "p")
+        var saved = TurnArchive(sessionID: "a", transcriptPath: nil, turns: try #require(roster["p"]).turns)
+        saved.note(changesOf: looked, since: last)
+        #expect(saved.turns[0].snapshots.map(\.reverted) == [["f"], nil] && saved.turns[0].snapshots.map(\.after) == ["c", "c"])
+        #expect(saved.worktrees == ["/y"])
+
+        roster.removeFinishedTurns(paneID: "p")
+        roster.note(changesOf: looked, since: last, session: "a")
+        roster.undoClearingTurns(paneID: "p")
+        #expect(roster["p"]?.turns == saved.turns)
+        #expect(roster["p"]?.worktrees == ["/y"])
+    }
+
+    /// A tree found late does not come after one the session has gone to since.
+    @Test func aWorktreeFoundLateIsNotTheLatestOnceTheSessionHasMovedOn() {
+        func merged(_ own: [String]) -> [String] { Agent.SessionDetails.worktrees(own, late: ["a", "b"], since: ["a"]) }
+        #expect(merged(["a"]) == ["a", "b"])
+        #expect(merged(["a", "c"]) == ["b", "a", "c"])
+        #expect(merged([]) == ["a", "b"])
+    }
+
     @Test func clearedTurnsComeBackAsTheyWere() throws {
         var roster = AgentRoster()
         for prompt in ["one", "two"] {
