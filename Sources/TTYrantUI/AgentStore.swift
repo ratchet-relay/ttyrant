@@ -882,7 +882,6 @@ final class AgentStore {
             show(nil, pane: pane)
             return
         }
-        let worktrees = agent.worktrees
         if !now, let asked = gitAsked[pane], date.timeIntervalSince(asked) < 15 { return }
         guard !gitLoading.contains(pane) else { return }
         gitAsked[pane] = date
@@ -890,7 +889,7 @@ final class AgentStore {
         let known = git[pane]
         let asked = Date()
         Task.detached(priority: .utility) { [weak self] in
-            let place = worktrees.last(where: GitSnapshot.isLinked) ?? directory
+            let place = agent.currentWorktree ?? directory
             var loaded = GitStatus.load(directory: place).map(AgentGit.init)
             if let facts = loaded {
                 loaded?.progress = BranchProgress.load(in: facts.root)

@@ -517,6 +517,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public internal(set) var sessionDetails: [String: SessionDetails] = [:]
     /// The linked working trees the current session worked in, the latest last.
     public var worktrees: [String] { sessionDetails[sessionID ?? ""]?.worktrees ?? [] }
+    /// The latest of them that is still there. Claude often works in one by
+    /// its path, and its own directory never changes. Reads the disk.
+    public var currentWorktree: String? { worktrees.last(where: GitSnapshot.isLinked) }
     /// The sessions its pane still shows: its own, and those before a
     /// `/clear` with turns left.
     public var heldSessions: Set<String> {

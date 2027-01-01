@@ -2689,11 +2689,23 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// and where git is asked.
     var activeWorkingDirectory: String? { layout.selected.flatMap { workingDirectory(of: $0.activePane) } }
 
-    /// Where a pane's work happens: its agent's directory when
+    /// Where a pane's work happens: the linked working tree its agent works
+    /// in, as the Agents panel has it, else the directory its program is in.
+    func workingDirectory(of id: PaneID) -> String? {
+        let directory = programDirectory(of: id)
+        guard (panes[id] as? TerminalPane)?.hasForegroundJob == true,
+            let tree = app?.agents.roster[id.rawValue.uuidString]?.currentWorktree
+        else { return directory }
+        // A folder inside the tree says more than its top.
+        if let directory, GitMonitor.isInWorkingTree(directory, root: tree) { return directory }
+        return tree
+    }
+
+    /// The directory a pane's program is in: its agent's when
     /// Claude runs there and is in a repository (it may have gone into
     /// another working tree while the shell stayed put), else the shell's.
     /// With the shell at its prompt, an agent is one left in the background.
-    func workingDirectory(of id: PaneID) -> String? {
+    func programDirectory(of id: PaneID) -> String? {
         if let agent = app?.agents.roster[id.rawValue.uuidString]?.directory,
             (panes[id] as? TerminalPane)?.hasForegroundJob == true, Self.isInRepository(agent)
         {
@@ -2712,12 +2724,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return false
     }
 
-    /// The window's panes that are in a working tree of the repository on
+    /// The window's panes that work in a working tree of the repository on
     /// show, in the order the workspaces and tabs have them.
-    private func panes(inWorktree path: String) -> [PaneID] {
+    private func panes(inWorktree path: String) -> [PaneID] { panes(inWorktree: path, by: workingDirectory) }
+
+    private func panes(inWorktree path: String, by place: (PaneID) -> String?) -> [PaneID] {
         let paths = git.status?.worktrees.map(\.path) ?? [path]
         return layout.panes.filter { id in
-            guard let directory = workingDirectory(of: id) else { return false }
+            guard let directory = place(id) else { return false }
             return GitWorktree.path(holding: directory, among: paths) == path
         }
     }
@@ -3212,8 +3226,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// False, with the reason shown, while a pane of the window is in the
     /// working tree: its shell would be left in a directory that is gone.
+    /// An agent that only worked there from elsewhere is not in it.
     private func worktreeIsEmpty(_ worktree: GitWorktree) -> Bool {
-        let inside = panes(inWorktree: worktree.path).count
+        let inside = panes(inWorktree: worktree.path, by: programDirectory).count
         guard inside > 0 else { return true }
         Confirm.tell(
             "\(worktree.name) is in use.",
