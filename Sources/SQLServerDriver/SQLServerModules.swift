@@ -188,8 +188,12 @@ extension SQLServerConnection {
             try SQLServerDriver().statement(renaming: object, to: name) + ";\n"
                 + check(Self.contents(of: before.id), is: before.contents, "It was changed while it was being renamed. Try again."),
             text + "\n",
-            // A `SELECT *` is worked out again, and what was granted would cover a new column.
+            // So is the user that `EXECUTE AS SELF` means, which would be whoever renames it.
             check(
+                Self.user(of: before.id), is: before.user,
+                "It runs as the user who made it, by EXECUTE AS SELF, and would run as you. Put that user's name there first.")
+            // A `SELECT *` is worked out again, and what was granted would cover a new column.
+            + check(
                 Self.columns(of: before.id), is: before.columns,
                 "Its columns would change, as what it reads from has changed since it was made. Refresh it first, with sp_refreshsqlmodule."),
         ]
@@ -219,27 +223,40 @@ extension SQLServerConnection {
             """)
     }
 
-    private func state(of object: CatalogObject) async throws -> (id: String, contents: String, columns: String) {
-        let found = try await read(
-            Self.finding(object) + "select @id id, \(Self.contents(of: "@id")) contents, \(Self.columns(of: "@id")) columns where @id is not null;")
-        guard let record = found.first.map(Self.records)?.first else { throw Self.missing(object) }
-        guard let id = record["id"], let contents = record["contents"], let columns = record["columns"] else { throw Self.unreadable }
-        return (id, contents, columns)
+    /// The user a module runs as; empty for its caller.
+    private static func user(of id: String) -> String {
+        "isnull((select convert(varchar(20), execute_as_principal_id) from sys.sql_modules where object_id = \(id)), '')"
     }
 
-    /// Whether its code names it, as the server has it: not what is in a string. A name without a schema is looked for in its own first.
-    private func callsItself(_ object: CatalogObject) async throws -> Bool {
-        try await read(
-            Self.finding(object) + """
-                select count(*) from sys.sql_expression_dependencies d join sys.all_objects o on o.object_id = d.referencing_id
-                where d.referencing_id = @id and d.referencing_class = 1 and d.referenced_class = 1 and d.referenced_minor_id = 0
-                  and (d.referenced_id = @id or (d.referenced_id is null and d.referenced_server_name is null
-                    and isnull(nullif(d.referenced_database_name, N''), db_name()) = db_name()
-                    and isnull(nullif(d.referenced_schema_name, N''), schema_name(o.schema_id)) = schema_name(o.schema_id)
-                    and d.referenced_entity_name = o.name));
-                """
-        ).first?.rows.first?.first != "0"
+    private func state(of object: CatalogObject) async throws -> (id: String, contents: String, columns: String, user: String) {
+        let found = try await read(
+            Self.finding(object) + "select @id id, \(Self.contents(of: "@id")) contents, \(Self.columns(of: "@id")) columns, \(Self.user(of: "@id")) runs_as where @id is not null;")
+        guard let record = found.first.map(Self.records)?.first else { throw Self.missing(object) }
+        guard let id = record["id"], let contents = record["contents"], let columns = record["columns"] else { throw Self.unreadable }
+        return (id, contents, columns, record["runs_as"] ?? "")
     }
+
+    /// Whether its code names it, as the server has it: not what is in a string. A name without a schema is looked for in its own
+    /// first. `sys.sql_expression_dependencies` has the same, but only for `db_owner`.
+    private func callsItself(_ object: CatalogObject) async throws -> Bool {
+        let sql = Self.finding(object) + """
+            select d.referenced_entity_name from sys.all_objects o
+              cross apply sys.dm_sql_referenced_entities(quotename(schema_name(o.schema_id)) + N'.' + quotename(o.name), N'OBJECT') d
+            where o.object_id = @id and d.referenced_class = 1 and d.referenced_minor_id = 0
+              and (d.referenced_id = @id or (d.referenced_id is null and d.referenced_server_name is null
+                and isnull(nullif(d.referenced_database_name, N''), db_name()) = db_name()
+                and isnull(nullif(d.referenced_schema_name, N''), schema_name(o.schema_id)) = schema_name(o.schema_id)
+                and d.referenced_entity_name = o.name));
+            """
+        do {
+            return try await read(sql).contains { !$0.rows.isEmpty }
+        } catch let error as DatabaseError where error.code == Self.columnsNotFound {
+            return error.resultsBefore.contains { !$0.rows.isEmpty }
+        }
+    }
+
+    /// The code uses something that is not there, so its columns are not listed. What it names is, before this is said.
+    private static let columnsNotFound = "2020"
 
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
         let (text, module) = try await replacement(object)

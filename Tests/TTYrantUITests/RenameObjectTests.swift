@@ -195,6 +195,23 @@ private struct ObjectServer: DatabaseDriver {
         #expect(ran.isEmpty && answers.told.count == 2 && answers.told.allSatisfy { $0.contains("not saved") })
     }
 
+    /// MySQL can keep a view made as `LATE` as `late`, and its tab goes by what was typed.
+    @Test func aTabThatHasTheNameInAnotherCaseIsFound() async throws {
+        defer { window.window?.close() }
+        await openTree()
+        let tab = try await viewTab()
+        tab.viewWasRenamed(to: "LATE")
+        edit(tab)
+        #expect(await !window.rename("s", database: "app", view, to: "early"))
+        #expect(ran.isEmpty && answers.told.first?.contains("not saved") == true)
+        // Where the two are not one, each has its own.
+        server.state.withLock { $0.function = "LATE" }
+        store.reread("s", database: "app")
+        await wait { model.rows.contains { $0.id.contains("LATE") } }
+        #expect(await window.rename("s", database: "app", view, to: "early"))
+        #expect(tab.viewTab?.name == "LATE")
+    }
+
     @Test func changesMadeWhileItRunsAreKept() async throws {
         defer { window.window?.close() }
         await openTree()

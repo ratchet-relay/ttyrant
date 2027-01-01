@@ -979,16 +979,20 @@ extension PostgresConnection {
     func script(renaming object: CatalogObject, to name: String) async throws -> String? {
         guard object.kind.isRoutine else { return nil }
         return try await reading {
-            let found = try self.rows(
-                """
-                select p.prosrc, n.nspname, array_to_json(p.proargnames)
-                from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-                  join pg_catalog.pg_language l on l.oid = p.prolang
-                where n.nspname = \(object.schema.map(Self.literal) ?? "pg_catalog.current_schema()") and p.proname = \(Self.literal(object.name))
-                  and l.lanname in ('sql', 'plpgsql')
-                  \(object.signature.map { "and pg_catalog.pg_get_function_identity_arguments(p.oid) = \(Self.literal($0))" } ?? "")
-                """)
-            for row in found {
+            // As the tree reads them: the types in its arguments have their schemas.
+            let found = try self.withFullNames(find: {
+                try object.schema ?? self.rows("select pg_catalog.current_schema()").first?[0] ?? ""
+            }) { schema in
+                try self.rows(
+                    """
+                    select p.prosrc, n.nspname, array_to_json(p.proargnames), l.lanname
+                    from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+                    where n.nspname = \(Self.literal(schema)) and p.proname = \(Self.literal(object.name))
+                      \(object.signature.map { "and pg_get_function_identity_arguments(p.oid) = \(Self.literal($0))" } ?? "")
+                    """)
+            }
+            guard !found.isEmpty else { throw Self.missing(object) }
+            for row in found where ["sql", "plpgsql"].contains(row[3]) {
                 let arguments = try row[2].map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
                 guard !Self.uses(row[0] ?? "", routine: object.name, schema: row[1] ?? "", arguments: arguments) else {
                     throw DatabaseError(
@@ -1000,7 +1004,8 @@ extension PostgresConnection {
     }
 
     /// Whether code calls `routine`, or names one of its arguments with it, as `routine.argument`. Not what is in a string or a comment.
-    /// Another routine with the same name counts too: which one a call means is for the server to work out.
+    /// Another routine with the same name counts too: which one a call means is for the server to work out. A table or a `WITH` query of
+    /// the name, with a list of its columns, does not.
     static func uses(_ code: String, routine: String, schema: String, arguments: [String]) -> Bool {
         var units = Array(code.utf16)
         for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment].contains(token.kind) {
@@ -1014,11 +1019,21 @@ extension PostgresConnection {
             return "(?:\(quoted)|(?<![\\w$\"])(?i:\(NSRegularExpression.escapedPattern(for: name)))(?![\\w$\"]))"
         }
         let own = pattern(routine)
-        var uses = ["(?:\(pattern(schema))\\s*\\.\\s*|(?<!\\.)(?<!\\.\\s))\(own)\\s*\\("]
+        let bare = String(decoding: units, as: UTF16.self) as NSString
+        func matches(_ pattern: String, _ options: NSRegularExpression.Options = []) -> [NSRange] {
+            ((try? NSRegularExpression(pattern: pattern, options: options))?.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) ?? [])
+                .map(\.range)
+        }
         let named = arguments.filter { !$0.isEmpty }.map(pattern)
-        if !named.isEmpty { uses.append("(?<!\\.)\(own)\\s*\\.\\s*(?:\(named.joined(separator: "|")))") }
-        let bare = String(decoding: units, as: UTF16.self)
-        return uses.contains { bare.range(of: $0, options: .regularExpression) != nil }
+        if !named.isEmpty, !matches("(?<!\\.)\(own)\\s*\\.\\s*(?:\(named.joined(separator: "|")))").isEmpty { return true }
+        let called = "(?:\(pattern(schema))\\s*\\.\\s*|(?<!\\.)(?<!\\.\\s))\(own)\\s*\\("
+        // Where a table's columns are listed: `INSERT INTO t (a)`, `CREATE TABLE t (a int)`, `REFERENCES t (a)`, `AS t (a)`,
+        // `CREATE INDEX ON t (a)`, and `WITH t (a) AS (SELECT`. `FROM f(1) AS (a int)` is a call.
+        let tables = matches("\\b(?:into|table|exists|references|copy|analyze|as|index\\b[^;()]*\\bon)\\s+\(called)", .caseInsensitive)
+            + matches(
+                "\(called)[^()]*\\)\\s*as\\s*(?:(?:not\\s+)?materialized\\s*)?\\(\\s*(?:\\(|(?:select|with|insert|update|delete|merge|values|table)\\b)",
+                .caseInsensitive)
+        return matches(called).contains { call in !tables.contains { NSIntersectionRange($0, call).length == call.length } }
     }
 
     static func commentLiteral(_ text: String) -> String {

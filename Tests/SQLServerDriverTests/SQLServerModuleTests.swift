@@ -383,15 +383,52 @@ struct SQLServerModuleTests {
                 "create proc sales.walk @n int as if @n > 0 begin set @n -= 1; exec sales.walk @n end",
                 "create proc sales.short @n int as if @n > 0 exec short 0", "create proc sales.hidden with encryption as exec sales.hidden",
                 "create function sales.fact (@n int) returns int as begin return case when @n < 2 then 1 else @n * sales.fact(@n - 1) end end",
-                "create proc dbo.p as exec sales.p 1, 2",
+                "create proc dbo.p as exec sales.p 1, 2", "create proc sales.lost as select * from sales.nothere; exec sales.lost",
             ] { _ = try await connection.run(batch, rowLimit: 1) }
-            for (kind, name) in [(.procedure, "walk"), (.procedure, "short"), (.procedure, "hidden"), (.function, "fact")] as [(CatalogObject.Kind, String)] {
+            for (kind, name) in [(.procedure, "walk"), (.procedure, "short"), (.procedure, "hidden"), (.procedure, "lost"), (.function, "fact")] as [(CatalogObject.Kind, String)] {
                 await #expect("\(name)") { try await rename(server, connection, object(kind, name), to: "other") } throws: {
                     ($0 as? DatabaseError)?.message.contains("calls itself") == true
                 }
             }
             // One of the same name in another schema is not itself.
             try await rename(server, connection, object(.procedure, "p", "dbo"), to: "other")
+        }
+    }
+
+    /// One who is not the owner of the database may not read all of its catalog.
+    @Test(arguments: Servers.all) func aLoginThatMayChangeAModuleMayRenameIt(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                "create user editor without login; grant alter on schema::sales to editor; grant create view, create procedure to editor", rowLimit: 1)
+            _ = try await connection.run("create proc sales.walk as exec sales.walk", rowLimit: 1)
+            _ = try await connection.run("execute as user = 'editor'", rowLimit: 1)
+            for (kind, name) in [(.procedure, "p"), (.view, "v")] as [(CatalogObject.Kind, String)] {
+                let sql = try #require(try await connection.script(renaming: object(kind, name), to: "new_\(name)"))
+                _ = try await connection.run(sql, rowLimit: 1)
+            }
+            await #expect { try await connection.script(renaming: object(.procedure, "walk"), to: "other") } throws: {
+                ($0 as? DatabaseError)?.message.contains("calls itself") == true
+            }
+            _ = try await connection.run("revert", rowLimit: 1)
+            #expect(try await value(connection, "select count(*) from sys.objects where name in ('new_p', 'new_v')") == "2")
+        }
+    }
+
+    /// Everybody who may call it would run its code as whoever renamed it.
+    @Test(arguments: Servers.all) func aModuleThatWouldRunAsAnotherUserIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for batch in [
+                "create user maker without login; grant alter on schema::sales to maker; grant create procedure to maker", "execute as user = 'maker'",
+                "create proc sales.theirs with execute as self as select user_name()", "revert",
+                "create proc sales.mine with execute as self as select user_name()",
+                "create proc sales.named with execute as 'maker' as select user_name()",
+            ] { _ = try await connection.run(batch, rowLimit: 1) }
+            await #expect { try await rename(server, connection, object(.procedure, "theirs"), to: "other") } throws: {
+                ($0 as? DatabaseError)?.message.contains("EXECUTE AS SELF") == true
+            }
+            #expect(try await value(connection, "exec sales.theirs") == "maker")
+            for name in ["mine", "named"] { try await rename(server, connection, object(.procedure, name), to: "new_\(name)") }
+            #expect(try await value(connection, "exec sales.new_named") == "maker")
         }
     }
 

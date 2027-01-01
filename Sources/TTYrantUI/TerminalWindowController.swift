@@ -734,8 +734,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Brings forward the tab a view is edited in, if this window has it.
     func reveal(view: CatalogObject, database: String?, on connection: String) -> Bool {
+        guard let app else { return false }
         let found = panes.first {
-            ($0.value as? QueryPane)?.isEditor(of: view, database: database, on: connection) == true
+            ($0.value as? QueryPane)?.isEditor(of: view, database: database, on: connection, in: app.connections) == true
         }
         return found.map { reveal($0.key) } ?? false
     }
@@ -789,7 +790,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard let app else { return false }
         func tabs() -> [any RenamedPane] {
             app.allWindows(first: self).flatMap(\.panes.values).compactMap { $0 as? any RenamedPane }
-                .filter { $0.isEditor(of: object, database: database, on: connection) }
+                .filter { $0.isEditor(of: object, database: database, on: connection, in: app.connections) }
         }
         func checkTabs() throws {
             guard tabs().contains(where: \.hasEditsOfObject) else { return }
