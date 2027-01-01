@@ -9,6 +9,9 @@ import TTYrantKit
 final class GitMonitor {
     /// Called when `status` or `branch` changes.
     var onChange: (() -> Void)?
+    /// Called when git was asked and the tracked directory is gone, for
+    /// another to be tracked.
+    var onDirectoryGone: (() -> Void)?
     /// The repository the tracked directory is in, or nil when it is in none
     /// or nothing is known yet.
     private(set) var status: GitStatus?
@@ -98,6 +101,9 @@ final class GitMonitor {
     private func finished(_ loadedDirectory: String, _ loaded: GitStatus?) {
         isLoading = false
         cache[loadedDirectory] = loaded
+        if loaded == nil, loadedDirectory == directory, !FileManager.default.fileExists(atPath: loadedDirectory) {
+            onDirectoryGone?()
+        }
         if loadedDirectory == directory { show(loaded) }
         if isStale || loadedDirectory != directory {
             isStale = false

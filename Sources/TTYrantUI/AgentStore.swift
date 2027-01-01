@@ -585,10 +585,16 @@ final class AgentStore {
         let pane = event.paneID
         guard let agent = roster[pane] else { return }
         var folders: [String] = []
+        var moved: String?
         // A subagent can have a directory of its own: that is no move.
         if event.subagentID == nil, let directory = event.directory {
-            // Where it starts is no move either.
-            if let last = lastDirectory[pane], last != directory { folders.append(directory) }
+            // A session started or resumed somewhere works there, whatever it
+            // did before. One first heard of partway through has not moved.
+            let begins = event.name == "SessionStart" && ["startup", "resume"].contains(event.reason)
+            if begins || lastDirectory[pane].map({ $0 != directory }) == true {
+                folders.append(directory)
+                moved = directory
+            }
             lastDirectory[pane] = directory
         }
         if let tool = event.toolName, Self.fileTools.contains(tool), let path = event.toolDetail, path.hasPrefix("/") {
@@ -603,11 +609,13 @@ final class AgentStore {
         let session = agent.sessionID
         // A tree of a subagent's own is not where the session works.
         let own = event.subagentID == nil ? nil : event.directory
-        enqueueSnapshot(pane: pane) { [folders] in
+        enqueueSnapshot(pane: pane) { [folders, moved] in
+            let repository = moved.flatMap(GitSnapshot.repository)
             let ownRoot = own.flatMap(GitSnapshot.root)
             let trees = folders.compactMap(GitSnapshot.root).filter { $0 != ownRoot && GitSnapshot.isLinked($0) }
-            guard !trees.isEmpty else { return nil }
+            guard !trees.isEmpty || repository != nil else { return nil }
             return { roster in
+                if let repository { roster.note(movedTo: repository, paneID: pane) }
                 for tree in trees { roster.note(worktree: tree, session: session, paneID: pane) }
             }
         }
@@ -882,7 +890,6 @@ final class AgentStore {
             show(nil, pane: pane)
             return
         }
-        let worktrees = agent.worktrees
         if !now, let asked = gitAsked[pane], date.timeIntervalSince(asked) < 15 { return }
         guard !gitLoading.contains(pane) else { return }
         gitAsked[pane] = date
@@ -890,7 +897,7 @@ final class AgentStore {
         let known = git[pane]
         let asked = Date()
         Task.detached(priority: .utility) { [weak self] in
-            let place = worktrees.last(where: GitSnapshot.isLinked) ?? directory
+            let place = agent.currentWorktree ?? directory
             var loaded = GitStatus.load(directory: place).map(AgentGit.init)
             if let facts = loaded {
                 loaded?.progress = BranchProgress.load(in: facts.root)
@@ -1388,7 +1395,7 @@ final class AgentStore {
             {
                 scheduleSave(agent.paneID)
             }
-            if agent.worktrees.last != was?.worktrees.last {
+            if agent.worktrees.last != was?.worktrees.last || agent.movedRepository != was?.movedRepository {
                 if gitLoading.contains(agent.paneID) {
                     gitAgain.insert(agent.paneID)
                 } else {

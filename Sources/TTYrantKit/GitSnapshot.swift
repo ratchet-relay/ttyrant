@@ -49,6 +49,28 @@ public enum GitSnapshot {
         return link.hasPrefix("gitdir:") && (folder.deletingLastPathComponent as NSString).lastPathComponent == "worktrees"
     }
 
+    /// The repository a directory is in, the same for all its working trees:
+    /// the folder git keeps it in. A submodule is one of its own. Read from
+    /// the disk, without running git.
+    public static func repository(of directory: String) -> String? {
+        var folder = URL(fileURLWithPath: directory).standardizedFileURL
+        var isFolder: ObjCBool = false
+        while !FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path, isDirectory: &isFolder) {
+            guard folder.path != "/" else { return nil }
+            folder.deleteLastPathComponent()
+        }
+        var place = folder.appendingPathComponent(".git")
+        if !isFolder.boolValue {
+            guard let link = try? String(contentsOf: place, encoding: .utf8), link.hasPrefix("gitdir:") else { return nil }
+            let path = link.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            place = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: folder.path, isDirectory: true)).standardizedFileURL
+            // A linked tree has a folder in its repository's `worktrees`.
+            let trees = place.deletingLastPathComponent()
+            if trees.lastPathComponent == "worktrees" { place = trees.deletingLastPathComponent() }
+        }
+        return place.resolvingSymlinksInPath().path
+    }
+
     /// The tree of the commit a working tree was made at: the oldest its
     /// HEAD's reflog remembers, so commits made in it since still count as
     /// change. The commit checked out when there is no reflog.

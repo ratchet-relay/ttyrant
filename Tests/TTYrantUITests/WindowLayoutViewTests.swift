@@ -116,6 +116,63 @@ import TTYrantKit
         #expect(controller.workingDirectory(of: pane) == shell)
     }
 
+    /// Claude often works in a linked worktree by its path and stays in the
+    /// main one: the Git panel follows the work from tab to tab.
+    @Test func theGitPanelFollowsAnAgentThatWorksInAWorktreeByPath() async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-by-path-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("repo").path
+        let linked = base.appendingPathComponent("repo-b7").path
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo) != nil)
+        try #require(
+            await git(
+                ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "--quiet", "--allow-empty", "-m", "First"], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "side", linked], in: repo) != nil)
+
+        let controller = makeWindow()
+        defer { close(controller) }
+        func startAgent() async throws -> PaneID {
+            controller.newTab(directory: repo, startupCommand: sleepsForGood)
+            let pane = try #require(controller.activePane as? TerminalPane)
+            #expect(await waitUntil { pane.busyWith == "sleep" })
+            let id = try #require(controller.layout.selected?.activePane)
+            try hook(#""hook_event_name":"SessionStart""#, pane: id)
+            return id
+        }
+        func hook(_ fields: String, pane: PaneID) throws {
+            let name = pane.rawValue.uuidString
+            let json = #"{\#(fields),"session_id":"\#(name)","cwd":"\#(repo)"}"#
+            app.agents.apply(try #require(AgentEvent(message: Data("\(name)\n\(json)".utf8))))
+            controller.showAgentStatus()
+        }
+        let first = try await startAgent()
+        try hook(
+            #""hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"\#(linked)/a.txt"}"#,
+            pane: first)
+        #expect(await waitUntil { controller.workingDirectory(of: first) == linked })
+        controller.showAgentStatus()
+        #expect(await waitUntil { controller.gitModel.status?.branch == "side" })
+        #expect(controller.statusBar.shownBranch == "side")
+        #expect(controller.gitModel.paneCounts[linked] == 1)
+        // It is not in the tree, so it does not keep the tree from being removed.
+        #expect(controller.programDirectory(of: first) == repo)
+
+        // Another tab's agent is in the main one, and coming back shows the first's again.
+        _ = try await startAgent()
+        #expect(await waitUntil { controller.gitModel.status?.branch == "trunk" })
+        controller.selectTab(offset: -1)
+        #expect(await waitUntil { controller.gitModel.status?.branch == "side" })
+
+        // With the tree gone, the work is where Claude is. Nobody tells the
+        // window: the Git panel finds out by itself.
+        try #require(await git(["worktree", "remove", "--force", linked], in: repo) != nil)
+        #expect(await waitUntil { controller.gitModel.status?.branch == "trunk" })
+        #expect(controller.workingDirectory(of: first) == repo)
+        #expect(controller.statusBar.shownPath == PathDisplay.abbreviated(repo, home: NSHomeDirectory()))
+    }
+
     /// The folder and the branch in the status bar are of the same place: the
     /// agent's while it runs, the shell's before and after.
     @Test func theStatusBarShowsTheFolderAndBranchOfOnePlace() async throws {
