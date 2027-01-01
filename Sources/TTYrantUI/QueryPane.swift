@@ -2622,6 +2622,8 @@ final class QueryPane: NSObject, Pane {
         runButton.setContentHuggingPriority(.required, for: .horizontal)
 
         explainButton.title = "Explain"
+        explainButton.image = Icon.sitemap.image(size: 14, color: Icon.violet)
+        explainButton.imagePosition = .imageLeading
         explainButton.bezelStyle = .rounded
         explainButton.toolTip = "Show how the server would run the selection, or the statement at the cursor, without running it"
         explainButton.target = self
