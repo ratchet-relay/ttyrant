@@ -22,7 +22,11 @@ import Testing
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
-    private func rules(_ pace: PullRequestMonitor.Pace, _ change: (inout PullRequestDesk.Rules) -> Void) -> PullRequestDesk.Rules {
+    /// To ask only when something happens.
+    private func rules(_ change: (inout PullRequestDesk.Rules) -> Void = { _ in }) -> PullRequestDesk.Rules {
+        var pace = PullRequestMonitor.Pace()
+        (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
+        (pace.gathering, pace.afterPush) = (0.1, [])
         var rules = PullRequestDesk.Rules(pace: pace)
         change(&rules)
         return rules
@@ -32,10 +36,7 @@ import Testing
     private func desk(
         token: @escaping @Sendable () -> String? = { "token" }, rules change: (inout PullRequestDesk.Rules) -> Void = { _ in }
     ) -> PullRequestDesk {
-        var pace = PullRequestMonitor.Pace()
-        (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
-        (pace.gathering, pace.afterPush) = (0.1, [])
-        return PullRequestDesk(client: gitHub.client(budget: budget, token: token), rules: rules(pace, change)) { [told] update in
+        PullRequestDesk(client: gitHub.client(budget: budget, token: token), rules: rules(change)) { [told] update in
             guard let read = try? PullRequestUpdate(update.content), update.role == "pulls" else { return }
             told.withLock { $0.append((update.cause, read)) }
         }
@@ -54,7 +55,8 @@ import Testing
         try #require(done())
     }
 
-    /// Long enough for a query that was planned to have been sent.
+    /// Time for a query that should not be sent. With too little, this finds no fault; it never finds one
+    /// that is not there. For one that should be sent, `wait` for it.
     private func settle() async throws { try await Task.sleep(for: .milliseconds(500)) }
 
     @Test func whatIsListedIsToldOfAndOthersAreLeftAlone() async throws {
@@ -75,10 +77,14 @@ import Testing
         await desk.take(context(pulls: [url]))
         try await wait { report?.pulls[url] != nil }
         let count = gitHub.requests.count
+        // Nothing is sent before all of it has happened, however long a busy machine takes.
+        await desk.set(rules { $0.pace.gathering = 600 })
         for name in [PluginEvent.Name.turnEnded, .agentIdle, .appActivated] {
             await desk.take(PluginEvent(name, agent: "p", session: "s"))
         }
         await desk.take(context(pulls: [url], awaited: [url]))
+        await desk.set(rules())
+        try await wait { gitHub.requests.count > count }
         try await settle()
         #expect(gitHub.requests.count == count + 1)
         // What says nothing of a pull request asks for nothing.
