@@ -707,8 +707,7 @@ final class QueryPane: NSObject, Pane {
         case .unclear: return stop("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
         case .partOfBatch: return stop("\(unclear). Please highlight the query to run.")
         case .chosen(let chosen):
-            // The last run's error says nothing about this one.
-            clearErrorMark()
+            clearMessages()
             if let flashed = chosen.flashed, editor.version == reading.version { editor.flash(flashed) }
             ranVersion = reading.version
             return chosen
@@ -901,6 +900,18 @@ final class QueryPane: NSObject, Pane {
         problem = nil
         messages.show(runMessages, hasPlaces: messages.hasPlaces)
         viewSwitch.selectedSegment = !hasMessages || hasBoth ? 0 : 1
+        placeResults()
+    }
+
+    /// Takes all that the last run said away, as it says nothing about the one that starts. Its rows or plan stay until
+    /// there are new ones.
+    private func clearMessages() {
+        editor.setProblems([], from: Self.running)
+        (said, runLine, problem) = ([], nil, nil)
+        (runHasMessages, runMessages) = (false, RunMessages())
+        messages.show(runMessages, hasPlaces: false)
+        // With no rows or plan to go back to, an empty grid would only flash before the new messages.
+        if hasPlan || results.contains(where: { !$0.columns.isEmpty }) { viewSwitch.selectedSegment = 0 }
         placeResults()
     }
 
