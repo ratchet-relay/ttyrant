@@ -240,6 +240,29 @@ import Testing
         #expect(try await find([ended(9, before: true)]) == 9)
     }
 
+    /// However git was told of the one on GitHub, which `git branch -a` lists with `remotes/`.
+    @Test(arguments: ["origin/feature", "remotes/origin/feature", "refs/remotes/origin/feature"])
+    func aBranchMadeFromTheOneOnGitHubMayBeBehind(_ source: String) async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        try push(to: "origin")
+        try git("branch", "--quiet", "-D", "feature")
+        try git("branch", "feature", source)
+        #expect(try await find([ended(9, before: true)]) == 9)
+    }
+
+    /// Its name on GitHub is still the one it was pushed by.
+    @Test func aNewNameOnlyHereDoesNotMakeABranchNew() async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        try git("config", "push.default", "upstream")
+        try git("branch", "--quiet", "-D", "feature")
+        try git("update-ref", "refs/remotes/origin/old", "main")
+        try git("branch", "old", "origin/old")
+        try push("old", to: "origin")
+        try git("branch", "-m", "old", "feature")
+        #expect(place?.head == .branch("old", owner: nil))
+        #expect(try await find([ended(9, before: true)]) == 9)
+    }
+
     @Test func withoutAReflogTheNameIsEnough() async throws {
         try remote("origin", "https://github.com/o/r.git")
         try git("reflog", "expire", "--expire=all", "refs/heads/feature")

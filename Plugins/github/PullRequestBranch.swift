@@ -112,16 +112,19 @@ struct PullRequestBranch: Hashable, Sendable {
 
     /// From the branch's reflog, which goes when the branch is deleted. `name` is the branch's on GitHub.
     private static func start(of branch: String, named name: String, among remotes: [Remote], in directory: String) -> Start? {
+        // A new name only here leaves the one on GitHub as it was.
+        let renamed = name == branch ? ["--grep-reflog=^Branch: renamed "] : []
         let entry = text(
             [
                 "log", "--walk-reflogs", "--max-count=1", "--no-show-signature", "--date=unix", "--format=%H %gd %gs", "--basic-regexp",
-                "--grep-reflog=^branch: Created from ", "--grep-reflog=^branch: Reset to ", "--grep-reflog=^Branch: renamed ",
-                "refs/heads/\(branch)", "--",
-            ], in: directory)
+                "--grep-reflog=^branch: Created from ", "--grep-reflog=^branch: Reset to ",
+            ] + renamed + ["refs/heads/\(branch)", "--"], in: directory)
         guard let match = entry?.wholeMatch(of: /([0-9a-f]+) \S+@\{([0-9]+)\} (.*)/), let seconds = TimeInterval(match.2) else { return nil }
         // Checked out again, it may be behind its pull request.
         let source = match.3.split(separator: " ").last.map(String.init)
-        let isFromGitHub = remotes.contains { ["\($0.name)/\(name)", "refs/remotes/\($0.name)/\(name)"].contains(source) }
+        let isFromGitHub = remotes.contains { remote in
+            ["", "remotes/", "refs/remotes/"].contains { source == "\($0)\(remote.name)/\(name)" }
+        }
         return isFromGitHub ? nil : Start(date: Date(timeIntervalSince1970: seconds), commit: String(match.1))
     }
 
