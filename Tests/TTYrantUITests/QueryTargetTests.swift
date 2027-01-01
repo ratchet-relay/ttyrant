@@ -137,6 +137,7 @@ private struct FakeServer: DatabaseDriver {
             case "rows": return [QueryResult(columns: [.init(name: "a", typeName: "int")], rows: [["1"]])]
             // A table only `public` has.
             case "orders" where schema != "public":
+                while log.isHeld { try await Task.sleep(for: .milliseconds(5)) }
                 throw DatabaseError(kind: .query, message: "no orders", position: 1)
             default: log.add("\(sql) @ \(now)\(hasSchemas ? "." + schema : "")")
             }
@@ -598,8 +599,10 @@ private struct FakeServer: DatabaseDriver {
         pane.choose(schema: "gone")
         await settle(pane)
         #expect(isMarked())
+        log.isHeld = true
         pane.run()
-        #expect(!isMarked())
+        await wait { !isMarked() }
+        log.isHeld = false
         await settle(pane)
         #expect(isMarked())
         pane.terminate()
@@ -618,7 +621,7 @@ private struct FakeServer: DatabaseDriver {
         }
         editor.setSelectedRange(NSRange(location: 7, length: 0))
         pane.run()
-        #expect(flashed() == NSRange(location: 3, length: 4))
+        await wait { flashed() == NSRange(location: 3, length: 4) }
         #expect(editor.selectedRange() == NSRange(location: 7, length: 0))
         await settle(pane)
         await editor.flashing?.value
@@ -626,17 +629,17 @@ private struct FakeServer: DatabaseDriver {
 
         editor.setSelectedRange(NSRange(location: 0, length: 7))
         pane.run()
-        #expect(flashed() == nil)
         await settle(pane)
+        #expect(flashed() == nil)
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         pane.runAll()
-        #expect(flashed() == nil)
         await settle(pane)
+        #expect(flashed() == nil)
         #expect(log.runs == ["b 1; @ app.public", "a;\nb 1; @ app.public", "a;\nb 1;\nc; @ app.public"])
 
         // An edit takes the flash away with it.
         pane.run()
-        #expect(flashed() != nil)
+        await wait { flashed() != nil }
         editor.insertText("x", replacementRange: NSRange(location: 0, length: 0))
         #expect(flashed() == nil)
         await settle(pane)
@@ -649,7 +652,8 @@ private struct FakeServer: DatabaseDriver {
         editor.string = "create procedure p() begin a; end; drop table t"
         editor.setSelectedRange(NSRange(location: 40, length: 0))
         pane.run()
-        #expect(!pane.isBusy && log.runs.isEmpty)
+        await settle(pane)
+        #expect(log.runs.isEmpty && pane.footer.stringValue.hasPrefix("Nothing ran: where the routine"))
         editor.setSelectedRange(NSRange(location: 0, length: 34))
         pane.run()
         await settle(pane)
@@ -891,21 +895,96 @@ private struct FakeServer: DatabaseDriver {
         #expect(!pane.isInTransaction)
     }
 
-    /// The status bar counts a run; the line under the grid waits for what it comes to.
-    @Test func aRunIsCountedInTheStatusBarOnly() async {
+    /// The status bar and the line under the grid both count a run, and the line then has what it came to.
+    @Test func aRunIsCountedUnderTheGridAndInTheStatusBar() async {
         let pane = pane(["connection": "t"])
         await run("rows", in: pane)
-        let height = pane.footer.fittingSize.height
-        #expect(pane.runSummary == nil && !pane.footer.stringValue.isEmpty)
+        let (said, height) = (pane.footer.stringValue, pane.footer.fittingSize.height)
+        #expect(pane.runSummary == nil && !said.isEmpty && pane.spinner.isHidden)
+        #expect(pane.spinner.fittingSize.height <= height)
         log.isHeld = true
         (pane.keyView as? NSTextView)?.string = "hold"
         pane.run()
-        await wait { pane.runSummary != nil }
+        // Not at once, or every quick query would flash it.
+        #expect(pane.footer.stringValue == said && pane.spinner.isHidden)
+        await wait { !pane.spinner.isHidden }
+        #expect(pane.footer.onClick == nil)
+        await wait { pane.runSummary?.text.hasPrefix("Running") == true && pane.footer.stringValue.hasPrefix("Running… ") }
         #expect(pane.runSummary?.kind == .running && pane.runSummary?.text.wholeMatch(of: /Running · [1-9].*s/) != nil)
-        #expect(pane.footer.stringValue.isEmpty && pane.footer.fittingSize.height == height)
+        #expect(pane.footer.stringValue.wholeMatch(of: /Running… [1-9].*s/) != nil && pane.footer.fittingSize.height == height)
         log.isHeld = false
         await settle(pane)
-        #expect(pane.runSummary == nil && !pane.isWaiting && !pane.footer.stringValue.isEmpty)
+        #expect(pane.runSummary == nil && !pane.isWaiting && pane.spinner.isHidden)
+        #expect(pane.footer.stringValue.hasPrefix("Nothing came back"))
+        pane.terminate()
+    }
+
+    @Test func theSpinnerGoesWithAnErrorToo() async {
+        let pane = pane(["connection": "t", "schema": "sales"])
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "orders"
+        pane.run()
+        await wait { !pane.spinner.isHidden }
+        log.isHeld = false
+        await settle(pane)
+        #expect(pane.spinner.isHidden && pane.footer.stringValue.hasPrefix("no orders"))
+        pane.terminate()
+    }
+
+    /// From the key press the tab is busy, and what runs is the text as it was.
+    @Test func aTabIsBusyWhileItsTextIsRead() async throws {
+        let pane = pane(["connection": "t"])
+        let editor = try #require(pane.keyView as? CodeTextView)
+        editor.string = "a"
+        pane.run()
+        #expect(pane.isBusy && pane.isWaiting)
+        editor.string = "b"
+        pane.run()
+        pane.explain()
+        await settle(pane)
+        #expect(log.runs == ["a @ app.public"])
+        // No flash of a statement that is not there anymore.
+        #expect(editor.flashing == nil)
+        pane.terminate()
+    }
+
+    @Test func cancelWhileTheTextIsReadSendsNothing() async {
+        let pane = pane(["connection": "t"])
+        for start in [pane.run, pane.runAll, pane.explain] {
+            start()
+            #expect(pane.isBusy)
+            pane.cancel()
+            #expect(!pane.isBusy && !pane.isWaiting && pane.footer.stringValue == "Canceled.")
+        }
+        // The next run is its own: what was canceled does not end it or send anything.
+        await run("b", in: pane)
+        #expect(log.runs == ["b @ app.public"] && log.connections == 1)
+        // Turned off in the Connections panel.
+        pane.run()
+        pane.letGoOfConnection()
+        #expect(!pane.isBusy && !pane.status.isConnected)
+        await run("c", in: pane)
+        #expect(log.runs == ["b @ app.public", "c @ app.public"])
+        pane.terminate()
+    }
+
+    @Test func aTabClosedWhileItsTextIsReadSendsNothing() async {
+        let pane = pane(["connection": "t"])
+        pane.run()
+        pane.terminate()
+        #expect(!pane.isBusy)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(log.lines.isEmpty && log.connections == 0)
+    }
+
+    /// With nothing to run, the line goes on saying what it did.
+    @Test func aTabWithNothingToRunKeepsItsLine() async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        let said = pane.footer.stringValue
+        await run("  ", in: pane)
+        #expect(pane.footer.stringValue == said && pane.spinner.isHidden)
+        pane.terminate()
     }
 
     @Test func aWindowThatClosesDuringARunStopsCounting() async {
@@ -918,7 +997,7 @@ private struct FakeServer: DatabaseDriver {
         log.isHeld = true
         (pane.keyView as? NSTextView)?.string = "hold"
         pane.run()
-        await wait { pane.runSummary != nil }
+        await wait { pane.runSummary?.text.hasPrefix("Running") == true }
         #expect(controller.isCounting)
         controller.window?.close()
         #expect(!controller.isCounting)
@@ -956,7 +1035,7 @@ private struct FakeServer: DatabaseDriver {
         log.isHeld = true
         (first.keyView as? NSTextView)?.string = "hold"
         first.run()
-        await wait { first.runSummary != nil }
+        await wait { first.runSummary?.text.hasPrefix("Running") == true }
         #expect(bar.shownCommand == nil)
         controller.show(firstID)
         #expect(bar.shownCommand?.hasPrefix("Running · ") == true)
@@ -1118,6 +1197,19 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.isCheckingPlace)
         await run("q", in: pane)
         #expect(log.opens == ["other"] && log.runs == ["q @ other.public"] && !pane.isCheckingPlace)
+        pane.terminate()
+    }
+
+    /// With nothing to send, the look it stopped is made after all.
+    @Test func aRunOfNothingLeavesTheLookToBeMade() async {
+        log.gone = ["other"]
+        let pane = restored(["connection": "t", "database": "other"])
+        (pane.keyView as? NSTextView)?.string = ""
+        pane.viewDidAttach()
+        pane.run()
+        await settle(pane)
+        await wait { pane.isPlaceMissing }
+        #expect(log.runs.isEmpty && !pane.footer.stringValue.contains("Canceled"))
         pane.terminate()
     }
 
