@@ -61,6 +61,19 @@ import Testing
         }
     }
 
+    @Test func aFileInAFolderThatCannotBeChangedIsStillWritten() throws {
+        let files = FileManager.default
+        defer {
+            try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? files.removeItem(at: folder)
+        }
+        let url = try file(Data("a longer old text".utf8))
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        let written = try SQLFile.read(url).file.write("new")
+        #expect(try Data(contentsOf: url) == Data("new".utf8) && !written.hasChanged)
+        #expect(try files.contentsOfDirectory(atPath: folder.path) == ["a.sql"])
+    }
+
     @Test func writingKeepsPermissionsAttributesAndLinks() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let files = FileManager.default

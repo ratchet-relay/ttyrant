@@ -226,30 +226,32 @@ private struct RecordingServer: DatabaseDriver {
         #expect(try String(contentsOf: url, encoding: .utf8) == "select 3")
     }
 
-    @Test func aRestoredTabHasItsFileAndItsChanges() throws {
+    @Test func aRestoredTabHasItsFileAndItsChanges() async throws {
         defer { finish() }
         let url = folder.appendingPathComponent("wide.sql")
         try (Data([0xFF, 0xFE]) + #require("select 1".data(using: .utf16LittleEndian))).write(to: url)
         let pane = window.newQueryTab(connection: "s")
         #expect(pane.open(url, window.queryPrompts))
-        func again(_ pane: QueryPane) throws -> QueryPane {
-            QueryPane(settings: try #require(pane.savedSettings), appearance: Appearance(), connections: store)
+        func again(_ pane: QueryPane) async throws -> QueryPane {
+            let restored = QueryPane(settings: try #require(pane.savedSettings), appearance: Appearance(), connections: store)
+            await restored.readingFile?.value
+            return restored
         }
-        let clean = try again(pane)
+        let clean = try await again(pane)
         #expect(clean.openedFile == pane.openedFile && !clean.isEdited && clean.title == "wide.sql")
         try type("select 2", in: clean)
-        let edited = try again(clean)
+        let edited = try await again(clean)
         #expect(edited.isEdited && text(edited) == "select 2")
 
         // With the file gone the text is all there is, and saving makes it again as it was.
         try FileManager.default.removeItem(at: url)
-        let orphan = try again(pane)
+        let orphan = try await again(pane)
         #expect(orphan.isEdited && text(orphan) == "select 1")
         #expect(orphan.save(window.queryPrompts))
         #expect(try SQLFile.read(url).file.encoding == .utf16LittleEndian)
     }
 
-    @Test func aFileChangedWhileTheAppWasClosedIsNotOverwrittenUnasked() throws {
+    @Test func aFileChangedWhileTheAppWasClosedIsNotOverwrittenUnasked() async throws {
         defer { finish() }
         let url = try write("select 1")
         let pane = window.newQueryTab(connection: "s")
@@ -262,10 +264,12 @@ private struct RecordingServer: DatabaseDriver {
 
         _ = try write("theirs")
         let restored = again()
+        await restored.readingFile?.value
         #expect(restored.isEdited && text(restored) == "mine")
         #expect(!restored.save(window.queryPrompts) && answers.asked == ["replace"])
         // Nor is it forgotten over another launch.
         let later = QueryPane(settings: try #require(restored.savedSettings), appearance: Appearance(), connections: store)
+        await later.readingFile?.value
         #expect(!later.save(window.queryPrompts) && answers.asked == ["replace", "replace"])
         #expect(try String(contentsOf: url, encoding: .utf8) == "theirs")
     }
@@ -294,5 +298,26 @@ private struct RecordingServer: DatabaseDriver {
         }
         let long = String(repeating: "select 1;\n", count: 100_001) + "sel"
         #expect(offers("sel", isAsked: false) && !offers(long, isAsked: false) && offers(long, isAsked: true))
+    }
+
+    @Test func aRestoredTabShowsItsOwnTextUntilItsFileIsRead() async throws {
+        defer { finish() }
+        let url = try write("select 1")
+        let pane = window.newQueryTab(connection: "s")
+        #expect(pane.open(url, window.queryPrompts))
+        let settings = try #require(pane.savedSettings)
+        _ = try write("select 2")
+        func again() -> QueryPane { QueryPane(settings: settings, appearance: Appearance(), connections: store) }
+        let followed = again()
+        #expect(text(followed) == "select 1" && !followed.isEdited)
+        await followed.readingFile?.value
+        #expect(text(followed) == "select 2" && !followed.isEdited)
+
+        // What is typed meanwhile stays, and saving it asks.
+        let typed = again()
+        try type("mine", in: typed)
+        await typed.readingFile?.value
+        #expect(text(typed) == "mine" && typed.isEdited)
+        #expect(!typed.save(window.queryPrompts) && answers.asked == ["replace"])
     }
 }

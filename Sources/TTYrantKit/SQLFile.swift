@@ -117,12 +117,23 @@ public struct SQLFile: Hashable, Sendable {
         guard files.isWritableFile(atPath: target.path) else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
         }
+        do {
+            try Self.replace(target, with: data)
+        } catch let error as CocoaError where error.code == .fileWriteNoPermission {
+            // The file may be written, but nothing put in its place: its
+            // folder is not the user's to change. Not in one step, then.
+            try data.write(to: target)
+        }
+        return written
+    }
+
+    private static func replace(_ target: URL, with data: Data) throws {
+        let files = FileManager.default
         let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true)
         defer { try? files.removeItem(at: folder) }
         let new = folder.appendingPathComponent(target.lastPathComponent)
         try data.write(to: new)
         _ = try files.replaceItemAt(target, withItemAt: new)
-        return written
     }
 
     /// Where a link leads, also when nothing is there any more:

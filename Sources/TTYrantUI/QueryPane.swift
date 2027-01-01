@@ -419,19 +419,13 @@ final class QueryPane: NSObject, Pane {
             if isUnedited, let unedited { editor.string = unedited }
         } else if let opened = Self.openedFile(in: settings) {
             openedFile = opened
-            // One that has grown too large since keeps the text it had. So
-            // does one with edits whose file is another now: it still knows
-            // the file as it was, so that saving asks.
-            if let now = try? SQLFile.read(opened.url, megabytes: appearance.databaseMaxFileMegabytes),
-                isUnedited || now.file.digest == opened.digest
-            {
-                (openedFile, unedited) = now
-                if isUnedited { editor.string = now.text }
-            }
+            // Until the file is read, what it had when the tab was saved.
+            if isUnedited { unedited = editor.string }
         } else if isUnedited {
             unedited = editor.string
         }
         if let (tab, text) = ViewTab.read(settings) { (viewTab, unedited) = (tab, text) }
+        if let openedFile { readAgain(openedFile, isUnedited: isUnedited, megabytes: appearance.databaseMaxFileMegabytes) }
         knownEdited = nil
         wasEdited = isEdited
         showViewBar()
@@ -2132,6 +2126,34 @@ final class QueryPane: NSObject, Pane {
         } catch {
             prompts.failed("“\(url.lastPathComponent)” could not be opened.", error.localizedDescription)
             return false
+        }
+    }
+
+    /// The read of a restored tab's file, for tests to wait on.
+    private(set) var readingFile: Task<Void, Never>?
+
+    /// Reads the file of a restored tab, on a thread of its own: every tab
+    /// is made while the app launches, and a mount that stopped answering
+    /// would hold all of it. Nothing is taken from the file once the tab has
+    /// other text or another file.
+    private func readAgain(_ opened: SQLFile, isUnedited: Bool, megabytes: Int) {
+        let version = editor.version
+        readingFile = Task { [weak self] in
+            let read = await withCheckedContinuation { done in
+                Thread.detachNewThread { done.resume(returning: try? SQLFile.read(opened.url, megabytes: megabytes)) }
+            }
+            guard let self, editor.version == version, openedFile == opened else { return }
+            if let read, isUnedited, read.text != editor.string {
+                show(read.text, of: read.file)
+            } else if let read, isUnedited || read.file.digest == opened.digest {
+                (openedFile, unedited) = read
+            } else if isUnedited {
+                // Gone, or too large now: the text here is all there is.
+                unedited = nil
+            }
+            // With edits and another file than it was, it still knows the
+            // old one, so that saving asks.
+            editedStateMayHaveChanged()
         }
     }
 
