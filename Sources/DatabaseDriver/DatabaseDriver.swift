@@ -104,6 +104,10 @@ public protocol DatabaseDriver: Sendable {
     /// the column itself, unless the server would round what it prints.
     func wholeValue(of column: String, type: String) -> String
 
+    /// An expression that has the server write a column's value as SQL, for a type whose values cannot be written from what a
+    /// result says of them; nil for any other.
+    func writtenValue(of column: String, type: String) -> String?
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
     /// The settings as they may be written to disk: no password, including
@@ -239,6 +243,10 @@ public protocol DatabaseConnection: Sendable {
     /// A table's DDL in two, for its rows to go between. A partitioned table
     /// comes with its partitions, which its rows need somewhere to go.
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows
+
+    /// What goes around a table's rows where they are written without its DDL, for a table that is there already. `target` is
+    /// what the INSERT statements call it, as SQL.
+    func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows
 
     /// Holds this connection to looking from now on: nothing it runs can
     /// change the database, and nothing keeps the server busy past the

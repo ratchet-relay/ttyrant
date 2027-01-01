@@ -158,6 +158,12 @@ struct InsertStyle {
     var driver: any DatabaseDriver
     /// The table's columns that take no value, in lower case; nil when they are not known.
     var refused: Set<String>?
+    /// The columns whose values the server has written as SQL already.
+    var written: Set<String> = []
+    /// The table that gets the rows first, when a script around them has them go on from there.
+    var rowsTable: String?
+    /// What is before each INSERT after the first.
+    var insertGuard = ""
 
     /// Whether an INSERT gives this one a value. The result knows only of the table it came from, which can be another.
     func writes(_ column: QueryResult.Column) -> Bool {
@@ -175,11 +181,13 @@ struct InsertStyle {
 
     func head(_ columns: [QueryResult.Column]) -> String {
         let names = columns.filter(writes).map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
-        return "INSERT INTO \(table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
+        return "INSERT INTO \(rowsTable ?? table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
     }
 
     func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
-        "(" + zip(row, columns).filter { writes($1) }.map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
+        "(" + zip(row, columns).filter { writes($1) }.map { value, column in
+            written.contains(column.name) ? value ?? "NULL" : driver.literal(value, type: column.typeName)
+        }.joined(separator: ", ") + ")"
     }
 }
 
@@ -249,9 +257,10 @@ final class ExportWriter {
                     text += end
                     batch = (0, 0)
                 }
+                text += style.insertGuard
             }
         }
-        let identities = rowsWritten == 0 ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
+        let identities = rowsWritten == 0 && style.rowsTable == nil ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
         if !identities.isEmpty, let around = style.driver.givingIdentities(to: style.table, columns: identities) {
             text += (hasText ? "\n" : "") + around.before + "\n"
             hasText = true

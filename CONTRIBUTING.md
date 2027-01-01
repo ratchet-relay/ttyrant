@@ -50,6 +50,7 @@ What Glibc declares in another way than macOS goes in `Tests/Linux/Darwin`.
 The sign-in with Entra ID is tested against a stand-in, which needs nothing. To try the
 real one, after `az login`, name an Azure SQL database that lets your account and your
 address in: `TTYRANT_TEST_AZURE_SQL=name.database.windows.net/database swift test --filter AzureSQLTests`.
+Your account has to be able to make tables there. They go in a schema of their own, which is dropped after.
 
 CI runs the same steps on a pull request, and skips them when only docs changed.
 The merge queue runs them again and also builds the app with `xcodebuild`. All
