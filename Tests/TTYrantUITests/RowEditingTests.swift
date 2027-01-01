@@ -828,6 +828,35 @@ private struct RowServer: DatabaseDriver {
         finish()
     }
 
+    @Test func theAppGoesOnWhileATabThatMovesAsksAboutItsRows() async {
+        await run()
+        pane.grid.setValue(.text("Bo"), row: 1, column: 1)
+        store.save(SavedConnection(id: "t", name: "T", driver: "rows", values: ["db": "app"]))
+        var asked = 0
+        var goesOn = false
+        pane.confirm = { _, _, _ in
+            asked += 1
+            goesOn = mainQueueGoesOn()
+            return false
+        }
+        let moves: [@MainActor (QueryPane) -> Void] = [
+            { $0.choose(connection: "t") }, { $0.choose(database: "other") }, { $0.choose(schema: "tenant_b") },
+        ]
+        for move in moves {
+            goesOn = false
+            for _ in 0..<20 where !goesOn {
+                let before = asked
+                // As a click does, and not from this test's task, which has the main queue.
+                RunLoop.main.perform { [pane] in MainActor.assumeIsolated { move(pane) } }
+                await wait { asked > before && !pane.isBusy }
+            }
+            #expect(goesOn)
+        }
+        #expect(pane.grid.edits?.count == 1 && pane.savedConnectionID == "s" && pane.connectedDatabase == "app")
+        #expect(pane.connectionPicker.titleOfSelectedItem == "S" && pane.databasePicker.titleOfSelectedItem == "app")
+        finish()
+    }
+
     /// As after a script that changed where names are looked for.
     @Test func theRowsOfAnotherTableDoNotTakeThePlaceOfThoseSaved() async throws {
         await run()

@@ -23,7 +23,11 @@ private final class ServerLog: @unchecked Sendable {
         get { lock.withLock { why } }
         set { lock.withLock { why = newValue } }
     }
-    /// `hold` runs while this is so.
+    /// How often a session was asked what it would lose.
+    private var asks = 0
+    var reasonsAsked: Int { lock.withLock { asks } }
+    func countReason() { lock.withLock { asks += 1 } }
+    /// `hold` runs while this is so, and a session with something to lose does not say so.
     private var held = false
     var isHeld: Bool {
         get { lock.withLock { held } }
@@ -175,7 +179,12 @@ private struct FakeServer: DatabaseDriver {
             guard try await schemas().contains(name) else { throw DatabaseError(kind: .query, message: "no schema \(name)") }
             schema = name
         }
-        func reasonToStayOpen() async -> String? { log.reason }
+        func reasonToStayOpen() async -> String? {
+            let reason = log.reason
+            log.countReason()
+            while reason != nil, log.isHeld { try? await Task.sleep(for: .milliseconds(5)) }
+            return reason
+        }
         func catalog() async throws -> [CatalogNode] {
             log.countCatalog()
             let table = CatalogNode(name: "orders", kind: "table")
@@ -698,6 +707,51 @@ private struct FakeServer: DatabaseDriver {
         pane.choose(database: "other")
         await settle(pane)
         #expect(asked == 3 && pane.databasePicker.titleOfSelectedItem == "other")
+        pane.terminate()
+    }
+
+    @Test func theAppGoesOnWhileATabAsksAboutItsSession() async {
+        let pane = pane(["connection": "t"])
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        var goesOn = false
+        pane.confirm = { [unowned pane] _, _, _ in
+            goesOn = mainQueueGoesOn()
+            #expect(pane.isBusy)
+            return false
+        }
+        let moves: [@MainActor (QueryPane) -> Void] = [{ $0.choose(database: "other") }, { $0.choose(connection: "f") }]
+        for move in moves {
+            goesOn = false
+            for _ in 0..<20 where !goesOn {
+                move(pane)
+                await settle(pane)
+            }
+            #expect(goesOn)
+        }
+        #expect(pane.databasePicker.titleOfSelectedItem == "app" && pane.savedConnectionID == "t")
+        #expect(log.lines == ["q @ app.public"])
+        pane.terminate()
+    }
+
+    /// Nothing is left to ask about once the Connections panel has closed it.
+    @Test func aSessionClosedBeforeTheQuestionIsNotAskedAbout() async {
+        let pane = pane(["connection": "t"])
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        var asked = 0
+        pane.confirm = { _, _, _ in
+            asked += 1
+            return false
+        }
+        log.isHeld = true
+        let before = log.reasonsAsked
+        pane.choose(database: "other")
+        await wait { log.reasonsAsked > before }
+        pane.letGoOfConnection()
+        log.isHeld = false
+        await settle(pane)
+        #expect(asked == 0 && pane.databasePicker.titleOfSelectedItem == "other")
         pane.terminate()
     }
 

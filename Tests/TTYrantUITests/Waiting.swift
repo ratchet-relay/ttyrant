@@ -28,3 +28,17 @@ func waitUntil(every pause: Duration = .milliseconds(5), _ isTrue: () throws -> 
     }
     return true
 }
+
+/// Whether the main queue goes on inside what calls this, as it is to while a dialog is open. It does not inside a task
+/// or a block of that queue.
+///
+/// Another test may run the loop from its own task, and what it calls is then inside that one: try again when false.
+@MainActor
+func mainQueueGoesOn() -> Bool {
+    final class Ran { var it = false }
+    let ran = Ran()
+    DispatchQueue.main.async { MainActor.assumeIsolated { ran.it = true } }
+    let end = Date(timeIntervalSinceNow: 0.25)
+    while !ran.it, Date() < end { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+    return ran.it
+}

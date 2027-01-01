@@ -2109,17 +2109,31 @@ final class QueryPane: NSObject, Pane {
     /// user says so.
     private func mayLeaveSession() async -> Bool {
         guard let reason = await connection?.reasonToStayOpen() else { return true }
-        return confirm(
-            "Close this tab's session?",
-            "It \(reason.hasPrefix("in ") ? "is " : "")\(reason). Changing where the tab runs closes the session, and that is lost.",
-            "Close Session")
+        return await withCheckedContinuation { done in
+            // Not from the main queue, which the dialog would hold up.
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    // Disconnected meanwhile, it has nothing left to lose.
+                    guard self.connection != nil else { return done.resume(returning: true) }
+                    done.resume(
+                        returning: self.confirm(
+                            "Close this tab's session?",
+                            "It \(reason.hasPrefix("in ") ? "is " : "")\(reason). Changing where the tab runs closes the session, and that is lost.",
+                            "Close Session"))
+                }
+            }
+        }
     }
 
-    /// Runs a change the bar asked for, with the bar and Run off meanwhile.
+    /// Runs a change the bar asked for, with the bar and Run off meanwhile. Changed rows are asked about first, as they
+    /// are of where the tab runs now.
     private func change(_ body: @escaping @MainActor (QueryPane) async -> Void) {
         // The menu shows its choice already; the bar shows what is so.
         showTarget()
         guard running == nil else { return NSSound.beep() }
+        // Here and not in the task, where the dialog would hold up all else on the main queue. That goes on meanwhile, so
+        // the tab may be busy after it.
+        guard mayDiscardRows(), running == nil else { return }
         idleClose?.cancel()
         running = Task { [weak self] in
             guard let self else { return }
@@ -2137,7 +2151,7 @@ final class QueryPane: NSObject, Pane {
     func choose(connection id: String) {
         guard id != savedConnectionID, let saved = connections?.saved.connection(id) else { return showTarget() }
         change { pane in
-            guard pane.mayDiscardRows(), await pane.mayLeaveSession() else { return }
+            guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
             pane.forgetRows()
             let saysHint = !pane.hasPlace || pane.isPlaceMissing
@@ -2164,7 +2178,7 @@ final class QueryPane: NSObject, Pane {
     func choose(database name: String) {
         guard name != knownDatabase else { return showTarget() }
         change { pane in
-            guard pane.mayDiscardRows(), await pane.mayLeaveSession() else { return }
+            guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
             pane.forgetRows()
             pane.clearChoices()
@@ -2180,8 +2194,6 @@ final class QueryPane: NSObject, Pane {
     func choose(schema name: String) {
         guard name != schema, driver?.capabilities.canSetSchema != false else { return showTarget() }
         change { pane in
-            // The rows are of the table its name led to before.
-            guard pane.mayDiscardRows() else { return }
             if let connection = pane.connection {
                 do {
                     try await connection.setSchema(name)
