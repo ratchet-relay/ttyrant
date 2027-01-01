@@ -74,6 +74,19 @@ import Testing
         #expect(try files.contentsOfDirectory(atPath: folder.path) == ["a.sql"])
     }
 
+    @Test func aFolderInTheFilesPlaceIsNotReplaced() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try file(Data("old".utf8))
+        let opened = try SQLFile.read(url).file
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        let inside = url.appendingPathComponent("keep.sql")
+        try Data("keep".utf8).write(to: inside)
+        #expect(opened.hasChanged)
+        #expect(throws: SQLFile.Problem.notAFile) { try opened.write("new") }
+        #expect(try String(contentsOf: inside, encoding: .utf8) == "keep")
+    }
+
     @Test func writingKeepsPermissionsAttributesAndLinks() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let files = FileManager.default

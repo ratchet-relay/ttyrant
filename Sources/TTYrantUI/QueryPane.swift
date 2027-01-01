@@ -333,8 +333,9 @@ final class QueryPane: NSObject, Pane {
 
     private static func openedFile(in settings: [String: String]) -> SQLFile? {
         guard let path = settings["openedPath"] else { return nil }
+        // Without being told what it is, `URL` looks at the disk, which may not answer.
         return SQLFile(
-            url: URL(fileURLWithPath: path), encoding: settings["openedEncoding"].flatMap(SQLFile.Encoding.init) ?? .utf8,
+            url: URL(fileURLWithPath: path, isDirectory: false), encoding: settings["openedEncoding"].flatMap(SQLFile.Encoding.init) ?? .utf8,
             digest: settings["openedDigest"])
     }
 
@@ -2143,7 +2144,8 @@ final class QueryPane: NSObject, Pane {
                 Thread.detachNewThread { done.resume(returning: try? SQLFile.read(opened.url, megabytes: megabytes)) }
             }
             guard let self, editor.version == version, openedFile == opened else { return }
-            if let read, isUnedited, read.text != editor.string {
+            // By the digests: two texts with accents written in different ways count as the same.
+            if let read, isUnedited, read.file.digest != opened.digest {
                 show(read.text, of: read.file)
             } else if let read, isUnedited || read.file.digest == opened.digest {
                 (openedFile, unedited) = read

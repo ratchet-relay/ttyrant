@@ -320,4 +320,25 @@ private struct RecordingServer: DatabaseDriver {
         #expect(text(typed) == "mine" && typed.isEdited)
         #expect(!typed.save(window.queryPrompts) && answers.asked == ["replace"])
     }
+
+    @Test func aRestoredTabTakesAChangeOfOnlyHowAccentsAreWritten() async throws {
+        defer { finish() }
+        let url = try write("select '\u{E9}'")
+        let pane = window.newQueryTab(connection: "s")
+        #expect(pane.open(url, window.queryPrompts))
+        let settings = try #require(pane.savedSettings)
+        let theirs = "select 'e\u{301}'"
+        _ = try write(theirs)
+        let restored = QueryPane(settings: settings, appearance: Appearance(), connections: store)
+        await restored.readingFile?.value
+        #expect(Array(try #require(text(restored)).utf16) == Array(theirs.utf16) && !restored.isEdited)
+    }
+
+    /// `URL` adds a slash to a folder's path only when it has looked at the disk.
+    @Test func aTabIsRestoredWithoutALookAtTheDisk() {
+        defer { finish() }
+        let restored = QueryPane(
+            settings: ["connection": "s", "text": "select 1", "openedPath": folder.path], appearance: Appearance(), connections: store)
+        #expect(restored.openedFile?.url.absoluteString.hasSuffix("/") == false)
+    }
 }

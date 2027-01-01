@@ -113,6 +113,8 @@ public struct SQLFile: Hashable, Sendable {
             try data.write(to: target, options: .atomic)
             return written
         }
+        // A folder of that name would be replaced with all that is in it.
+        guard try target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw Problem.notAFile }
         // Putting a new file in its place would get around its being locked for writing.
         guard files.isWritableFile(atPath: target.path) else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
