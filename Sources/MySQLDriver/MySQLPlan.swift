@@ -255,6 +255,29 @@ enum MySQLPlan {
         return read + evaluate
     }
 
+    /// Of what a step does itself. The cost of a whole query is not that, and
+    /// has no subquery in it, not even one that it reads as a table.
+    private static func ownCost(of node: PlanJSON.Object) -> Double? {
+        guard let info = node["cost_info"]?.object else { return nil }
+        return info["query_cost"] == nil ? info["sort_cost"]?.double ?? prefixCost(of: node) ?? cost(of: node) : nil
+    }
+
+    /// Of a table and those joined before it. Its `read_cost` and `eval_cost`
+    /// can leave out the rows that its condition turns down.
+    private static func prefixCost(of node: PlanJSON.Object) -> Double? { node["cost_info"]?.object?["prefix_cost"]?.double }
+
+    /// Counts a subquery once for each row it is run for: the server gives
+    /// the cost and the rows of one run.
+    private static func run(_ step: QueryPlan.Step, times: Double) -> QueryPlan.Step {
+        guard times > 1 else { return step }
+        var step = step
+        step.timesRun = (step.timesRun ?? 1) * times
+        step.ownCost = step.ownCost.map { $0 * times }
+        step.totalRows = step.totalRows.map { $0 * times }
+        step.steps = step.steps.map { run($0, times: times) }
+        return step
+    }
+
     /// Whether a table is one the server makes of a subquery. MySQL names it as the query does.
     private static func isDerived(_ table: PlanJSON.Object) -> Bool {
         table["table_name"]?.string?.hasPrefix("<") == true || table["materialized_from_subquery"] != nil
@@ -287,8 +310,15 @@ enum MySQLPlan {
         private func parts(of key: String, _ value: PlanJSON) -> Parts {
             if case .array(let list) = value {
                 guard key == "nested_loop" else { return Parts(list.map { parts(of: key, $0) }) }
-                var each = Parts(list.compactMap(\.object).map(children))
-                if each.own.count > 1 { each.own = [.init(.join, name: "nested loop", steps: each.own)] }
+                var before: Double?
+                var each = Parts(list.compactMap(\.object).map { joined in
+                    var parts = children(of: joined)
+                    let prefix = joined["table"]?.object.flatMap(MySQLPlan.prefixCost)
+                    if let prefix, let before, parts.own.count == 1 { parts.own[0].ownCost = max(prefix - before, 0) }
+                    before = prefix
+                    return parts
+                })
+                if each.own.count > 1 { each.own = [.init(.join, name: "nested loop", totalRows: each.own.last?.totalRows, steps: each.own)] }
                 return each
             }
             guard let node = value.object else { return Parts() }
@@ -314,6 +344,7 @@ enum MySQLPlan {
             return Parts(own: [
                 .init(
                     role, name: key.replacingOccurrences(of: "_", with: " "), cost: MySQLPlan.cost(of: node),
+                    ownCost: MySQLPlan.ownCost(of: node), totalRows: role == .sort ? inner.own.last?.totalRows : nil,
                     details: details(node), steps: inner.all)
             ])
         }
@@ -322,7 +353,22 @@ enum MySQLPlan {
             let members = node.members.filter { $0.key != "cost_info" }
             let subqueries = members.filter { $0.key.contains("subqueries") }
             let read = Parts(members.filter { !$0.key.contains("subqueries") }.map { parts(of: $0.key, $0.value) })
-            return Parts(own: read.own, subqueries: read.subqueries + subqueries.flatMap { steps(of: $0.key, $0.value) })
+            let found = subqueries.flatMap { member in
+                let each = if case .array(let list) = member.value { list } else { [member.value] }
+                return each.flatMap { subquery in
+                    let times = subquery.object?["dependent"] == .bool(true) ? rows(testedBy: node, read) : 1
+                    return steps(of: member.key, subquery).map { MySQLPlan.run($0, times: times) }
+                }
+            }
+            return Parts(own: read.own, subqueries: read.subqueries + found)
+        }
+
+        /// How many rows a subquery of `node` is run for: those a table gives
+        /// before its condition turns some down, or else those the query reads.
+        private func rows(testedBy node: PlanJSON.Object, _ read: Parts) -> Double {
+            guard let given = node["rows_produced_per_join"]?.double else { return read.own.last?.totalRows ?? 1 }
+            let filtered = node["filtered"]?.double ?? 100
+            return filtered > 0 ? given * 100 / filtered : given
         }
 
         private func table(_ node: PlanJSON.Object) -> QueryPlan.Step {
@@ -338,6 +384,7 @@ enum MySQLPlan {
             return .init(
                 role, name: access, table: table?.name, schema: table?.schema, index: index, cost: MySQLPlan.cost(of: node),
                 rowCount: examined.map { $0 * (node["filtered"]?.double ?? 100) / 100 },
+                ownCost: MySQLPlan.ownCost(of: node), totalRows: node["rows_produced_per_join"]?.double,
                 details: details, steps: children(of: node).all)
         }
 

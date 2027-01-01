@@ -2482,6 +2482,32 @@ struct MySQLPlanTests {
         }
     }
 
+    /// The cost of a query leaves out its subqueries, and that of a subquery is for one run.
+    @Test func aStepHasItsOwnCost() async throws {
+        try await looking(in: "plan_own") { (_, looker) async throws in
+            let sorted = all(try await looker.plan("select * from orders order by concat(email, 'x')", values: []).steps)
+            let sort = try #require(sorted.first { $0.role == .sort }), scan = try #require(sorted.first { $0.table == "orders" })
+            #expect((scan.ownCost ?? 0) > 0 && (scan.totalRows ?? 0) > 1000)
+            #expect((sort.cost ?? 0) >= (sort.ownCost ?? 0) + (scan.ownCost ?? 0) - 0.02)
+
+            let nested = all(try await looker.plan(
+                "select d, (select max(o.id) from orders o where o.customer = digits.d and o.id > digits.d) from digits", values: []).steps)
+            let inner = try #require(nested.first { $0.table == "orders" })
+            #expect(inner.timesRun == 10)
+            #expect(abs((inner.ownCost ?? 0) - (inner.cost ?? 0) * 10) < 0.2)
+
+            let join = try await looker.plan(
+                "select * from orders o join digits d on d.d = o.customer where o.id > 5", values: [])
+            let sum = all(join.steps).reduce(0) { $0 + ($1.ownCost ?? 0) }
+            #expect(abs(sum - (join.steps.first?.cost ?? 0)) < 0.05)
+
+            let derived = all(try await looker.plan(
+                "select * from (select customer, count(*) n from orders group by customer limit 5) t join digits on d = customer", values: []).steps)
+            let costliest = derived.max { ($0.ownCost ?? 0) < ($1.ownCost ?? 0) }
+            #expect(costliest?.table == "orders" && costliest?.timesRun == nil)
+        }
+    }
+
     @Test func anInvisibleIndexIsNotInUse() async throws {
         try await looking(in: "plan_index") { (writer, looker) async throws in
             _ = try await writer.run("alter table orders alter index orders_email invisible", rowLimit: 1)

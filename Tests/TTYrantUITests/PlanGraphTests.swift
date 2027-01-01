@@ -1,0 +1,135 @@
+import AppKit
+import DatabaseDriver
+import Testing
+@testable import TTYrantUI
+
+@MainActor
+@Suite struct PlanGraphTests {
+    /// Sort ← join ← (orders, hash ← users).
+    static let plan = QueryPlan(steps: [
+        .init(.sort, name: "Sort", cost: 1000, rowCount: 1200, ownCost: 50, totalRows: 1200, steps: [
+            .init(
+                .join, name: "Hash Join", cost: 950, rowCount: 1200, ownCost: 200, totalRows: 1200,
+                details: [.init("Hash Cond", "(o.user_id = u.id)")],
+                steps: [
+                    .init(.scan, name: "Seq Scan", table: "orders", schema: "public", cost: 710, rowCount: 48000, ownCost: 710,
+                          totalRows: 48000, details: [.init("Filter", "(total > 100)")]),
+                    .init(.other, name: "Hash", cost: 40, rowCount: 300, ownCost: 10, totalRows: 300, steps: [
+                        .init(.indexLookup, name: "Index Scan", table: "users", index: "users_pkey", cost: 30, rowCount: 300, ownCost: 30,
+                              totalRows: 300),
+                    ]),
+                ])
+        ])
+    ])
+
+    private func pane(_ plan: QueryPlan = plan, width: CGFloat = 1100, height: CGFloat = 400) -> PlanPane {
+        let pane = PlanPane(defaults: nil)
+        pane.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        pane.apply(font: .systemFont(ofSize: 12), text: .white, background: .black, fill: .darkGray)
+        pane.show(plan)
+        pane.layoutSubtreeIfNeeded()
+        return pane
+    }
+
+    @Test func rowsFlowToTheRight() throws {
+        let graph = PlanGraph(Self.plan)
+        #expect(graph.nodes.map(\.step.name) == ["Sort", "Hash Join", "Seq Scan", "Hash", "Index Scan"])
+        for node in graph.nodes {
+            guard let parent = node.parent else { continue }
+            #expect(try #require(graph.frames[node.id]).maxX < #require(graph.frames[parent]).minX)
+        }
+        let frames = Array(graph.frames.values)
+        for (index, frame) in frames.enumerated() {
+            #expect(CGRect(origin: .zero, size: graph.size).contains(frame))
+            #expect(!frames[(index + 1)...].contains { $0.intersects(frame) })
+        }
+    }
+
+    @Test func theCostliestStepsComeFirst() {
+        let graph = PlanGraph(Self.plan)
+        #expect(graph.costliest() == [2, 1, 0])
+        #expect(graph.nodes[2].share == 0.71)
+        #expect(PlanGraph(QueryPlan(steps: [.init(.scan, name: "x")])).costliest().isEmpty)
+    }
+
+    @Test func aFoldedStepSpeaksForThoseInsideIt() throws {
+        var graph = PlanGraph(Self.plan)
+        graph.toggle(1)
+        #expect(Set(graph.frames.keys) == [0, 1] && graph.nodes[1].stepsInside == 3)
+        #expect(abs(try #require(graph.shownShare(1)) - 0.95) < 0.0001)
+        #expect(graph.shown(4) == 1)
+        graph.reveal(4)
+        #expect(graph.frames.count == 5 && graph.folded.isEmpty)
+        graph.toggle(4)
+        #expect(graph.folded.isEmpty)
+    }
+
+    @Test func moreRowsMakeAThickerLine() {
+        let graph = PlanGraph(Self.plan)
+        #expect(graph.lineWidth(from: 2) == 8)
+        #expect(graph.lineWidth(from: 1) < 8 && graph.lineWidth(from: 1) > graph.lineWidth(from: 4))
+        #expect(PlanGraph(QueryPlan(steps: [.init(.scan, name: "x")])).lineWidth(from: 0) == 1)
+    }
+
+    @Test func theArrowKeysFollowTheLines() {
+        let view = pane().graphView
+        view.move(.left)
+        #expect(view.selected == 0)
+        view.move(.left)
+        view.move(.left)
+        #expect(view.selected == 2)
+        view.move(.down)
+        #expect(view.selected == 3)
+        view.move(.left)
+        view.move(.left)
+        #expect(view.selected == 4)
+        view.move(.right)
+        #expect(view.selected == 3)
+    }
+
+    @Test func aStepPickedIsDescribedBesideTheGraph() {
+        let pane = pane()
+        #expect(pane.detailText.string.isEmpty)
+        let whole = pane.graphScroll.frame.width
+        pane.costliest.onPick?(2)
+        #expect(pane.graphView.selected == 2)
+        #expect(pane.graphScroll.frame.width < whole)
+        for text in ["Seq Scan", "public.orders", "71%", "~48,000", "(total > 100)"] { #expect(pane.detailText.string.contains(text)) }
+        // Folding what it is in picks the step that now stands for it.
+        pane.graphView.toggle(1)
+        #expect(pane.graphView.selected == 1)
+        pane.graphView.select(nil)
+        #expect(pane.graphScroll.frame.width == whole)
+        pane.show(nil)
+        #expect(pane.graphView.graph.nodes.isEmpty)
+    }
+
+    @Test func aSmallPlanIsFittedAndALargeOneStaysReadable() throws {
+        #expect(pane(width: 1000).graphScroll.magnification < 1)
+        let many = QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: (0..<300).map {
+            .init(.scan, name: "Seq Scan", table: "part_\($0)", ownCost: $0 == 250 ? 90 : 1)
+        })])
+        let large = pane(many)
+        #expect(large.graphScroll.magnification >= 0.8)
+        // It opens at the step that costs the most.
+        let worst = try #require(large.graphView.graph.frames[251])
+        #expect(large.graphScroll.contentView.bounds.intersects(worst))
+    }
+
+    @Test func theTreeGoesToACostlyStepToo() throws {
+        let pane = pane()
+        pane.modeSwitch.selectedSegment = 1
+        pane.modeSwitch.sendAction(pane.modeSwitch.action, to: pane.modeSwitch.target)
+        #expect(pane.graphScroll.isHidden && !pane.outline.scrollView.isHidden)
+        pane.go(to: 2)
+        let view = try #require(pane.outline.scrollView.documentView as? NSOutlineView)
+        let line = try #require(view.item(atRow: view.selectedRow) as? PlanLine)
+        #expect(line.content == .step(Self.plan.steps[0].steps[0].steps[0]))
+    }
+
+    @Test func voiceOverReadsEachStep() throws {
+        let children = try #require(pane().graphView.accessibilityChildren() as? [NSAccessibilityElement])
+        #expect(children.count == 5)
+        #expect(children[2].accessibilityLabel() == "Seq Scan, orders, 71% of the cost, ~48,000 rows")
+    }
+}

@@ -63,14 +63,23 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// About how many times it runs, where `cost` is that of one run, as
         /// for the inner side of a loop; nil where the cost is for them all.
         public var timesRun: Double?
+        /// What it costs by itself, without the steps inside it, for all the
+        /// times it runs. Those of a plan add up to what the plan costs, so
+        /// each can be shown as a part of it. Nil where the server does not say.
+        public var ownCost: Double?
+        /// About how many rows it gives in all the times it runs.
+        public var totalRows: Double?
+        /// Whether several processes run it at once, and its rows and runs are
+        /// those of one of them.
+        public var isPerProcess: Bool
         public var details: [Detail]
         /// The steps it takes its rows from.
         public var steps: [Step]
 
         public init(
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
-            cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, details: [Detail] = [],
-            steps: [Step] = []
+            cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
+            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [], steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -80,6 +89,9 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.cost = cost
             self.rowCount = rowCount
             self.timesRun = timesRun
+            self.ownCost = ownCost
+            self.totalRows = totalRows
+            self.isPerProcess = isPerProcess
             self.details = details
             self.steps = steps
         }

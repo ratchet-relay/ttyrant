@@ -2874,6 +2874,109 @@ struct PostgresPlanTests {
         #expect(hash.steps.map(\.timesRun) == [nil, nil])
     }
 
+    private func steps(_ json: String) throws -> [QueryPlan.Step] { all(try PostgresPlan.steps(fromJSON: "[{\"Plan\": \(json)}]")) }
+
+    /// Steps inside a limit say what they would cost if run to their end.
+    @Test func ownCostsAddUpToThePlansUnderALimit() throws {
+        let steps = try steps("""
+            {"Node Type": "Limit", "Total Cost": 10, "Plan Rows": 3, "Plans": [
+              {"Node Type": "Hash Join", "Parent Relationship": "Outer", "Total Cost": 1000, "Plan Rows": 5000, "Plans": [
+                {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Total Cost": 600, "Plan Rows": 5000},
+                {"Node Type": "Hash", "Parent Relationship": "Inner", "Total Cost": 100, "Plan Rows": 10}]}]}
+            """)
+        #expect(steps.map { (($0.ownCost ?? -1) * 1000).rounded() / 1000 } == [0, 3, 6, 1])
+    }
+
+    /// A loop's later runs cost less than its first: the outer side keeps its cost.
+    @Test func aLoopsInnerSideGivesWayFirst() throws {
+        let steps = try steps("""
+            {"Node Type": "Nested Loop", "Total Cost": 1000, "Plan Rows": 100, "Plans": [
+              {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Total Cost": 400, "Plan Rows": 100},
+              {"Node Type": "Index Scan", "Parent Relationship": "Inner", "Total Cost": 8, "Plan Rows": 2}]}
+            """)
+        #expect(steps.map(\.ownCost) == [0, 400, 600])
+        #expect(steps.map(\.totalRows) == [100, 100, 200])
+    }
+
+    @Test func aSubqueryCountsForEachRowItIsRunFor() throws {
+        func plan(_ more: String, name: String = "SubPlan 1", cost: Double = 5010) throws -> [QueryPlan.Step] {
+            try steps("""
+                {"Node Type": "Seq Scan", "Total Cost": \(cost), "Plan Rows": 30, \(more), "Plans": [
+                  {"Node Type": "Aggregate", "Parent Relationship": "SubPlan", "Subplan Name": "\(name)", "Total Cost": 50, "Plan Rows": 1}]}
+                """)
+        }
+        // For each row given.
+        let output = try plan(#""Output": ["id", "(SubPlan 1)"]"#, cost: 1510)
+        #expect(output[1].timesRun == 30 && output.map(\.ownCost) == [10, 1500])
+        // A filter also runs it for the rows it turns down.
+        let filter = try plan(#""Filter": "((SubPlan 1) > 5)""#)
+        #expect(filter[1].timesRun == 100 && filter.map(\.ownCost) == [10, 5000])
+        // One kept in a hash is run once.
+        let hashed = try plan(#""Filter": "(NOT (ANY (id = (hashed SubPlan 1).col1)))""#, cost: 60)
+        #expect(hashed[1].timesRun == nil && hashed.map(\.ownCost) == [10, 50])
+        #expect(try plan(#""Filter": "(hashed SubPlan 10)""#, cost: 1510)[1].timesRun == 30)
+    }
+
+    /// A hash that takes a value from the loop's row is filled for each of them.
+    @Test func aHashIsFilledAgainForTheLoopItTakesAValueFrom() throws {
+        func times(_ filter: String, type: String = "Hash") throws -> [Double?] {
+            try steps("""
+                {"Node Type": "Nested Loop", "Plan Rows": 40, "Plans": [
+                  {"Node Type": "Seq Scan", "Alias": "Far", "Parent Relationship": "Outer", "Plan Rows": 40},
+                  {"Node Type": "Nested Loop", "Parent Relationship": "Inner", "Plan Rows": 5, "Plans": [
+                    {"Node Type": "Seq Scan", "Alias": "near", "Parent Relationship": "Outer", "Plan Rows": 5},
+                    {"Node Type": "Hash Join", "Parent Relationship": "Inner", "Plan Rows": 1, "Plans": [
+                      {"Node Type": "Seq Scan", "Alias": "x", "Parent Relationship": "Outer", "Plan Rows": 1},
+                      {"Node Type": "\(type)", "Parent Relationship": "Inner", "Plan Rows": 9, "Plans": [
+                        {"Node Type": "Seq Scan", "Alias": "own", "Parent Relationship": "Outer", "Plan Rows": 9, "Filter": "\(filter)"}]}]}]}]}
+                """).suffix(2).map(\.timesRun)
+        }
+        #expect(try times("(own.a = near.a)") == [200, 200])
+        #expect(try times(#"(own.a = \"Far\".a)"#) == [40, 40])
+        #expect(try times("(own.a > 5)") == [nil, nil])
+        #expect(try times("(own.a = 'near.a')") == [nil, nil])
+        #expect(try times("(own.a = near.a)", type: "Memoize") == [nil, nil])
+    }
+
+    @Test func aSubquerysOwnResultIsMadeForEachRowItReads() throws {
+        let steps = try steps("""
+            {"Node Type": "Seq Scan", "Alias": "a", "Plan Rows": 30, "Output": ["(SubPlan 2)"], "Plans": [
+              {"Node Type": "Result", "Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 2", "Plan Rows": 1, "Plans": [
+                {"Node Type": "Index Scan", "Alias": "b", "Parent Relationship": "InitPlan", "Plan Rows": 1, "Index Cond": "(b.c = a.c)"},
+                {"Node Type": "Index Scan", "Alias": "d", "Parent Relationship": "InitPlan", "Plan Rows": 1, "Index Cond": "(d.c = 1)"}]}]}
+            """)
+        #expect(steps.map(\.timesRun) == [nil, 30, 30, nil])
+    }
+
+    /// The rows below a gather are those of one process, and its own are those of all.
+    @Test func rowsBelowAGatherArePerProcess() throws {
+        func plan(_ singleCopy: Bool) throws -> [Bool] {
+            try steps("""
+                {"Node Type": "Sort", "Plans": [{"Node Type": "Gather Merge", "Single Copy": \(singleCopy), "Parent Relationship": "Outer", "Plans": [
+                  {"Node Type": "Hash Join", "Parent Relationship": "Outer", "Plans": [
+                    {"Node Type": "Seq Scan", "Parent Relationship": "Outer"},
+                    {"Node Type": "Result", "Parent Relationship": "InitPlan"}]}]}]}
+                """).map(\.isPerProcess)
+        }
+        #expect(try plan(false) == [false, false, true, true, false])
+        #expect(try plan(true) == [false, false, false, false, false])
+    }
+
+    @Test func theServersOwnCostsAddUp() async throws {
+        try await looking(in: "plan_own", orders) { (_, looker) async throws in
+            for sql in [
+                "select * from orders a join orders b on a.customer = b.id order by a.email limit 5",
+                "select id, (select max(b.id) from orders b where b.customer = a.customer) from orders a",
+                "select customer, count(*) from orders group by 1 order by 2",
+                "with w as materialized (select customer c, count(*) n from orders group by 1) select * from w a join w b using (c)",
+            ] {
+                let plan = try await looker.plan(sql, values: [])
+                let sum = all(plan.steps).reduce(0) { $0 + ($1.ownCost ?? 0) }, whole = plan.steps.first?.cost ?? 0
+                #expect(whole > 0 && abs(sum - whole) < whole * 0.001, "\(sql): \(sum) of \(whole)")
+            }
+        }
+    }
+
     /// A plan is made with every schema of the session it is made for.
     @Test func aLookingConnectionTakesAWholeSearchPath() async throws {
         try await looking(in: "path_one", "create table first_here (x int)") { writer, looker in

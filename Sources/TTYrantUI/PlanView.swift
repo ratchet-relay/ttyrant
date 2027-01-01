@@ -12,8 +12,8 @@ final class PlanLine {
     let content: Content
     /// A step's details first, then the steps it takes its rows from.
     let lines: [PlanLine]
-    /// A step's cost, for all the times it runs, against the largest in its
-    /// plan, 0 to 1; nil where the server gives no cost.
+    /// What a step costs by itself as a part of its plan, 0 to 1; nil where
+    /// the server gives no cost.
     let share: Double?
 
     init(_ content: Content, lines: [PlanLine] = [], share: Double? = nil) {
@@ -24,25 +24,15 @@ final class PlanLine {
 
     /// The lines of a plan, outermost steps first.
     static func lines(of plan: QueryPlan) -> [PlanLine] {
-        // Not the outermost step's: one that stops early, as a limit does,
-        // costs less than the steps inside it.
-        let whole = largestCost(in: plan.steps)
-        return plan.steps.map { line($0, whole: whole) }
+        let graph = PlanGraph(plan)
+        return graph.nodes.filter { $0.parent == nil }.map { line($0, in: graph) }
     }
 
-    private static func largestCost(in steps: [QueryPlan.Step]) -> Double {
-        steps.reduce(0) { max($0, costOfAllRuns($1) ?? 0, largestCost(in: $1.steps)) }
-    }
-
-    private static func costOfAllRuns(_ step: QueryPlan.Step) -> Double? {
-        step.cost.map { $0 * (step.timesRun ?? 1) }
-    }
-
-    private static func line(_ step: QueryPlan.Step, whole: Double) -> PlanLine {
-        let share = costOfAllRuns(step).map { whole > 0 ? min(max($0 / whole, 0), 1) : 0 }
-        return PlanLine(
-            .step(step), lines: step.details.map { PlanLine(.detail($0)) } + step.steps.map { line($0, whole: whole) },
-            share: share)
+    private static func line(_ node: PlanGraph.Node, in graph: PlanGraph) -> PlanLine {
+        PlanLine(
+            .step(node.step),
+            lines: node.step.details.map { PlanLine(.detail($0)) } + node.children.map { line(graph.nodes[$0], in: graph) },
+            share: node.share)
     }
 }
 
@@ -59,12 +49,68 @@ enum PlanText {
         return cost.formatted(.number.precision(.fractionLength(0...2)))
     }
 
-    /// What the cost of a step is the cost of.
+    /// A part of a plan's cost: `71%`.
+    static func share(_ share: Double?) -> String {
+        guard let share, share.isFinite else { return "" }
+        return share > 0 && share < 0.01 ? "<1%" : share.formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    private static func times(_ step: QueryPlan.Step) -> String? {
+        step.timesRun.map { $0.rounded().formatted(.number.precision(.fractionLength(0))) }
+    }
+
+    /// What the server says a step costs, which is not what it costs by itself.
     static func costHelp(_ step: QueryPlan.Step) -> String {
         let cost = cost(step.cost)
         guard !cost.isEmpty else { return "" }
-        guard let times = step.timesRun else { return "\(cost). The bar is against the largest cost in this plan." }
-        return "\(cost) each time it runs, about \(times.rounded().formatted(.number.precision(.fractionLength(0)))) times. The bar is for all of them, against the largest cost in this plan."
+        let whole = step.steps.isEmpty ? "The server's cost for this step is \(cost)" : "With the steps inside it, the server's cost is \(cost)"
+        return whole + (times(step).map { " each time it runs, about \($0) times." } ?? ".")
+    }
+
+    /// The rows a step gives, and how often it runs: `~1 row × 1,200`.
+    static func flow(_ step: QueryPlan.Step) -> String {
+        let count = rows(step.rowCount ?? step.totalRows)
+        let runs = times(step)
+        guard !count.isEmpty else { return runs.map { "~\($0) runs" } ?? "" }
+        // Where only the rows of all its runs are known, they are not multiplied.
+        return count + (count == "~1" ? " row" : " rows") + (step.rowCount == nil ? "" : runs.map { " × \($0) runs" } ?? "")
+            + (step.isPerProcess ? " per process" : "")
+    }
+
+    /// A step as VoiceOver says it.
+    static func spoken(_ step: QueryPlan.Step, share: Double?) -> String {
+        let cost = self.share(share)
+        return [step.name, place(of: step), cost.isEmpty ? "" : "\(cost) of the cost", flow(step)].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// All that is known of a step, for the side of the graph.
+    @MainActor static func description(of node: PlanGraph.Node, font: NSFont, color: NSColor) -> NSAttributedString {
+        let step = node.step
+        let text = NSMutableAttributedString()
+        let bold = GridHeaderCell.font(for: font)
+        func add(_ string: String, _ font: NSFont, _ color: NSColor, space: CGFloat) {
+            let style = NSMutableParagraphStyle()
+            style.paragraphSpacing = space
+            // A condition can be one long word.
+            style.lineBreakMode = .byWordWrapping
+            text.append(NSAttributedString(string: string + "\n", attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+        }
+        func add(_ label: String, _ value: String) {
+            guard !value.isEmpty else { return }
+            if !label.isEmpty { add(label, font, color.withAlphaComponent(0.8), space: 1) }
+            add(value, font, color, space: 8)
+        }
+        let perProcess = step.isPerProcess ? " per process" : ""
+        add(step.name, bold, color, space: 8)
+        add("Reads", fullPlace(of: step))
+        add("Cost by itself", share(node.share))
+        if node.stepsInside > 0 { add("With the steps inside it", share(node.branchShare)) }
+        add("Rows", rows(step.rowCount ?? step.totalRows) + (step.timesRun != nil && step.rowCount != nil ? " each time it runs" : "") + perProcess)
+        add("Runs", times(step).map { "~" + $0 + perProcess } ?? "")
+        if step.timesRun != nil, step.rowCount != nil { add("Rows in all", rows(step.totalRows) + perProcess) }
+        add("Cost the server gives", cost(step.cost) + (step.cost != nil && step.timesRun != nil ? " each time it runs" : ""))
+        for detail in step.details { add(detail.label, line(.init("", detail.value), limit: 4000)) }
+        return text
     }
 
     /// The table a step reads and the index it reads it by.
@@ -133,7 +179,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
             case .step, .place: nil
             case .rows: "About how many rows the step gives each time it runs"
             case .cost:
-                "With the steps inside it, in the server's own unit. A step that runs many times, as inside a loop, may give the cost of one run. Where its tooltip says how many, the bar is for all of them. Compare costs within one plan only."
+                "What the step costs by itself, without the steps inside it, as a part of the whole plan"
             }
         }
     }
@@ -190,6 +236,19 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         if outline.numberOfRows > 0 { outline.scrollRowToVisible(0) }
     }
 
+    /// Picks a step by its place among the plan's steps, each before those inside it.
+    func select(_ index: Int) {
+        // All are open, or a row would not be the step's.
+        outline.expandItem(nil, expandChildren: true)
+        let steps = (0..<outline.numberOfRows).filter { row in
+            if case .step = (outline.item(atRow: row) as? PlanLine)?.content { true } else { false }
+        }
+        guard steps.indices.contains(index) else { return }
+        outline.selectRowIndexes([steps[index]], byExtendingSelection: false)
+        outline.scrollRowToVisible(steps[index])
+        outline.window?.makeFirstResponder(outline)
+    }
+
     /// The columns after the first are as wide as what they say; the first
     /// has the rest.
     private func sizeColumns() {
@@ -203,7 +262,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
                 stepWidth = max(stepWidth, width(step.name, font) + (depth + 1) * outline.indentationPerLevel)
                 widest[.place] = max(widest[.place] ?? 0, width(PlanText.place(of: step), font))
                 widest[.rows] = max(widest[.rows] ?? 0, width(PlanText.rows(step.rowCount), font))
-                widest[.cost] = max(widest[.cost] ?? 0, width(PlanText.cost(step.cost), font) + PlanCostCell.barWidth + 8)
+                widest[.cost] = max(widest[.cost] ?? 0, width(PlanText.share(line.share), font) + PlanCostCell.barWidth + 8)
                 measure(line.lines, depth: depth + 1)
             }
         }
@@ -254,7 +313,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         switch column {
         case .cost:
             let cell = PlanCostCell()
-            cell.show(PlanText.cost(step.cost), help: PlanText.costHelp(step), share: line.share, font: font, color: textColor)
+            cell.show(PlanText.share(line.share), help: PlanText.costHelp(step), share: line.share, font: font, color: textColor)
             return cell
         case .step, .place, .rows:
             let cell = GridCell()
@@ -265,7 +324,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
                 default: PlanText.rows(step.rowCount)
                 }
             cell.show(text, font: font, color: column == .step ? textColor : textColor.withAlphaComponent(0.8))
-            cell.toolTip = column == .place ? PlanText.fullPlace(of: step) : text
+            cell.toolTip = column == .place ? PlanText.fullPlace(of: step) : column == .rows ? PlanText.flow(step) : text
             return cell
         }
     }

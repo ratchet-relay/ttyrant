@@ -638,7 +638,7 @@ private struct RowServer: DatabaseDriver {
         window.layoutIfNeeded()
         await run()
         window.layoutIfNeeded()
-        let buttons = pane.view.descendants(ToolbarButton.self).filter { !$0.isHidden }
+        let buttons = pane.view.descendants(ToolbarButton.self).filter { !$0.isHiddenOrHasHiddenAncestor }
         #expect(buttons.count == 5)
         #expect(buttons.allSatisfy { $0.frame.width > 10 && $0.frame.height > 10 })
         #expect(Set(buttons.map { $0.frame.minX }).count == 5)
