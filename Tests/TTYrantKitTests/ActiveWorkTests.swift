@@ -48,6 +48,7 @@ import Testing
         (.command("make", tab: "a"), "make is running in “a”."),
         (.command(nil, tab: "a"), "A command is running in “a”."),
         (.query, "A query is running."),
+        (.transaction(tab: "a"), "A transaction is open in “a”. Changes that are not committed will be lost."),
     ] as [(ActiveWork, String)])
     func oneThingIsNamed(work: ActiveWork, sentence: String) {
         #expect(ActiveWork.warning([work]) == sentence)
@@ -63,6 +64,20 @@ import Testing
         #expect(
             ActiveWork.warning([.query, working, make, working, working])
                 == "Still active: 3 Claude sessions, 1 command and 1 query.")
+    }
+
+    /// What is lost with them is said whatever else is active.
+    @Test func openTransactionsAreSaidAfterWhatRuns() {
+        let open = ActiveWork.transaction(tab: "a")
+        #expect(
+            ActiveWork.warning([open, .transaction(tab: "b")])
+                == "2 transactions are open. Changes that are not committed will be lost.")
+        #expect(
+            ActiveWork.warning([open, .query])
+                == "A query is running. A transaction is open in “a”. Changes that are not committed will be lost.")
+        #expect(
+            ActiveWork.warning([open], unappliedDesigns: ["users"])
+                == "A transaction is open in “a”. Changes that are not committed will be lost. Unapplied changes to “users” will be lost.")
     }
 
     @Test func unappliedDesignsAreLost() {

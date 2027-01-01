@@ -421,7 +421,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func activeWork(in ids: [PaneID]) -> [ActiveWork] {
         ids.compactMap { id in
-            guard let pane = panes[id], pane.isBusy else { return nil }
+            guard let pane = panes[id] else { return nil }
+            if !pane.isBusy, let query = pane as? QueryPane, query.isInTransaction { return .transaction(tab: query.title) }
+            guard pane.isBusy else { return nil }
             guard let terminal = pane as? TerminalPane else { return .query }
             return .terminal(
                 program: terminal.busyWith, isClaude: terminal.runsClaude,

@@ -5,6 +5,9 @@ public enum ActiveWork: Equatable, Sendable {
     /// A program a shell runs, with the title of its tab.
     case command(String?, tab: String?)
     case query
+    /// A query tab with a transaction open and nothing running, with the
+    /// tab's title. Closing its connection rolls the transaction back.
+    case transaction(tab: String)
 
     public enum Claude: Equatable, Sendable {
         case working
@@ -37,7 +40,12 @@ public enum ActiveWork: Equatable, Sendable {
     public static func warning(
         _ work: [ActiveWork], unappliedDesigns designs: [String] = [], uncertain: [String] = []
     ) -> String? {
-        let sentences = [sentence(work), sentence(designs: designs, alone: work.isEmpty), sentence(uncertain: uncertain)].compactMap { $0 }
+        let transactions = work.compactMap { if case .transaction(let tab) = $0 { tab } else { nil } }
+        let running = work.filter { if case .transaction = $0 { false } else { true } }
+        let sentences = [
+            sentence(running), sentence(transactions: transactions), sentence(designs: designs, alone: work.isEmpty),
+            sentence(uncertain: uncertain),
+        ].compactMap { $0 }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 
@@ -50,6 +58,7 @@ public enum ActiveWork: Equatable, Sendable {
             case .claude: claudes += 1
             case .command: commands += 1
             case .query: queries += 1
+            case .transaction: break
             }
         }
         if claudes == work.count {
@@ -67,6 +76,12 @@ public enum ActiveWork: Equatable, Sendable {
 
     private static func count(_ number: Int, _ one: String, _ many: String) -> String? {
         number == 0 ? nil : "\(number) \(number == 1 ? one : many)"
+    }
+
+    private static func sentence(transactions tabs: [String]) -> String? {
+        guard let first = tabs.first else { return nil }
+        let open = tabs.count == 1 ? "A transaction is open in “\(first)”." : "\(tabs.count) transactions are open."
+        return "\(open) Changes that are not committed will be lost."
     }
 
     private static func sentence(uncertain tables: [String]) -> String? {
@@ -98,6 +113,7 @@ public enum ActiveWork: Equatable, Sendable {
         case .command(let program, let tab):
             return "\(program ?? "A command") is running\(Self.place(tab))."
         case .query: return "A query is running."
+        case .transaction(let tab): return Self.sentence(transactions: [tab]) ?? ""
         }
     }
 
