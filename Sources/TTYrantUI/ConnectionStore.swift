@@ -154,6 +154,7 @@ final class ConnectionStore {
     private struct Reread {
         /// Tells it from a later one, when it was given up on meanwhile.
         let number: Int
+        let began = ContinuousClock.now
         /// Something may have changed since it began: another read follows.
         var isAskedAgain = false
         /// What the panel shows is newer than what it will find.
@@ -164,6 +165,9 @@ final class ConnectionStore {
     /// That of each connection's list of databases.
     private var listRereads: [String: Reread] = [:]
     @ObservationIgnored private var lastReread = 0
+    /// How long a reread may take before the next one asked for replaces it. Its
+    /// connection may be dead, which nothing tells until the system gives up on it.
+    @ObservationIgnored var rereadPatience = Duration.seconds(120)
 
     /// Open query-tab connections, by saved connection id, then database
     /// (`onlyDatabase` for a driver without databases): what lights a
@@ -521,9 +525,10 @@ final class ConnectionStore {
     /// statement is done; the tree follows. `check` is asked first, on the
     /// same connection: nothing is sent when it throws. `willSend` is called
     /// right before the statement is sent: canceled before that, it never is.
+    /// `editsTree` says that the caller puts the change in the tree itself.
     func change(
         _ id: String, database: String?, sql: String,
-        willSend: @MainActor () -> Void = {},
+        editsTree: Bool = false, willSend: @MainActor () -> Void = {},
         check: @MainActor (any DatabaseConnection) async throws -> Void = { _ in }
     ) async throws {
         let opened = try await open(id, database: database)
@@ -536,7 +541,7 @@ final class ConnectionStore {
             await opened.close()
             throw error
         }
-        reread(id, database: database, on: opened)
+        reread(id, database: database, on: opened, editsTree: editsTree)
     }
 
     /// Makes a database, then lists the server's again. Returns its name as
@@ -708,7 +713,7 @@ final class ConnectionStore {
         guard let driver = saved.connection(id).flatMap(driver) else {
             throw DatabaseError(kind: .connection, message: "The connection is no longer there.")
         }
-        try await change(id, database: database, sql: try driver.statement(renaming: table, to: name), check: check)
+        try await change(id, database: database, sql: try driver.statement(renaming: table, to: name), editsTree: true, check: check)
         guard case .loaded(var nodes)? = catalog(id, database: database) else { return }
         func rename(in nodes: inout [CatalogNode]) {
             for place in nodes.indices where nodes[place].kind == table.kind.rawValue && nodes[place].name == table.name {
@@ -757,7 +762,7 @@ final class ConnectionStore {
             throw error
         }
         show(copy.name, of: table, id, database: database)
-        reread(id, database: database, on: opened)
+        reread(id, database: database, on: opened, editsTree: true)
     }
 
     /// Takes a copy away again, on a new connection if its own is gone. Not
@@ -828,7 +833,7 @@ final class ConnectionStore {
         guard case .connected(_, .some, _) = state(id), let connection = saved.connection(id),
             let driver = driver(of: connection)
         else { return }
-        guard listRereads[id] == nil else {
+        guard !isWaitedFor(listRereads[id]) else {
             listRereads[id]?.isAskedAgain = true
             return
         }
@@ -884,21 +889,27 @@ final class ConnectionStore {
         listRereads[id] = nil
     }
 
+    /// Whether the next one waits for it, and does not replace it.
+    private func isWaitedFor(_ reread: Reread?) -> Bool {
+        reread.map { $0.began.duration(to: .now) < rereadPatience } ?? false
+    }
+
     /// `opened` is the connection that just changed the database, if the panel
     /// did that itself: it is read on that one, which is closed either way.
-    private func reread(_ id: String, database: String?, on opened: (any DatabaseConnection)?) {
+    /// With `editsTree` the tree has that change already, and a read from
+    /// before it does not take it back.
+    private func reread(_ id: String, database: String?, on opened: (any DatabaseConnection)?, editsTree: Bool = false) {
         noteChange(id, database: database)
         let key = database ?? Self.onlyDatabase
-        let isUnderWay = rereads[id]?[key] != nil
+        let isUnderWay = isWaitedFor(rereads[id]?[key])
         guard !isUnderWay, catalogs[id]?[key] != nil,
             saved.connection(id).flatMap(driver)?.capabilities.hasCatalog != false
         else {
-            if isUnderWay { rereads[id]?[key]?.isAskedAgain = true }
-            if let opened {
-                // The panel may show the change already: do not take it back.
-                if isUnderWay { rereads[id]?[key]?.isOutdated = true }
-                Task { await opened.close() }
+            if isUnderWay {
+                rereads[id]?[key]?.isAskedAgain = true
+                if editsTree { rereads[id]?[key]?.isOutdated = true }
             }
+            if let opened { Task { await opened.close() } }
             return
         }
         lastReread += 1
