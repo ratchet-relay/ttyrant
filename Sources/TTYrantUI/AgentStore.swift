@@ -1492,10 +1492,6 @@ final class AgentStore {
         guard let archive else { return }
         let agents = unsaved.compactMap { roster[$0] }
         unsaved = []
-        save(agents, in: archive, synchronously: synchronously)
-    }
-
-    private func save(_ agents: [Agent], in archive: URL, synchronously: Bool = false) {
         guard !agents.isEmpty else { return }
         let archives = agents.flatMap(Self.archives)
         let moved = movedPulls
@@ -1522,7 +1518,10 @@ final class AgentStore {
             enqueueChanges(pane: pane, turn: running)
         }
         guard let last = left[pane] else { return }
-        if isUnsaved || running != nil { save([last], in: archive) }
+        if isUnsaved || running != nil {
+            let moved = movedPulls
+            Self.archiveQueue.async { Self.saveMerged(last, moved: moved, in: archive) }
+        }
         guard let queue = snapshots[pane], let looks = queue.latest else { return }
         queue.left = left
         Task { [weak self] in
@@ -1532,26 +1531,21 @@ final class AgentStore {
         }
     }
 
-    /// Adds to the saved turns what git said of them after `last` was saved.
-    /// The session may have been resumed since, and have new ones: only these
-    /// turns change, in the file and in the agent that has them now.
+    /// Adds to the saved sessions what git said of them after `last` was
+    /// saved. One may have been resumed since, and have new turns: those stay,
+    /// in the file and in the agent that has it now.
     private func saveChanges(of looked: Agent, since last: Agent, in archive: URL) {
-        let changed = looked.turns.filter { !last.turns.contains($0) }
-        for (session, turns) in Dictionary(grouping: changed, by: \.sessionID) {
-            guard let session else { continue }
-            let details = looked.sessionDetails[session]
+        for session in looked.sessions(changedSince: last) {
             Self.archiveQueue.async { [weak self] in
-                guard var saved = TurnArchive.load(sessionID: session, from: archive) else { return }
-                for turn in turns {
-                    // The user may have removed it.
-                    guard let index = saved.index(ofTurnStarted: turn.started) else { continue }
-                    saved.turns[index].takeChanges(from: turn)
+                guard let was = TurnArchive.load(sessionID: session, from: archive) else { return }
+                var saved = was
+                saved.note(changesOf: looked, since: last)
+                if saved != was {
+                    do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(session): \(error)") }
                 }
-                saved.merge(details: details, pullRequests: [], transcriptPath: nil)
-                do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(session): \(error)") }
                 // After the file, so that an agent given its turns from before has them by now.
                 Task { @MainActor in
-                    self?.change { roster in for turn in turns { roster.note(changesOf: turn) } }
+                    self?.change { $0.note(changesOf: looked, since: last, session: session) }
                 }
             }
         }
@@ -1573,6 +1567,24 @@ final class AgentStore {
                 }, tickets: agent.sessionTickets[session],
                 worktrees: details.flatMap { $0.worktrees.isEmpty ? nil : $0.worktrees })
         }
+    }
+
+    /// Saves all there is of an agent that is gone, added to what is in its
+    /// sessions' files: one just resumed may not have its turns back yet.
+    private nonisolated static func saveMerged(_ agent: Agent, moved: [String: String], in archive: URL) {
+        for var saved in archives(of: agent) {
+            let session = saved.sessionID
+            if var was = TurnArchive.load(sessionID: session, from: archive) {
+                was.follow(movedPullRequests: moved)
+                was.merge(turnsOf: agent)
+                was.merge(
+                    details: agent.sessionDetails[session], pullRequests: agent.sessionPullRequests[session] ?? [],
+                    tickets: agent.sessionTickets[session], transcriptPath: agent.transcripts[session])
+                saved = was
+            }
+            do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(session): \(error)") }
+        }
+        saveTurnless(of: agent, moved: moved, in: archive)
     }
 
     /// Saves what is known of an agent's sessions that have no turns, as

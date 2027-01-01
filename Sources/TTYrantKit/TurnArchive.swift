@@ -176,6 +176,25 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         worktrees = trees.isEmpty ? nil : trees
     }
 
+    /// Puts an agent's turns of this session in, and leaves the saved ones it does not have: an agent that has just
+    /// resumed the session may not have been given them yet.
+    public mutating func merge(turnsOf agent: Agent) {
+        let theirs = agent.turns.filter { $0.sessionID == sessionID }
+        removeTurns(started: theirs.map(\.started))
+        turns = Array((turns + theirs).sorted { $0.started < $1.started }.suffix(Agent.turnHistory))
+    }
+
+    /// Adds what git said of the session once `last`, its agent, was gone. A turn that is not here any more was
+    /// removed by the user.
+    public mutating func note(changesOf looked: Agent, since last: Agent) {
+        for turn in looked.turns(of: sessionID, changedSince: last) {
+            guard let index = index(ofTurnStarted: turn.started) else { continue }
+            turns[index].takeChanges(from: turn)
+        }
+        let trees = looked.sessionDetails[sessionID]?.worktrees ?? [], were = last.sessionDetails[sessionID]?.worktrees ?? []
+        if trees != were { worktrees = Agent.SessionDetails.worktrees(worktrees ?? [], late: trees, since: were) }
+    }
+
     /// Puts pull requests' new URLs, by their old ones, in place of the old.
     public mutating func follow(movedPullRequests moves: [String: String]) {
         var urls = pullRequests ?? []

@@ -1168,6 +1168,61 @@ import TTYrantKit
         #expect(turns.count == 2 && turns.first?.parts.first?.files?.map(\.path) == ["made.txt"])
     }
 
+    /// Claude goes before the session's saved turns are back: they stay in the file.
+    @Test func aSessionResumedForAMomentKeepsItsSavedTurns() async throws {
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-moment-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        var old = Agent.Turn(id: 1, prompt: "old", sessionID: "s1", started: Date(timeIntervalSinceNow: -600))
+        (old.ended, old.end) = (old.started, .finished)
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [old], name: "Named", branches: ["b"]).save(in: archive)
+        let store = AgentStore(archive: archive)
+        for (name, reason) in [("SessionStart", "resume"), ("UserPromptSubmit", nil), ("Stop", nil), ("SessionEnd", "other")] {
+            var event = event(name)
+            (event.sessionID, event.reason) = ("s1", reason)
+            store.apply(event)
+        }
+        func saved() -> TurnArchive? { TurnArchive.load(sessionID: "s1", from: archive) }
+        try await wait { saved()?.turns.last?.prompt == "go" }
+        #expect(saved()?.turns.map(\.prompt) == ["old", "go"])
+        #expect(saved()?.name == "Named" && saved()?.branches == ["b"])
+    }
+
+    /// A last command that only pushes from a tree changes no file there.
+    @Test(arguments: [true, false])
+    func aWorktreeFoundOnceClaudeIsGoneIsTheSessions(resumes: Bool) async throws {
+        let (repo, tree) = try await repository(withWorktrees: ["one"])
+        let archive = URL(fileURLWithPath: repo.path + "-turns")
+        defer { for url in [repo, tree("one"), archive] { try? FileManager.default.removeItem(at: url) } }
+        let name = tree("one").lastPathComponent
+        let store = AgentStore(archive: archive)
+        func send(_ sent: AgentEvent, _ reason: String? = nil, at date: Date = Date()) {
+            var sent = sent
+            (sent.sessionID, sent.reason) = ("s1", reason)
+            store.apply(sent, at: date)
+        }
+        func names(_ trees: [String]?) -> [String] { (trees ?? []).map { ($0 as NSString).lastPathComponent } }
+        func turn() -> Agent.Turn? { store.roster["pane-1"]?.turns.first }
+        send(event("SessionStart", cwd: repo.path), "startup")
+        send(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { turn()?.looked == true }
+        // Naming the tree touches it. Once git has looked, the turn's end finds nothing new.
+        send(bash("ls ../\(name)", cwd: repo.path))
+        try await wait { names(turn()?.parts.map(\.root)).contains(name) }
+        send(event("PostToolUse", cwd: repo.path, tool: "Bash"), at: Date(timeIntervalSinceNow: AgentStore.snapshotInterval))
+        try await wait { turn()?.parts.count == 2 && turn()?.parts.allSatisfy { $0.files != nil } == true }
+        send(bash("git -C ../\(name) push", cwd: repo.path))
+        send(event("Stop", cwd: repo.path))
+        send(event("SessionEnd"), "other")
+        if resumes { send(event("SessionStart", cwd: repo.path), "resume") }
+        try await wait { names(TurnArchive.load(sessionID: "s1", from: archive)?.worktrees) == [name] }
+        #expect(names(TurnArchive.load(sessionID: "s1", from: archive)?.worktrees) == [name])
+        guard resumes else { return }
+        try await wait { names(store.roster["pane-1"]?.worktrees) == [name] }
+        send(event("UserPromptSubmit", cwd: repo.path))
+        store.saveNow(synchronously: true)
+        #expect(names(TurnArchive.load(sessionID: "s1", from: archive)?.worktrees) == [name])
+    }
+
     @Test func aRemovedTurnLeavesItsSavedFile() async throws {
         let repo = try await repository("removed")
         let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")

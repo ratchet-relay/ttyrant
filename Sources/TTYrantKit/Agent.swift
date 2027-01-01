@@ -504,6 +504,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
             Array((saved.filter { !found.contains($0) } + found).suffix(worktreeHistory))
         }
 
+        /// Adds trees found late, where there were `before`, to those the session has by now. One it went to in the
+        /// meantime is still its latest.
+        static func worktrees(_ own: [String], late: [String], since before: [String]) -> [String] {
+            own.last == before.last ? worktrees(saved: own, found: late) : worktrees(saved: late, found: own)
+        }
+
         /// Adds what was found to what was saved. A session may have opened a
         /// pull request without its file saying so, and then come across it
         /// again on its branch: that is not known to be only worked on.
@@ -601,9 +607,16 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
         public var isRunning: Bool { ended == nil }
 
-        /// Takes what git said of the same turn, held elsewhere, and leaves what the user made of it.
-        public mutating func takeChanges(from other: Turn) {
-            (snapshots, touched) = (other.snapshots, other.touched)
+        /// Takes what git said of the same turn, held elsewhere, and leaves what the user made of it, as the files
+        /// reverted here.
+        mutating func takeChanges(from other: Turn) {
+            snapshots = other.snapshots.map { part in
+                guard let own = snapshots.first(where: { $0.root == part.root }) else { return part }
+                var part = part
+                part.reverted = own.reverted
+                return part
+            }
+            touched = other.touched
             (looked, worktrees) = (other.looked, other.worktrees)
         }
 
@@ -653,6 +666,17 @@ public struct Agent: Equatable, Identifiable, Sendable {
             self.promptID = promptID
             self.started = started
         }
+    }
+
+    /// The turns of a session that are not as `last` has them.
+    func turns(of session: String, changedSince last: Agent) -> [Turn] {
+        turns.filter { $0.sessionID == session && !last.turns.contains($0) }
+    }
+
+    /// The sessions with turns or details that are not as `last` has them.
+    public func sessions(changedSince last: Agent) -> Set<String> {
+        let known = Set(turns.compactMap(\.sessionID)).union(sessionDetails.keys)
+        return known.filter { sessionDetails[$0] != last.sessionDetails[$0] || !turns(of: $0, changedSince: last).isEmpty }
     }
 
     /// How many turns an agent keeps.
@@ -1550,17 +1574,26 @@ public struct AgentRoster: Equatable, Sendable {
         }
     }
 
-    /// What git said of a turn once its agent was gone, for one that has come back to its session since. Matched to
-    /// the second, as a saved turn is.
-    public mutating func note(changesOf turn: Agent.Turn) {
+    /// What git said of a session's turns and working trees once `last`, its agent, was gone: for those that have
+    /// come back to the session since. Turns are matched to the second, as saved ones are.
+    public mutating func note(changesOf looked: Agent, since last: Agent, session: String) {
         func second(_ date: Date) -> Double { date.timeIntervalSince1970.rounded(.down) }
-        for agent in agents.indices {
-            for index in agents[agent].turns.indices
-            where agents[agent].turns[index].sessionID == turn.sessionID
-                && second(agents[agent].turns[index].started) == second(turn.started)
-            {
-                agents[agent].turns[index].takeChanges(from: turn)
+        let changed = looked.turns(of: session, changedSince: last)
+        func update(_ turns: inout [Agent.Turn]) {
+            for index in turns.indices where turns[index].sessionID == session {
+                guard let turn = changed.first(where: { second($0.started) == second(turns[index].started) }) else { continue }
+                turns[index].takeChanges(from: turn)
             }
+        }
+        let trees = looked.sessionDetails[session]?.worktrees ?? [], were = last.sessionDetails[session]?.worktrees ?? []
+        for agent in agents.indices {
+            update(&agents[agent].turns)
+            // As in `change(turn:of:)`: they may be brought back.
+            update(&agents[agent].clearedTurns)
+            let own = agents[agent].sessionDetails[session]?.worktrees
+            guard trees != were, own != nil || agents[agent].sessionID == session else { continue }
+            agents[agent].sessionDetails[session, default: .init()].worktrees =
+                Agent.SessionDetails.worktrees(own ?? [], late: trees, since: were)
         }
     }
 
