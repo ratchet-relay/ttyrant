@@ -151,8 +151,8 @@ extension MySQLConnection {
     /// The rights given on a dropped database wait for the next of its name. Those given on a pattern that only
     /// takes it in, such as `shop%`, are not left over: they are meant for databases still to be made.
     func warning(creatingDatabase name: String) async throws -> String? {
-        // The server refuses to make it again, and the rights are in use.
-        if try await databases().contains(name) { return nil }
+        // The server refuses to make it again, and the rights are in use. Not everyone who may make one may list them.
+        if (try? await databases())?.contains(name) == true { return nil }
         return try await reading {
             do {
                 // `_` is a wildcard there, so a careful grant has it as `\_`.

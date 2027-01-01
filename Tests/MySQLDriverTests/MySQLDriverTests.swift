@@ -76,6 +76,8 @@ private final class TestServer: Sendable {
             server.executableURL = URL(fileURLWithPath: bin + "/mysqld")
             server.arguments = [
                 "--no-defaults", "--datadir=\(directory)/data", "--socket=\(directory)/sock", "--port=\(port)",
+                // Only a user with the right to may list the databases.
+                "--skip-show-database",
                 "--bind-address=127.0.0.1", "--mysqlx=OFF", "--log-error=\(directory)/log", "--pid-file=\(directory)/pid",
                 "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin",
             ]
@@ -2401,7 +2403,8 @@ struct MySQLDatabaseTests {
         (others["user"], others["password"]) = ("shop_reader", "reads")
         let reader = try await driver.connect(others)
         _ = try await reader.run("select * from \(name).secret", rowLimit: 1)
-        // One who may not look is told that.
+        // One who may not look is told that, also when it may not list the databases.
+        await #expect(throws: DatabaseError.self) { try await reader.databases() }
         #expect(try await reader.warning(creatingDatabase: "left_other")?.contains("may not see") == true)
         await reader.close()
         for sql in ["drop database \(name)", "drop user shop_reader, shop_careful, shop_pattern"] { try await run(sql) }
