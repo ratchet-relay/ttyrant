@@ -29,6 +29,8 @@ final class ViewSaveModel {
     var isMaterialized: Bool
     private(set) var phase = Phase.asking
     private(set) var failure: String?
+    /// The statement the database refused, and where in it it points.
+    private var refused: (sql: String, mark: NSRange)?
     /// Set once the user tried to save: a form just opened does not complain.
     private(set) var showsProblems = false
     /// From what the view is to what it will be, when that is not what the tab took it for.
@@ -167,6 +169,7 @@ final class ViewSaveModel {
         guard nameProblem == nil else { return }
         phase = .connecting
         failure = nil
+        refused = nil
         let (view, current) = (view, current)
         let sql = statement(with: query)
         task = Task {
@@ -203,6 +206,9 @@ final class ViewSaveModel {
         (DefinitionChanges.tokens(current?.text(driver.dialect) ?? "", driver.dialect), DefinitionChanges.tokens(text, driver.dialect))
     }
 
+    /// Where the database points in `sql`. Nowhere once a new one has another name.
+    var mark: NSRange? { refused.flatMap { $0.sql == sql ? $0.mark : nil } }
+
     private func statement(with query: String) -> String {
         current?.statement(with: query) ?? QueryText.createView(view, as: query, dialect: driver.dialect)
     }
@@ -227,7 +233,11 @@ final class ViewSaveModel {
         if phase == .stopping, (error as? DatabaseError)?.kind == .canceled { return onClose() }
         failure = ConnectionStore.describe(error)
         phase = .asking
-        if let error = error as? DatabaseError { onFailed(inQuery(error)) }
+        if let error = error as? DatabaseError {
+            let sql = statement(with: query)
+            refused = error.position.flatMap { QueryText.mark($0, of: sql, in: sql) }.map { (sql, $0) }
+            onFailed(inQuery(error))
+        }
     }
 
     /// Closes the sheet. Once the database has the statement, asks it to
@@ -259,7 +269,7 @@ struct ViewSaveSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.isNew { fields } else { notes }
-            DialogSQL(sql: model.sql ?? "", dialect: model.driver.dialect, height: model.isOutdated ? 180 : 260)
+            DialogSQL(sql: model.sql ?? "", dialect: model.driver.dialect, height: model.isOutdated ? 180 : 260, mark: model.mark)
         }
         .onAppear { nameHasFocus = true }
         // Locking the field took the keyboard from it.

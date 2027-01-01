@@ -33,6 +33,8 @@ final class TableDesignReview {
     let dialect: SQLDialect?
     private(set) var phase = Phase.asking
     private(set) var failure: String?
+    /// Where in the script the database points.
+    private(set) var mark: NSRange?
     /// What the database said was wrong with the statements, while that is shown.
     @ObservationIgnored private var error: DatabaseError?
 
@@ -62,6 +64,7 @@ final class TableDesignReview {
         guard phase == .asking else { return }
         phase = .checking
         failure = nil
+        mark = nil
         error = nil
         task = Task {
             do {
@@ -85,6 +88,7 @@ final class TableDesignReview {
         let wasSent = phase != .checking
         let error = error as? DatabaseError
         self.error = error
+        mark = error?.position.flatMap { QueryText.mark($0, of: script.sql, in: script.sql) }
         let done = error?.resultsBefore.count ?? 0
         // Without a transaction, what was done stays done. When the
         // connection is lost, nobody said how far it got.
@@ -137,7 +141,7 @@ struct TableDesignReviewSheet: View {
                 .foregroundStyle(Color.part(.warning))
                 .fixedSize(horizontal: false, vertical: true)
             }
-            DialogSQL(sql: model.script.sql, dialect: model.dialect)
+            DialogSQL(sql: model.script.sql, dialect: model.dialect, mark: model.mark)
             Text(
                 model.script.isAtomic
                     ? "It runs in one transaction: all of it is done, or none."
