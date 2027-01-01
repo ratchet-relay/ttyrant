@@ -62,9 +62,10 @@ private func exported(
     let around2 = identities.withLock { $0.isEmpty || around.rowsTable != nil ? nil : driver.givingIdentities(to: name, columns: $0) }
     var text = driver.insertSession(copyingTable: true).opening + around.before + (around2.map { $0.before + "\n" } ?? "")
     let values = rows.withLock { $0 }
-    if !values.isEmpty {
-        text += "INSERT INTO \(around.rowsTable ?? name) (\(columns.map { SQLServerConnection.bracketed($0.name) }.joined(separator: ", "))) VALUES\n\(values.joined(separator: ",\n"));\n"
-    }
+    let head = "INSERT INTO \(around.rowsTable ?? name) (\(columns.map { SQLServerConnection.bracketed($0.name) }.joined(separator: ", "))) VALUES\n"
+    // The server takes no more in one statement.
+    text += stride(from: 0, to: values.count, by: 1000).map { head + values[$0..<min($0 + 1000, values.count)].joined(separator: ",\n") + ";\n" }
+        .joined(separator: "GO\n" + around.batchStart)
     text += (around2.map { $0.after + "\n" } ?? "") + around.after
     if structure { text += try await connection.counters(of: table) }
     await connection.close()
