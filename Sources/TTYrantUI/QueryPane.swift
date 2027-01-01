@@ -215,7 +215,7 @@ final class QueryPane: NSObject, Pane {
     /// What the window's status bar says of the tab is something else now.
     var onStatusChange: (() -> Void)?
     var onClose: (() -> Void)?
-    /// A run on a saved connection reached the database: the connection's
+    /// A run or a plan on a saved connection reached the database: the connection's
     /// id, the database, the names the SQL wrote before a dot, and the
     /// schema unqualified names land in, when known.
     var onRan: ((String, String?, [String], String?) -> Void)?
@@ -790,6 +790,10 @@ final class QueryPane: NSObject, Pane {
             mayBeGone = showNotConnected(error, sql: sql, after: before)
             return
         }
+        // As after a run, the Connections panel opens on where the tab is. Not when it was turned off there meanwhile.
+        defer {
+            if self.connection != nil, let savedConnectionID { onRan?(savedConnectionID, reportedDatabase ?? nil, [], sessionSchema) }
+        }
         // Only from here on: until then, Cancel stops the connecting.
         isPlanning = true
         wait(for: "Planning…")
@@ -984,7 +988,13 @@ final class QueryPane: NSObject, Pane {
 
     /// Says why the tab could not connect to run or explain something. Returns
     /// whether its database or schema may be gone, to look once it is free.
+    /// After a cancel nothing was sent, and the rows or the plan there stay.
     private func showNotConnected(_ error: any Error, sql: String, after before: String) -> Bool {
+        if error is CancellationError || (error as? DatabaseError)?.kind == .canceled {
+            waiting = nil
+            say("Canceled.")
+            return false
+        }
         show(error, sql: sql, after: before)
         guard let error = error as? DatabaseError, !Task.isCancelled, error.refusesOnlyDatabase || error.kind == .query else { return false }
         // It signed in, so looking again does no harm.
@@ -1008,6 +1018,7 @@ final class QueryPane: NSObject, Pane {
         do {
             connection = try await connected(driver)
         } catch {
+            noteFailedRun(error, sql: sql, after: before)
             mayBeGone = showNotConnected(error, sql: sql, after: before)
             return
         }
@@ -1032,6 +1043,7 @@ final class QueryPane: NSObject, Pane {
             elapsed = clock.now - start
             shownSQL = sql
             mayHaveChanged = (error as? DatabaseError)?.resultsBefore.isEmpty == false
+            noteFailedRun(error, sql: sql, after: before)
             show(error, sql: sql, after: before)
         }
         // Before anything else, as it looks at what the session is set to.
@@ -1734,11 +1746,20 @@ final class QueryPane: NSObject, Pane {
         return [.init(kind: .notice, text: warning)]
     }
 
-    private func show(_ error: any Error, sql: String, after before: String) {
-        // Stopping a query is the user's doing, not a failure.
-        let error = error as? DatabaseError
-            ?? DatabaseError(kind: error is CancellationError ? .canceled : .query, message: String(describing: error))
+    /// What the card says a run that failed came to. Not for a plan, which is no run.
+    private func noteFailedRun(_ error: any Error, sql: String, after before: String) {
+        let error = Self.databaseError(error)
         lastRun = (QueryText.describe(error, in: sql, after: before), error.kind == .canceled ? .canceled : .failed)
+    }
+
+    private static func databaseError(_ error: any Error) -> DatabaseError {
+        // Stopping a query is the user's doing, not a failure.
+        error as? DatabaseError
+            ?? DatabaseError(kind: error is CancellationError ? .canceled : .query, message: String(describing: error))
+    }
+
+    private func show(_ error: any Error, sql: String, after before: String) {
+        let error = Self.databaseError(error)
         // What ran before the statement that failed still has its results.
         show(error.resultsBefore, error: error, sql: sql, after: before, elapsed: elapsed)
         if error.kind == .connection, connection != nil {

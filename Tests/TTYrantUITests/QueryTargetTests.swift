@@ -978,6 +978,61 @@ private struct FakeServer: DatabaseDriver {
         pane.terminate()
     }
 
+    /// The rows under the connection, and not only its lamp.
+    @Test func explainOpensTheDatabaseInTheConnectionsPanel() async {
+        let app = AppDelegate(connections: store)
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        let pane = controller.newQueryTab(connection: "t", text: "q")
+        func rows() -> [String] { controller.connectionsModel.rows.map(\.id) }
+        #expect(!rows().contains("t/app"))
+        pane.explain()
+        await settle(pane)
+        await wait { rows().contains("t/app/public") && controller.connectionsModel.expanded.contains("t/app/public") }
+        // Turned off while a plan is made, it stays off.
+        log.isConnectingHeld = true
+        pane.explain()
+        await wait { pane.runSummary?.text.hasPrefix("Planning") == true }
+        store.disconnect("t")
+        log.isConnectingHeld = false
+        await settle(pane)
+        #expect(store.state("t") == .disconnected && !rows().contains("t/app"))
+    }
+
+    /// Nothing was sent, so what the last run brought is still there.
+    @Test(arguments: [false, true]) func aCancelWhileItConnectsKeepsTheRows(explains: Bool) async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        let card = pane.card
+        pane.letGoOfConnection()
+        log.isConnectingHeld = true
+        if explains { pane.explain() } else { pane.run() }
+        await wait { pane.runSummary?.text.hasPrefix("Connecting") == true }
+        pane.cancel()
+        log.isConnectingHeld = false
+        await settle(pane)
+        #expect(pane.grid.result?.rows.count == 1 && pane.footer.stringValue == "Canceled.")
+        #expect(explains ? pane.card.state == card.state && pane.card.lines == card.lines : pane.card.state == "Canceled")
+        pane.terminate()
+    }
+
+    /// The card is about the last run, and a plan is none.
+    @Test func explainLeavesWhatTheLastRunCameTo() async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        let card = pane.card
+        pane.letGoOfConnection()
+        log.isDown = true
+        pane.explain()
+        await settle(pane)
+        #expect(pane.messages.text == "no answer" && pane.card.state == card.state && pane.card.lines == card.lines)
+        log.isDown = false
+        pane.explain()
+        await settle(pane)
+        #expect(pane.card.state == card.state && pane.card.lines == card.lines)
+        pane.terminate()
+    }
+
     @Test func explainFollowsTheConnectionLine() async throws {
         let pane = pane(["url": "tree://host", "driver": "tree"])
         await run("q", in: pane)
@@ -1013,6 +1068,8 @@ private struct FakeServer: DatabaseDriver {
         // Where it is already, nothing is lost.
         await start()
         #expect(asked.titles.isEmpty && log.runs.count == 1)
+        await run("rows", in: pane)
+        (pane.keyView as? NSTextView)?.string = "q"
 
         if isURL {
             let field = try #require(Mirror(reflecting: pane).descendant("connectionField") as? NSTextField)
@@ -1021,11 +1078,10 @@ private struct FakeServer: DatabaseDriver {
         } else {
             store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
         }
-        let connections = log.connections
         await start()
         #expect(asked.titles == ["Close this tab's session?"])
-        #expect(log.lines.isEmpty && log.connections == connections && pane.status.isConnected)
-        #expect(pane.footer.stringValue.hasPrefix("Canceled"))
+        #expect(log.lines.isEmpty && pane.status.isConnected)
+        #expect(pane.footer.stringValue == "Canceled." && pane.grid.result?.rows.count == 1)
 
         asked.answer = true
         await start()
