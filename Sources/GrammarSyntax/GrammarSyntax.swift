@@ -64,6 +64,7 @@ public final class GrammarSyntax: LineSyntax {
 
     private static let log = Logger(subsystem: "com.ttyrant.TTYrant", category: "grammars")
 
+    private let timeLimit: Int
     private let grammar: Grammar
     /// It has the grammar, which only points back to it.
     private let registry: TextMateRegistry
@@ -76,8 +77,11 @@ public final class GrammarSyntax: LineSyntax {
     private var hasLogged = false
 
     /// Throws a `GrammarError` for a grammar that cannot be used: every
-    /// pattern is tried, and the library compiles every rule.
-    public init(json: Data) throws {
+    /// pattern is tried, and the library compiles every rule. `timeLimit` is
+    /// what a line may take, in milliseconds. With 0 there is none, for a
+    /// test that has to read the same on a slow machine.
+    public init(json: Data, timeLimit: Int = GrammarSyntax.longestRead) throws {
+        self.timeLimit = timeLimit
         // The decoding, the patterns and the compiling all go down the rules
         // on the stack: on one of a known size, whatever thread this is.
         (grammar, registry) = try Self.onDeepStack { try Self.load(json) }.get()
@@ -182,7 +186,7 @@ public final class GrammarSyntax: LineSyntax {
         if let stack, stack.depth > Self.mostOpen { return ([], before) }
         let result: TokenizeLineResult
         do {
-            result = try grammar.tokenizeLine(line, previousState: stack, timeLimit: Self.longestRead)
+            result = try grammar.tokenizeLine(line, previousState: stack, timeLimit: timeLimit)
         } catch {
             // The library found its own state wrong: a search does not
             // throw, it finds nothing. The line stays plain, as one too long does.

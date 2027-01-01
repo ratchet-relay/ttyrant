@@ -348,13 +348,15 @@ import TTYrantKit
         """
 
     /// After random edits, read in short slices in between, the document has
-    /// what reading the same text afresh gives.
+    /// what reading the same text afresh gives. Nothing here looks at the
+    /// clock, so a seed does the same on every machine: a line has no time
+    /// limit, and a slice is a number of lines.
     @Test(arguments: 1...12)
     func afterRandomEditsTheTokensAreThoseOfAFreshRead(seed: Int) throws {
-        let c = try GrammarSyntax(json: TestGrammars.c)
+        let c = try GrammarSyntax(json: TestGrammars.c, timeLimit: 0)
         var numbers = SeededNumbers(state: UInt64(seed))
         let pieces = ["/*", "*/", "\"", "\n", "x", "{", "}", "#define A \\\n", "'", "//", "", "\n\n", "é😀", "#if 0\n", "#endif\n", "\r\n", "("]
-        for _ in 0..<25 {
+        for round in 0..<25 {
             let lines = Self.source.components(separatedBy: "\n")
             let text = (0..<60).map { _ in lines.randomElement(using: &numbers)! }.joined(separator: "\n")
             let document = CodeDocument(text, syntax: .byLine(c))
@@ -367,15 +369,23 @@ import TTYrantKit
                 let new = pieces.randomElement(using: &numbers)!
                 mirror = mirror.replacingCharacters(in: range, with: new) as NSString
                 document.edit(range, with: new)
-                if Bool.random(using: &numbers) { _ = document.update(within: .microseconds(50)) }
+                // With no time at all, each reads one line.
+                if Bool.random(using: &numbers) {
+                    for _ in 0..<Int.random(in: 1...70, using: &numbers) { _ = document.update(within: .zero) }
+                }
             }
-            while !document.isUpToDate { _ = document.update(within: .milliseconds(5)) }
+            while !document.isUpToDate { _ = document.update(within: .zero) }
             let fresh = CodeDocument(mirror as String, syntax: .byLine(c))
             while !fresh.isUpToDate { _ = fresh.update(within: .seconds(1)) }
             #expect(document.text == mirror as String)
             try #require(document.count == fresh.count)
             for line in 0..<document.count where document.tokens(of: line) != fresh.tokens(of: line) {
-                Issue.record("Seed \(seed), line \(line): \(document.text(of: line).debugDescription)")
+                Issue.record(
+                    """
+                    Seed \(seed), round \(round), line \(line): \(document.text(of: line).debugDescription)
+                    After the edits: \(document.tokens(of: line))
+                    Read afresh: \(fresh.tokens(of: line))
+                    """)
                 return
             }
         }
