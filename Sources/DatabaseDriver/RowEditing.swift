@@ -28,6 +28,9 @@ public struct EditableRows: Equatable, Sendable {
         /// It holds amounts whose text is read by a setting of the server's:
         /// PostgreSQL's `money`, or a domain over it.
         package var isMoney = false
+        /// What its text is stored in, where that cannot hold every character: a
+        /// `varchar` of SQL Server's.
+        package var collation: String?
 
         public init(
             name: String, type: String, isNullable: Bool = true, isNumbered: Bool = false, readOnlyReason: String? = nil
@@ -257,12 +260,18 @@ package struct RowSyntax: Sendable {
     /// it goes: to lock it takes the right to update it, which a user who may
     /// delete it can lack.
     package var returnsRows: Bool
+    /// Where `RETURNING` is not there: what goes before an INSERT, and before
+    /// its values, to be told a key that the server fills in with anything but
+    /// the next number.
+    package var keyOutput: (@Sendable (_ key: [EditableRows.Column]) -> (before: String, inside: String))?
 
     package init(
         name: @escaping @Sendable (String) -> String, rowOfDefaults: String, returnsRows: Bool,
+        keyOutput: (@Sendable ([EditableRows.Column]) -> (before: String, inside: String))? = nil,
         lock: @escaping @Sendable (String, String, String) -> String,
         literal: @escaping @Sendable (String, EditableRows.Column, Use) throws -> String
     ) {
+        self.keyOutput = keyOutput
         self.name = name
         self.rowOfDefaults = rowOfDefaults
         self.returnsRows = returnsRows
@@ -392,13 +401,16 @@ package struct RowSyntax: Sendable {
                         change: place, "A new row needs \(rows.missingFromNewRows.joined(separator: ", ")), which the query does not show.")
                 }
                 let set = try assignments(values, .insert, place)
+                let isToldKey = rows.key.allSatisfy { key in rows.columns[key]?.isNumbered == true || set.contains { $0.place == key } }
+                let output = isToldKey ? nil : keyOutput?(keyColumns)
+                let inside = output.map { $0.inside + " " } ?? ""
                 let row =
                     set.isEmpty
-                    ? rowOfDefaults
-                    : "(\(set.map(\.name).joined(separator: ", "))) VALUES (\(set.map(\.value).joined(separator: ", ")))"
+                    ? inside + rowOfDefaults
+                    : "(\(set.map(\.name).joined(separator: ", "))) \(inside)VALUES (\(set.map(\.value).joined(separator: ", ")))"
                 inserts.append(
                     .init(
-                        sql: "INSERT INTO \(table) \(row)\(returning)", change: place,
+                        sql: "\(output?.before ?? "")INSERT INTO \(table) \(row)\(returning)", change: place,
                         key: rows.key.map { key in set.first { $0.place == key }.flatMap { $0.value == "NULL" ? nil : $0.value } }))
             }
         }

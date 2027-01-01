@@ -66,7 +66,8 @@ public struct SQLServerDriver: DatabaseDriver {
             indexMethods: ["nonclustered", "clustered", "nonclustered columnstore"], orderedIndexMethods: ["nonclustered", "clustered"],
             // It refuses a value too, but for a session that asks to give one.
             hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, canEditRoutines: true, maintenance: Self.maintenance,
-            databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
+            databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false,
+            editabilityClearsWarnings: true)
     }
 
     private static let maintenance: [TableMaintenance] = [

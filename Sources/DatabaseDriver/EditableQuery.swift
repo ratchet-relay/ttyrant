@@ -14,7 +14,7 @@ package enum EditableQuery {
     /// The table that `sql` reads, as the parts of its name without quotes:
     /// `["public", "users"]`.
     package static func table(in sql: String, dialect: SQLDialect) throws -> [String] {
-        var reader = Reader(pieces: try pieces(of: sql, dialect: dialect))
+        var reader = Reader(pieces: try pieces(of: sql, dialect: dialect), isTransact: dialect.batchSeparator != nil)
         return try reader.table()
     }
 
@@ -45,7 +45,7 @@ package enum EditableQuery {
             var index = range.lowerBound
             while index < range.upperBound {
                 let start = index
-                while index < range.upperBound, isWordUnit(units[index]) { index += 1 }
+                while index < range.upperBound, isWordUnit(units[index], dialect) { index += 1 }
                 if index > start {
                     pieces.append(.word(String(decoding: units[start..<index], as: UTF16.self)))
                 } else {
@@ -78,16 +78,22 @@ package enum EditableQuery {
         return pieces
     }
 
-    private static func isWordUnit(_ unit: UInt16) -> Bool {
+    /// `#` and `@` are parts of a name in SQL Server: `#temporary`, `@variable`.
+    private static func isWordUnit(_ unit: UInt16, _ dialect: SQLDialect) -> Bool {
         (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122)
-            || unit == 95 || unit == 36 || unit > 127
+            || unit == 95 || unit == 36 || unit > 127 || UnicodeScalar(unit).map { dialect.nameMarks.contains(Character($0)) } == true
     }
 
     private struct Reader {
         let pieces: [Piece]
+        /// SQL Server's: a statement can follow another with nothing between them.
+        let isTransact: Bool
         var index = 0
 
-        init(pieces: [Piece]) { self.pieces = pieces }
+        init(pieces: [Piece], isTransact: Bool) {
+            self.pieces = pieces
+            self.isTransact = isTransact
+        }
 
         private static let joinWords: Set = [
             "join", "natural", "inner", "left", "right", "full", "cross", "straight_join", "lateral",
@@ -98,7 +104,14 @@ package enum EditableQuery {
             "any_value", "array_agg", "avg", "bit_and", "bit_or", "bit_xor", "bool_and", "bool_or", "count", "every",
             "group_concat", "json_agg", "json_arrayagg", "json_object_agg", "json_objectagg", "jsonb_agg",
             "jsonb_object_agg", "max", "min", "std", "stddev", "stddev_pop", "stddev_samp", "string_agg", "sum",
-            "var_pop", "var_samp", "variance", "xmlagg",
+            "var_pop", "var_samp", "variance", "xmlagg", "approx_count_distinct", "checksum_agg", "count_big", "stdev", "stdevp", "varp",
+        ]
+        /// What starts another statement in SQL Server. All but `receive` and `throw` are reserved there.
+        private static let starting: Set = [
+            "alter", "backup", "begin", "bulk", "checkpoint", "close", "commit", "create", "dbcc", "deallocate", "declare", "delete", "deny",
+            "drop", "exec", "execute", "goto", "grant", "if", "insert", "kill", "merge", "open", "print", "raiserror", "readtext", "receive",
+            "reconfigure", "restore", "return", "revert", "revoke", "rollback", "save", "select", "set", "setuser", "shutdown", "throw",
+            "truncate", "update", "updatetext", "use", "waitfor", "while", "writetext",
         ]
         /// Those of PostgreSQL that give a row several times over. There are
         /// others, the user's own among them: `RowSyntax.script` refuses to
@@ -115,6 +128,19 @@ package enum EditableQuery {
         private func isName(at place: Int) -> Bool {
             guard place > 0 else { return false }
             return pieces[place - 1] == .symbol(".") || pieces[place - 1].word == "as"
+        }
+
+        /// Whether another statement of SQL Server's starts here.
+        private func startsAnother(at place: Int) -> Bool {
+            guard isTransact, pieces.indices.contains(place), let word = pieces[place].word, !isName(at: place) else { return false }
+            let after = pieces.indices.contains(place + 1) ? pieces[place + 1].word : nil
+            switch word {
+            case "enable", "disable": return after == "trigger"
+            // `FETCH NEXT 5 ROWS` is the query's own. That of a cursor has a `FROM`, or only its name.
+            case "fetch": return after != "next" && after != "first"
+            case "from": return !(pieces[place - 1].word == "distinct" && isComparison(at: place - 1))
+            default: return Self.starting.contains(word)
+            }
         }
 
         mutating func table() throws -> [String] {
@@ -134,8 +160,17 @@ package enum EditableQuery {
                 index += 1
                 guard next == .symbol(".") else { break }
                 index += 1
+                // `sales..orders`: in the user's own schema there.
+                if isTransact, name.count == 1, next == .symbol(".") {
+                    name.append("")
+                    index += 1
+                }
             }
             guard !name.isEmpty, name.count <= 3, pieces[index - 1] != .symbol(".") else { throw unreadable }
+            if isTransact, let last = name.last {
+                if last.hasPrefix("#") { throw Refusal("“\(last)” is a temporary table") }
+                if last.hasPrefix("@") { throw Refusal("“\(last)” is a variable") }
+            }
             if next == .symbol("(") { throw Refusal("the query reads from a function") }
             if next == .symbol("*") { index += 1 }
             try readAfterTable()
@@ -163,6 +198,7 @@ package enum EditableQuery {
                         throw Refusal("the query can show a row more than once")
                     }
                     if open.isEmpty {
+                        if word != "from", startsAnother(at: index) { throw unreadable }
                         switch word {
                         // `a is distinct from b` compares.
                         case "distinct" where before != "is" && before != "not", "distinctrow": throw groups
@@ -194,6 +230,18 @@ package enum EditableQuery {
                 guard let name = piece.name else { throw unreadable }
                 if let word = piece.word {
                     if Self.joinWords.contains(word) { throw joins }
+                    if isTransact {
+                        let after = pieces.indices.contains(index + 1) ? pieces[index + 1] : nil
+                        if startsAnother(at: index) { throw unreadable }
+                        if word == "for", after?.word == "system_time" { throw Refusal("the query reads the table's history") }
+                        if word == "outer", after?.word == "apply" { throw joins }
+                        if word == "option", after == .symbol("(") { return }
+                        if word == "with", after == .symbol("(") {
+                            index += 1
+                            try skipParentheses()
+                            continue
+                        }
+                    }
                     if Self.clauses.contains(word) || Self.combining(word) { return }
                     if ["use", "force", "ignore", "partition", "tablesample"].contains(word) {
                         while next?.word != nil { index += 1 }
@@ -241,6 +289,7 @@ package enum EditableQuery {
                 if let word = piece.word, !isName(at: index), Self.combining(word) {
                     throw word == "into" ? unreadable : groups
                 }
+                if startsAnother(at: index) { throw unreadable }
                 index += 1
             }
         }
