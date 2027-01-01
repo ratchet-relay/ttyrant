@@ -2990,7 +2990,8 @@ struct PostgresPlanTests {
     }
 
     @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
-        try await looking(in: "plan_advice", """
+        // In a database of its own: an index made concurrently waits for what other tests do in theirs, and that can wait for it.
+        try await looking(in: "plan_advice", ofDatabase: "plan_advice", """
             create table "Big" (id int primary key, customer int, kind int, name varchar(20), place point);
             insert into "Big" select n, n % 5000, n % 3, 'n' || n from generate_series(1, 60000) n;
             create table parts (id int, customer int) partition by range (id);
@@ -3002,9 +3003,10 @@ struct PostgresPlanTests {
                 Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
             }
             let found = try await advice(#"select * from "Big" b where b.customer = 7 order by id"#)
-            #expect(found.map(\.sql) == [#"CREATE INDEX ON plan_advice."Big" (customer);"#])
+            #expect(found.map(\.sql) == [#"CREATE INDEX CONCURRENTLY ON plan_advice."Big" (customer);"#])
             #expect(found.first?.reason.contains("60,000") == true)
-            #expect(try await advice(#"select * from "Big" where name = 'n7'"#).map(\.sql) == [#"CREATE INDEX ON plan_advice."Big" (name);"#])
+            #expect(found.first?.reason.contains("does not block writes") == true)
+            #expect(try await advice(#"select * from "Big" where name = 'n7'"#).map(\.sql) == [#"CREATE INDEX CONCURRENTLY ON plan_advice."Big" (name);"#])
             for sql in [
                 #"select * from "Big" where kind = 1"#, #"select * from "Big" where customer + 0 = 7"#, "select * from parts where customer = 7",
                 #"select * from "Big" where id = 7"#, #"select * from "Big" where customer::text = '7'"#,
@@ -3423,10 +3425,16 @@ struct PostgresPlanTests {
     /// Runs `sql` in a new schema, then `test` with a connection that may do
     /// anything and one held to looking, both on that schema.
     private func looking(
-        in schema: String, limits: ReadLimits = ReadLimits(), _ sql: String,
+        in schema: String, ofDatabase database: String? = nil, limits: ReadLimits = ReadLimits(), _ sql: String,
         _ test: (_ writer: any DatabaseConnection, _ looker: any DatabaseConnection) async throws -> Void
     ) async throws {
-        let settings = try #require(TestServer.shared).settings
+        var settings = try #require(TestServer.shared).settings
+        if let database {
+            let maker = try await driver.connect(settings)
+            _ = try await maker.run("create database \(database)", rowLimit: 1)
+            await maker.close()
+            settings["dbname"] = database
+        }
         let writer = try await driver.connect(settings)
         _ = try await writer.run("create schema \(schema); set search_path = \(schema); \(sql)", rowLimit: 1)
         let looker = try await driver.connect(settings)

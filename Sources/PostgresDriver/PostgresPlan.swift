@@ -275,7 +275,11 @@ extension PostgresConnection {
             guard let schema = found.first?.first ?? nil else { return nil }
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
-            return .init(sql: "CREATE INDEX ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));")
+            // Without `CONCURRENTLY`, every write to the table waits until the index is made.
+            return .init(
+                sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));",
+                note: "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
+                    + "If it fails, drop the invalid index it leaves.")
         }
     }
 

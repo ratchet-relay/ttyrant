@@ -16,9 +16,12 @@ public struct PlanAdvice: Equatable, Sendable {
         /// Whether the server knows nothing of the column's values, so that
         /// the rows it says are kept are a fixed part of any table.
         public var isGuess: Bool
+        /// What to know before running it, as sentences for the user.
+        public var note: String?
 
-        public init(sql: String, isGuess: Bool = false) {
+        public init(sql: String, isGuess: Bool = false, note: String? = nil) {
             self.sql = sql
+            self.note = note
             self.isGuess = isGuess
         }
     }
@@ -93,7 +96,9 @@ extension DatabaseConnection {
                 PlanAdvice.keepsFew(condition, rows: rows, isGuess: index.isGuess)
             else { continue }
             advice[place] = PlanAdvice(
-                reason: PlanAdvice.reason(step, condition, rows: rows, isGuess: index.isGuess), sql: index.sql)
+                reason: [PlanAdvice.reason(step, condition, rows: rows, isGuess: index.isGuess), index.note]
+                    .compactMap { $0 }.joined(separator: " "),
+                sql: index.sql)
         }
         return advice
     }
