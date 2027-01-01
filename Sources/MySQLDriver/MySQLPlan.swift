@@ -41,7 +41,7 @@ extension MySQLConnection {
         _ = try runBlocking(
             """
             SET SESSION max_execution_time = \(limits.seconds * 1000), SESSION lock_wait_timeout = \(limits.lockSeconds),
-                SESSION innodb_lock_wait_timeout = \(limits.lockSeconds)
+                SESSION innodb_lock_wait_timeout = \(limits.lockSeconds), SESSION sql_notes = 1
             """, rowLimit: 0)
         _ = try runBlocking("SET SESSION TRANSACTION READ ONLY", rowLimit: 0)
         // MySQL gives sizes as they were up to a day ago, and has two ways to
@@ -162,7 +162,11 @@ extension MySQLConnection {
         } catch let error as DatabaseError where error.code == "1210" {
             throw Self.ownError("Each parameter of the statement needs a sample value, and there can be no others.", code: "1210")
         }
-        let steps = try MySQLPlan.steps(fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect))
+        // What the server made of the statement comes as a note on its plan.
+        let notes = (try? runBlocking("SHOW WARNINGS", rowLimit: .max).first?.rows) ?? []
+        let rewritten = notes.first { $0.count > 2 && $0[1] == "1003" }?[2]
+        let steps = try MySQLPlan.steps(
+            fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect), selects: rewritten.map(MySQLSelects.init))
         return QueryPlan(steps: steps, dependsOnValues: !values.isEmpty)
     }
 }
@@ -226,13 +230,13 @@ enum MySQLPlan {
         }
     }
 
-    static func steps(fromJSON text: String, names: MySQLTableNames) throws -> [QueryPlan.Step] {
+    static func steps(fromJSON text: String, names: MySQLTableNames, selects: MySQLSelects? = nil) throws -> [QueryPlan.Step] {
         guard let block = PlanJSON(text)?.object?["query_block"]?.object else {
             throw MySQLConnection.ownError("The server's plan could not be read.")
         }
         var names = names
         names.keepOwnNames(in: tableNames(in: .object(block)))
-        return Reader(names: names).parts(of: "query_block", .object(block), Reader.Around()).all
+        return Reader(names: names, selects: selects).parts(of: "query_block", .object(block), Reader.Around()).all
     }
 
     private static func tableNames(in value: PlanJSON) -> [String] {
@@ -243,6 +247,15 @@ enum MySQLPlan {
                 (member.key == "table" ? [member.value.object].compactMap { $0.flatMap { isDerived($0) ? nil : $0["table_name"]?.string } } : [])
                     + tableNames(in: member.value)
             }
+        default: []
+        }
+    }
+
+    /// The numbers of the `SELECT`s in an object.
+    private static func selects(in value: PlanJSON) -> [Int] {
+        switch value {
+        case .array(let list): list.flatMap(selects)
+        case .object(let node): node.members.flatMap { $0.key == "select_id" ? [$0.value.double].compactMap { $0.map { Int($0) } } : selects(in: $0.value) }
         default: []
         }
     }
@@ -273,6 +286,8 @@ enum MySQLPlan {
 
     private struct Reader {
         let names: MySQLTableNames
+        /// Nil where the server did not say.
+        let selects: MySQLSelects?
 
         /// Objects that only hold others: the steps in them take their place.
         private static let holders: Set = ["query_block", "materialized_from_subquery", "query_specifications"]
@@ -284,6 +299,8 @@ enum MySQLPlan {
             let runs: Double?
             /// How many rows a join has in all before this table.
             var rowsBefore: Double?
+            /// The number of the `SELECT` it is in.
+            var select: Int?
 
             init(runs: Double? = 1) {
                 self.runs = runs
@@ -321,6 +338,8 @@ enum MySQLPlan {
                 return each
             }
             guard let node = value.object else { return Parts() }
+            var around = around
+            if key == "query_block", let select = node["select_id"]?.double { around.select = Int(select) }
             if key == "table" { return Parts(own: [table(node, around)]) }
             var inner = children(of: node, around, isGrouping: key == "grouping_operation")
             // An order that an index gives costs no step.
@@ -388,11 +407,22 @@ enum MySQLPlan {
                     guard let subquery = value.object else { return [] }
                     // It runs for each group, and the plan does not say how many there are.
                     let isForGroups = isGrouping && member.key != "group_by_subqueries"
-                    let rows = isForGroups ? nil : rows(testedBy: node, read, around)
+                    let rows = isForGroups ? nil : ofResult(member.key, subquery, around) ?? rows(testedBy: node, read, around)
                     return parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
                 }
             }
             return Parts(own: read.own, subqueries: read.subqueries + found)
+        }
+
+        /// How many rows a subquery is for that is not in a condition on the
+        /// tables: one, where its query aggregates without groups, which the
+        /// plan does not say. Nil in what is aggregated, and in any other query,
+        /// where it is for each row read.
+        private func ofResult(_ key: String, _ subquery: PlanJSON.Object, _ around: Around) -> Double? {
+            guard ["select_list_subqueries", "having_subqueries", "order_by_subqueries"].contains(key), let selects, let select = around.select,
+                selects.givesOneRow.contains(select), !MySQLPlan.selects(in: .object(subquery)).contains(where: selects.aggregated.contains)
+            else { return nil }
+            return around.runs
         }
 
         /// How often a subquery runs in all. One that depends on a row of the
@@ -454,6 +484,63 @@ enum MySQLPlan {
                 }
             }
         }
+    }
+}
+
+/// What the plan leaves out of a statement's `SELECT`s, by their numbers. Read
+/// from what the server made of it: `/* select#1 */ select count(0) AS `n` from `t`.`c``.
+struct MySQLSelects {
+    /// Those that aggregate without a `GROUP BY`.
+    private(set) var givesOneRow: Set<Int> = []
+    /// Those inside what an aggregate is called with, such as `sum((select …))`.
+    private(set) var aggregated: Set<Int> = []
+
+    private static let aggregates: Set<Substring> = [
+        "count", "sum", "avg", "min", "max", "group_concat", "json_arrayagg", "json_objectagg", "bit_and", "bit_or", "bit_xor", "std", "stddev",
+        "stddev_pop", "stddev_samp", "variance", "var_pop", "var_samp", "any_value", "st_collect",
+    ]
+
+    /// What a pair of parentheses holds.
+    private struct Level {
+        /// The `SELECT` in it, and whether it is at what it reads and not yet at what it gives.
+        var select: Int?
+        var isReading = false
+        let isAggregate: Bool
+    }
+
+    init(_ text: String) {
+        var levels = [Level(isAggregate: false)]
+        var aggregating: Set<Int> = [], grouped: Set<Int> = []
+        /// A word that the next one or a parenthesis makes something of.
+        var last: Substring = ""
+        let tokens = text.matches(of: /`(?:[^`]|``)*`|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|\/\* select#(\d+) \*\/|([A-Za-z_][A-Za-z0-9_]*)|[()]|[^\s]/.dotMatchesNewlines())
+        for (place, token) in tokens.enumerated() {
+            let word = token.output.2 ?? ""
+            defer { last = word }
+            if let number = token.output.1.flatMap({ Int($0) }) {
+                // Aggregates around it, up to the query it is in.
+                for level in levels.reversed().prefix(while: { $0.select == nil }) where level.isAggregate { aggregated.insert(number) }
+                levels[levels.count - 1].select = number
+                levels[levels.count - 1].isReading = false
+            } else if token.output.0 == "(" {
+                levels.append(Level(isAggregate: Self.aggregates.contains(last)))
+            } else if token.output.0 == ")" {
+                guard levels.count > 1 else { continue }
+                let closed = levels.removeLast()
+                let isWindow = place + 1 < tokens.count && tokens[place + 1].output.0.lowercased() == "over"
+                // One in a condition on rows is of a query around that one.
+                if closed.isAggregate, !isWindow, let owner = levels.last(where: { $0.select != nil && !$0.isReading })?.select { aggregating.insert(owner) }
+            } else if levels[levels.count - 1].select != nil {
+                switch word {
+                case "from": levels[levels.count - 1].isReading = true
+                case "having": levels[levels.count - 1].isReading = false
+                case "by" where last == "group": grouped.insert(levels[levels.count - 1].select!)
+                case "by" where last == "order": levels[levels.count - 1].isReading = false
+                default: break
+                }
+            }
+        }
+        givesOneRow = aggregating.subtracting(grouped)
     }
 }
 

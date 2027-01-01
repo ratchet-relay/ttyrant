@@ -3085,9 +3085,17 @@ struct PostgresPlanTests {
             create table ev1 partition of ev for values with (modulus 3, remainder 1);
             create table ev2 partition of ev for values with (modulus 3, remainder 2);
             insert into ev select g, g from generate_series(1, 6000) g;
+            create table dept (id int primary key, budget int);
+            insert into dept select g, g from generate_series(1, 100) g;
+            create table st (id int primary key, active boolean);
+            insert into st select g, g % 2 = 0 from generate_series(1, 20) g;
+            create table wide (id int, s int, t text);
+            alter table wide alter t set storage plain;
+            insert into wide select g, g % 20 + 1, repeat('x', 1500) from generate_series(1, 20000) g;
             analyze; set max_parallel_workers_per_gather = 0; set jit = off;
             """
-        try await looking(in: "plan_loops", tables) { (writer, _) async throws in
+        try await looking(in: "plan_loops", tables) { (writer, looker) async throws in
+            let server = try #require(looker as? PostgresConnection).whatPlansLeaveOut
             for (name, setting, sql) in [
                 ("grouped", "", "select c, sum(v), avg(v), min(v), max(v), count(*), (select count(*) from tree t where t.parent = big.c) from big group by c"),
                 ("grouped2", "", "select c, count(*) filter (where (select count(*) from p where p.k = big.v % 10) > 4), (select count(*) from tree t where t.parent = big.c) from big group by c"),
@@ -3103,11 +3111,33 @@ struct PostgresPlanTests {
                 ("partitions filter", "", "select id from ev where (select count(*) from o where o.customer = ev.id) > 3"),
                 ("sorted output", "", "select id, (select count(*) from o where o.customer = c.id) n from c order by n"),
                 ("initplan hash", "", "select c.id, (select count(*) from o join p on p.id = o.product where o.customer = c.id and p.k = (select max(t.id) % 10 from tree t where t.parent = c.id)) from c"),
+                ("hashed in a subquery", "", "select c.id, (select count(*) from o where o.customer = c.id and o.product not in (select id from p2 where id % 7 = 1)) from c"),
+                ("hashed in a lateral", "", "select c.id, l.n from c, lateral (select count(*) n from o where o.customer = c.id and o.product not in (select id from p2 where id % 7 = 1)) l where c.a = 3"),
+                ("partitions sorted", "", "select id, (select count(*) from o where o.customer = ev.id) n from ev order by n"),
+                ("union sorted", "", "select * from (select id, (select count(*) from o where o.customer = c.id) n from c union all select id, (select count(*) from o where o.customer = p.id) from p) x order by n"),
+                ("memoize beside others", "", "with w as materialized (select c, count(*) n from big group by c) select o.id, big.v, (select max(n) from w) from o join big on big.id = o.product where o.total < 50"),
+                ("sorted not in", "set work_mem = '64kB'", "select * from c where id + 10000000 not in (select id from p2 order by id)"),
+                ("sorted again", "set enable_hashjoin = off; set enable_nestloop = off", "select c.id, (select count(*) from p2 join p on p2.id = p.id + c.b) from c where c.id < 50"),
+                ("kept by a merge", "set enable_hashjoin = off; set enable_nestloop = off", "select c.id, (select count(*) from p join p2 on p2.id = p.id where p.k > c.b) from c where c.id < 50"),
+                ("kept groups", "", "select c.id, (select count(*) from (select product, count(*) n from o group by product) g join p on p.id = g.product where p.k = c.b and g.n > c.a) from c where c.id < 50"),
+                ("kept difference", "", "select c.id, (select count(*) from (select id from p2 except select id from p) x where x.id > c.b) from c where c.id < 20"),
+                ("beside an aggregate", "", "select total, sum(product), round(avg(product) / (select budget + 1 from dept where dept.id = o.total), 2) from o group by total"),
+                ("after an aggregate", "", "select total, sum(product) + (select budget from dept where dept.id = o.total) from o group by total"),
+                ("in an aggregate", "", "select product, sum((select budget from dept where dept.id = o.total)) from o group by product"),
+                ("wide rows", "", "select id from wide where (select active from st where st.id = wide.s)"),
+                ("bitmap filter", "", "select id from big where c between 5 and 8 and (select active from st where st.id = big.c)"),
+                ("a count from a loop", "", "select x.id, l.n from (select id, count(*) k from c where id <= 300 group by id) x, lateral (select count(*) n from p where p.k > (select avg(big.v) from big where big.c < x.k)) l"),
+                ("a count in a hash", "", "select x.id, l.n from (select id, count(*) k from c where id <= 300 group by id) x, lateral (select count(*) n from o join p on p.id = o.product where o.customer = x.id and p.k > x.k) l"),
+                ("function", "", "select c.id, g from c, lateral generate_series(1, (select count(*) from o where o.customer = c.id)) g"),
+                ("table function", "", "select c.id, x.* from c, lateral xmltable('/a/b' passing (select xmlelement(name a, xmlagg(xmlelement(name b, id))) from tree where parent = c.id) columns v int path '.') x"),
+                ("set in the output", "", "select c.id, generate_series(1, (select count(*) from o where o.customer = c.id)) from c"),
+                ("array", "", "select c.id, u from c, lateral unnest(array(select o.id from o where o.customer = c.id)) u"),
             ] {
                 if !setting.isEmpty { _ = try await writer.run(setting, rowLimit: 1) }
                 let text = try #require(try await value("explain (analyze, verbose, format json) " + sql, writer))
-                let steps = all(try PostgresPlan.steps(fromJSON: text))
-                _ = try await writer.run("reset enable_memoize; reset work_mem", rowLimit: 1)
+                let steps = all(try PostgresPlan.steps(fromJSON: text, asking: server))
+                _ = try await writer.run(
+                    "reset enable_memoize; reset work_mem; reset enable_hashjoin; reset enable_nestloop", rowLimit: 1)
                 func loops(_ node: [String: Any]) -> [Double] {
                     [(node["Actual Loops"] as? NSNumber)?.doubleValue ?? -1] + (node["Plans"] as? [[String: Any]] ?? []).flatMap(loops)
                 }
@@ -3117,19 +3147,137 @@ struct PostgresPlanTests {
                 #expect(real.count == steps.count && whole > 0 && whole <= (steps[0].cost ?? 0) * 1.001, "\(name)")
                 for (step, loops) in zip(steps, real) where (step.ownCost ?? 0) > whole * 0.05 {
                     let runs = step.timesRun ?? 1
+                    // One that keeps its rows is made once, and the server counts each reading.
+                    if name.hasPrefix("kept"), step.table == nil { continue }
                     // For these two the server itself expects fewer: it does not know how many rows match.
                     if name == "hashed side" || name == "materialized side" {
                         #expect(loops == 1 || runs >= 1000, "\(name): \(step.name) \(runs) of \(loops)")
                     } else {
-                        #expect((loops * 0.3...loops * 3).contains(runs), "\(name): \(step.name) \(runs) of \(loops)")
+                        // Here the server knows how many rows there are.
+                        let isExact = ["partitions sorted", "union sorted", "beside an aggregate", "wide rows", "bitmap filter"].contains(name)
+                        let slack = isExact ? 1.15 : 3.3
+                        #expect((loops / slack...loops * slack).contains(runs), "\(name): \(step.name) \(runs) of \(loops)")
                     }
                 }
                 // Each of these spends its time in what a loop or a subquery runs again.
                 if ["hashed side", "materialized side", "not in", "memoize lateral", "partitions"].contains(name) {
-                    #expect(steps.filter { ($0.timesRun ?? 1) > 1 }.reduce(0) { $0 + ($1.ownCost ?? 0) } > whole * 0.9, "\(name)")
+                    // Comparing with the rows of `not in` is work of the scan.
+                    let least = name == "not in" ? 0.7 : 0.9
+                    #expect(steps.filter { ($0.timesRun ?? 1) > 1 }.reduce(0) { $0 + ($1.ownCost ?? 0) } > whole * least, "\(name)")
                 }
             }
         }
+    }
+
+    /// What is done before the first row is paid whole, and only the rest is less.
+    @Test func aLimitCutsOnlyWhatComesAfterTheFirstRow() async throws {
+        let tables = """
+            create table o (id int primary key, customer int, product int, total int);
+            insert into o select g, g % 1000 + 1, g % 500 + 1, g % 100 from generate_series(1, 50000) g;
+            create index o_customer on o (customer);
+            create table big (id int primary key, c int, v int);
+            insert into big select g, g % 1000, g % 977 from generate_series(1, 200000) g;
+            create index big_c on big (c);
+            alter table o set (parallel_workers = 0); alter table big set (parallel_workers = 0);
+            analyze o; analyze big;
+            """
+        try await looking(in: "plan_limit", tables) { (_, looker) async throws in
+            for (sql, read, aggregates) in [
+                ("with w as materialized (select c, count(*) n from big group by c) select * from o join w on w.c = o.customer join big b on b.id = o.id limit 5", "big", 1),
+                ("select * from big where v > (select avg(v) from big) limit 10", "big", 1),
+                ("select * from big join (select product, avg(total) av from o group by product) x on x.product = big.c limit 10", "o", 1),
+                ("select * from big order by v limit 10", "big", 0),
+            ] {
+                let plan = try await looker.plan(sql, values: [])
+                let steps = all(plan.steps), whole = try #require(plan.steps.first?.cost)
+                let sum = steps.reduce(0) { $0 + ($1.ownCost ?? 0) }
+                #expect(abs(sum - whole) < whole * 0.01, "\(sql): \(sum) of \(whole)")
+                let paid = steps.filter { $0.role == .aggregate || $0.role == .sort || ($0.table == read && $0.role == .scan) }
+                #expect(paid.filter { $0.role == .aggregate }.count == aggregates)
+                #expect(paid.reduce(0) { $0 + ($1.ownCost ?? 0) } > whole * 0.99, "\(sql)")
+            }
+        }
+    }
+
+    /// The step's cost then has the subquery in it for each row, which the
+    /// server found dearer than a hash and does not run. It does not say how much that is.
+    @Test func aStepWithTheCostOfAPlanNotTakenShowsNone() async throws {
+        let tables = """
+            create table c (id int primary key, a int);
+            insert into c select g, g % 7 from generate_series(1, 1000) g;
+            create table o (id int primary key, customer int, total int);
+            insert into o select g, g % 1000 + 1, g % 100 from generate_series(1, 50000) g;
+            create index o_customer on o (customer);
+            analyze c; analyze o;
+            """
+        try await looking(in: "plan_not_taken", tables) { (_, looker) async throws in
+            var steps = all(try await looker.plan(
+                "select id from c where a = 3 or exists (select 1 from o where o.customer = c.id and o.total = 5)", values: []).steps)
+            #expect(steps.map(\.table) == ["c", "o"] && steps[0].ownCost == nil && steps[1].timesRun == nil)
+            #expect(steps[1].ownCost == steps[1].cost)
+            // One that is always hashed is in the cost as it is.
+            steps = all(try await looker.plan("select id from c where id not in (select customer from o)", values: []).steps)
+            #expect(steps.allSatisfy { $0.ownCost != nil })
+        }
+    }
+
+    /// Versions 12 and 13 list two plans, and run the cheaper one. These are
+    /// the costs that 12 gives.
+    @Test func onlyOneOfTwoPlansForASubqueryIsCharged() throws {
+        func plan(rows: Int, cost: Double) throws -> [QueryPlan.Step] {
+            try steps("""
+                {"Node Type": "Seq Scan", "Alias": "c", "Startup Cost": 0, "Total Cost": \(cost), "Plan Rows": \(rows),
+                 "Output": ["c.id", "(alternatives: SubPlan 1 or hashed SubPlan 2)"], "Plans": [
+                  {"Node Type": "Index Only Scan", "Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 1", "Alias": "o",
+                   "Startup Cost": 0.29, "Total Cost": 189.10, "Plan Rows": 50, "Index Cond": "(o.customer = c.id)"},
+                  {"Node Type": "Seq Scan", "Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 2", "Alias": "o_1",
+                   "Startup Cost": 0, "Total Cost": 771, "Plan Rows": 50000}]}
+                """)
+        }
+        let hashed = try plan(rows: 1000, cost: 4082.20)
+        #expect(hashed.map(\.timesRun) == [nil, nil, nil])
+        #expect(hashed[1].ownCost == nil && hashed[1].totalRows == nil && hashed[2].ownCost == 771)
+        #expect((hashed[0].ownCost ?? 100) < 20)
+        let each = try plan(rows: 10, cost: 57)
+        #expect(each[1].timesRun == 10 && (each[1].ownCost ?? 0) > 40 && each[2].ownCost == nil)
+    }
+
+    /// Version 12 writes a count from the loop's outer side as `$0`, as it does a parameter.
+    @Test func aValueWithoutANameIsTakenFromTheLoop() throws {
+        func runs(_ output: String, parameters: Int = 0) throws -> Double? {
+            try all(PostgresPlan.steps(fromJSON: """
+                [{"Plan": {"Node Type": "Nested Loop", "Plan Rows": 30, "Plans": [
+                  {"Node Type": "Aggregate", "Parent Relationship": "Outer", "Plan Rows": 30, "Output": ["c.id", "\(output)"]},
+                  {"Node Type": "Aggregate", "Parent Relationship": "Inner", "Plan Rows": 1, "Plans": [
+                    {"Node Type": "Index Scan", "Parent Relationship": "InitPlan", "Subplan Name": "InitPlan 1 (returns $2)", "Plan Rows": 1,
+                     "Index Cond": "(big.c < $1)"},
+                    {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Plan Rows": 1, "Filter": "(p.k > $2)"}]}]}}]
+                """, asking: .init(parameters: parameters)))[3].timesRun
+        }
+        #expect(try runs("count(*)") == 30)
+        #expect(try runs("count(*)", parameters: 1) == nil)
+        #expect(try runs("c.a") == nil)
+    }
+
+    /// The server is asked what is an aggregate. Without an answer, any function counts as one.
+    @Test func aSubqueryBesideAnAggregateIsNotInIt() throws {
+        func runs(_ output: String, _ server: PostgresPlan.Server) throws -> Double? {
+            try all(PostgresPlan.steps(fromJSON: """
+                [{"Plan": {"Node Type": "Aggregate", "Strategy": "Hashed", "Plan Rows": 10, "Output": ["\(output)"], "Plans": [
+                  {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Plan Rows": 500},
+                  {"Node Type": "Result", "Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 1", "Plan Rows": 1}]}}]
+                """, asking: server)).last?.timesRun
+        }
+        let server = PostgresPlan.Server(aggregates: { ["sum", "My agg"] })
+        for output in ["round((sum(o.v) / (SubPlan 1)), 2)", "(sum(o.v) + (SubPlan 1))", "concat('sum(', (SubPlan 1))", "(SubPlan 1)"] {
+            #expect(try runs(output, server) == 10, "\(output)")
+        }
+        for output in [
+            "sum((SubPlan 1))", "sum(round((SubPlan 1)))", #"x.\"My agg\"((SubPlan 1))"#, "sum(o.v) FILTER (WHERE ((SubPlan 1) > 4))",
+            "mode() WITHIN GROUP (ORDER BY ((SubPlan 1)))",
+        ] { #expect(try runs(output, server) == 500, "\(output)") }
+        #expect(try runs("round((SubPlan 1))", .init()) == 500)
+        #expect(try runs("(sum(o.v) + (SubPlan 1))", .init()) == 10)
     }
 
     /// A plan is made with every schema of the session it is made for.

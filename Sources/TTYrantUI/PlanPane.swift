@@ -26,7 +26,7 @@ final class PlanPane: NSView {
     private let detailScroll = NSScrollView()
     let detailText = NSTextView()
     private let defaults: UserDefaults?
-    /// Until the user zooms, scrolls or picks a step, the graph is fitted to the pane.
+    /// Until the user zooms, scrolls, folds or picks a step, the graph is fitted to the pane.
     private var followsSize = true
     private var fittedSize = NSSize.zero
     /// Waits to show the details of a step that may be clicked again.
@@ -77,7 +77,7 @@ final class PlanPane: NSView {
         graphScroll.minMagnification = Self.zooms.lowerBound
         graphScroll.maxMagnification = Self.zooms.upperBound
         graphView.onSelect = { [weak self] in self?.selected($0, mayClickAgain: $1) }
-        graphView.onDrag = { [weak self] in self?.movedByHand() }
+        graphView.onArrange = { [weak self] in self?.movedByHand() }
         // A mouse's wheel may only say that it scrolled.
         for name in [
             NSScrollView.willStartLiveMagnifyNotification, NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification,

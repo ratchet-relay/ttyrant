@@ -32,8 +32,8 @@ final class PlanGraphView: NSView {
     /// Called with the step picked, and whether a second click may follow,
     /// which has to find the step where the first did.
     var onSelect: ((_ id: Int?, _ mayClickAgain: Bool) -> Void)?
-    /// The user moved the graph by dragging it.
-    var onDrag: (() -> Void)?
+    /// The user dragged the graph, or folded a part of it: it is to stay as it is now.
+    var onArrange: (() -> Void)?
     private var font = NSFont.systemFont(ofSize: 12)
     private var textColor = NSColor.textColor
     private var background = NSColor.textBackgroundColor
@@ -89,6 +89,8 @@ final class PlanGraphView: NSView {
     }
 
     func toggle(_ id: Int) {
+        guard !graph.nodes[id].children.isEmpty else { return }
+        onArrange?()
         // It stays where it is on screen: the columns count from the left.
         // Read first, as a graph that gets smaller moves by itself.
         let before = graph.frames[id], origin = enclosingScrollView?.contentView.bounds.origin
@@ -218,12 +220,13 @@ final class PlanGraphView: NSView {
             dragStart = enclosingScrollView.map { (event.locationInWindow, $0.contentView.bounds.origin) }
             return
         }
-        if event.clickCount == 2 { toggle(id) } else { select(id, mayClickAgain: !graph.nodes[id].children.isEmpty) }
+        // Also one with nothing to fold: the second click is not to land on another.
+        if event.clickCount == 2 { toggle(id) } else { select(id, mayClickAgain: true) }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let dragStart, let scroll = enclosingScrollView else { return }
-        onDrag?()
+        onArrange?()
         let scale = scroll.magnification
         self.scroll(NSPoint(
             x: dragStart.origin.x - (event.locationInWindow.x - dragStart.pointer.x) / scale,

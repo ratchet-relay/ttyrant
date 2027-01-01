@@ -150,6 +150,44 @@ import Testing
         }
     }
 
+    /// The first click must not move the graph, or the second one lands on another step.
+    @Test(arguments: [1100, 1400, 1800] as [CGFloat]) func aDoubleClickOnAStepWithNothingInsideFoldsNoOther(width: CGFloat) async throws {
+        let pane = pane(QueryPlan(steps: [.init(.sort, name: "Sort", ownCost: 1, steps: [.init(.aggregate, name: "Aggregate", ownCost: 1, steps: [
+            .init(.scan, name: "Seq Scan", table: "orders", ownCost: 8),
+        ])])]), width: width)
+        let window = window(pane), view = pane.graphView, frame = try #require(view.graph.frames[2])
+        for x in [frame.midX, frame.maxX - 20] {
+            let point = view.convert(NSPoint(x: x, y: frame.midY), to: nil)
+            for clicks in 1...2 {
+                try #require(window.contentView?.hitTest(point) === view)
+                view.mouseDown(with: try event(.leftMouseDown, at: point, clicks: clicks))
+            }
+            #expect(view.graph.folded.isEmpty && view.selected == 2)
+            await pane.opening?.value
+            #expect(pane.detailText.string.contains("Seq Scan"))
+            view.select(nil)
+            pane.layoutSubtreeIfNeeded()
+        }
+    }
+
+    @Test func aGraphWithAFoldedBranchStaysThereWhenThePaneIsResized() throws {
+        let pane = pane(QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: [
+            .init(.other, name: "Upper", ownCost: 1, steps: scans(40, "a")),
+            .init(.other, name: "Lower", ownCost: 1, steps: scans(39, "b") + [.init(.scan, name: "Seq Scan", table: "worst", ownCost: 90)]),
+        ])]))
+        let window = window(pane), view = pane.graphView, clip = pane.graphScroll.contentView
+        view.scroll(.zero)
+        let fold = try #require(view.foldFrame(1))
+        view.scrollToVisible(fold)
+        view.mouseDown(with: try event(.leftMouseDown, at: view.convert(NSPoint(x: fold.midX, y: fold.midY), to: nil)))
+        #expect(view.graph.folded == [1] && view.selected == nil)
+        let folded = clip.bounds.origin.y
+        pane.setFrameSize(NSSize(width: pane.frame.width, height: pane.frame.height + 1))
+        pane.layoutSubtreeIfNeeded()
+        #expect(abs(clip.bounds.origin.y - folded) < 2)
+        withExtendedLifetime(window) {}
+    }
+
     private func scans(_ count: Int, _ name: String) -> [QueryPlan.Step] {
         (0..<count).map { .init(.scan, name: "Seq Scan", table: "\(name)_\($0)", ownCost: 1) }
     }
@@ -203,7 +241,7 @@ import Testing
         #expect(large.graphView.visibleRect.intersects(try #require(large.graphView.graph.frames[100])))
         // One that the user has zoomed keeps its zoom.
         let zoomed = pane(width: 1000)
-        zoomed.graphView.onDrag?()
+        zoomed.graphView.onArrange?()
         enlarge(zoomed)
         #expect(zoomed.graphScroll.magnification == before)
     }

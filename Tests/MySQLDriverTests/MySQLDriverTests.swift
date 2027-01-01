@@ -2572,10 +2572,39 @@ struct MySQLPlanTests {
                 #expect(read != nil && read?.timesRun == nil && read?.ownCost == nil, "\(sql)")
             }
 
+            // Without groups there is one result, and what takes that runs once.
+            for sql in [
+                "select count(*), (select max(total) from o where o.customer = max(c.id)) m from c",
+                "select (select max(total) from o where o.customer = max(c.id)) m from c",
+                "select count(*) n from c having n > (select count(*) from o where o.customer = max(c.id))",
+            ] {
+                let read = try await steps(sql).first { $0.table == "o" }
+                #expect(read != nil && read?.timesRun == nil && read?.ownCost != nil && (read?.ownCost ?? 1) < 0.5, "\(sql)")
+            }
+            // But not what is aggregated, or is asked of the rows.
+            for sql in [
+                "select sum((select max(total) from o where o.customer = c.id)) m from c",
+                "select count(*) from c where (select max(total) from o where o.customer = c.id) > 5",
+            ] { #expect(isRun(try await steps(sql).first { $0.table == "o" }, each), "\(sql)") }
+
             // The table after a subquery's rows has its own cost only.
             plan = try await steps("select c.*, d.* from c join d on d.c = c.id where c.id in (select customer from o where total > 98)")
             #expect(plan.max { ($0.ownCost ?? 0) < ($1.ownCost ?? 0) }?.table == "o")
         }
+    }
+
+    /// As the server writes them, in the note on a plan.
+    @Test func aRewrittenStatementSaysWhichQueriesGiveOneRow() {
+        func read(_ text: String) -> [Set<Int>] { [MySQLSelects(text).givesOneRow, MySQLSelects(text).aggregated] }
+        #expect(read("/* select#1 */ select count(0) AS `n`,(/* select#2 */ select `t`.`o`.`id` from `t`.`o`) AS `m` from `t`.`c`") == [[1], []])
+        // An aggregate in a condition on rows is of the query around.
+        #expect(read("/* select#1 */ select (/* select#2 */ select 1 from `t`.`o` where (`t`.`o`.`a` = max(`t`.`c`.`id`))) AS `m` from `t`.`c`") == [[1], []])
+        #expect(read("/* select#1 */ select sum((/* select#2 */ select max(`t`.`o`.`a`) from `t`.`o`)) AS `m` from `t`.`c`") == [[1, 2], [2]])
+        #expect(read("/* select#1 */ select count(0) AS `n` from `t`.`c` group by `t`.`c`.`a` having (count(0) > 1)") == [[], []])
+        #expect(read("/* select#1 */ select count(0) OVER ()  AS `n`,'max(1)' AS `sum(``a``)` from `t`.`c`") == [[], []])
+        #expect(read("with `w` as (/* select#3 */ select max(`t`.`c`.`id`) AS `k` from `t`.`c`) /* select#1 */ select `w`.`k` AS `k` from `w`") == [[3], []])
+        #expect(read("/* select#1 */ select group_concat(`t`.`c`.`a` order by `t`.`c`.`a` ASC separator ',(') AS `g` from `t`.`c`") == [[1], []])
+        #expect(read("/* select#1 */ select 1 AS `1` union /* select#2 */ select count(0) AS `n` from `t`.`c`") == [[2], []])
     }
 
     @Test func anInvisibleIndexIsNotInUse() async throws {
