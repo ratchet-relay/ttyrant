@@ -33,6 +33,12 @@ private final class ServerLog: @unchecked Sendable {
         get { lock.withLock { held } }
         set { lock.withLock { held = newValue } }
     }
+    /// A connection is not let in while this is so.
+    private var heldConnecting = false
+    var isConnectingHeld: Bool {
+        get { lock.withLock { heldConnecting } }
+        set { lock.withLock { heldConnecting = newValue } }
+    }
     /// What listing the databases fails with.
     private var listing: DatabaseError?
     var listingError: DatabaseError? {
@@ -86,6 +92,8 @@ private struct FakeServer: DatabaseDriver {
     func isSystemSchema(_ name: String) -> Bool { name == "sys" }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         log.countConnection(to: settings["db"] ?? "app")
+        // Not ended by a cancel, as with a driver that finishes the try it is at.
+        while log.isConnectingHeld { try? await Task.sleep(for: .milliseconds(5)) }
         if log.isDown { throw DatabaseError(kind: .connection, message: "no answer") }
         let database = settings["db"] ?? "app"
         if log.gone.contains(database) {
@@ -931,8 +939,8 @@ private struct FakeServer: DatabaseDriver {
             return log.runs.last
         }
         let pane = pane(["connection": "t"])
-        // Without a session, it is where the server puts a new one.
-        #expect(await explain(pane) == "plan q @ app.")
+        // The first one connects the tab, and looks where that session does.
+        #expect(await explain(pane) == "plan q @ app.public,sales")
         await run("q", in: pane)
         #expect(await explain(pane) == "plan q @ app.public,sales")
         await run("schema sales", in: pane)
@@ -942,11 +950,192 @@ private struct FakeServer: DatabaseDriver {
         (pane.keyView as? NSTextView)?.string = "q"
         #expect(await explain(pane) == "plan q @ app.sales,public")
 
-        // The session is still on the server the connection was for before.
+        // The session was on the server the connection was for before, and moves.
         let other = self.pane(["connection": "t"])
         await run("q", in: other)
         store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
-        #expect(await explain(other) == "plan q @ other.")
+        #expect(await explain(other) == "plan q @ other.public,sales")
+        #expect(other.status.place == "other · me@fake · Fake 1")
+        #expect(store.isLive("t", database: "other"))
+    }
+
+    @Test func explainConnectsTheTabAsARunDoes() async {
+        let pane = pane(["connection": "t"])
+        #expect(!store.isLive("t"))
+        pane.explain()
+        await settle(pane)
+        #expect(store.isLive("t", database: "app") && pane.status == QueryStatus(place: "app · me@fake · Fake 1", isConnected: true))
+        // The tab's own, and the plan's.
+        #expect(log.runs == ["plan q @ app.public,sales"] && log.connections == 2)
+        // The next plan and the next run are on the session there is.
+        pane.explain()
+        await settle(pane)
+        #expect(log.connections == 3 && store.live["t"] == ["app": 1])
+        await run("begin", in: pane)
+        #expect(pane.isInTransaction && store.live["t"] == ["app": 1] && !log.lines.contains("close"))
+        pane.letGoOfConnection()
+        #expect(!store.isLive("t") && !pane.status.isConnected)
+        pane.terminate()
+    }
+
+    /// The rows under the connection, and not only its lamp.
+    @Test func explainOpensTheDatabaseInTheConnectionsPanel() async {
+        let app = AppDelegate(connections: store)
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        let pane = controller.newQueryTab(connection: "t", text: "q")
+        func rows() -> [String] { controller.connectionsModel.rows.map(\.id) }
+        #expect(!rows().contains("t/app"))
+        pane.explain()
+        await settle(pane)
+        await wait { rows().contains("t/app/public") && controller.connectionsModel.expanded.contains("t/app/public") }
+        // Turned off while a plan is made, it stays off.
+        log.isConnectingHeld = true
+        pane.explain()
+        await wait { pane.runSummary?.text.hasPrefix("Planning") == true }
+        store.disconnect("t")
+        log.isConnectingHeld = false
+        await settle(pane)
+        #expect(store.state("t") == .disconnected && !rows().contains("t/app"))
+    }
+
+    /// Nothing was sent, so what the last run brought is still there.
+    @Test(arguments: [false, true]) func aCancelWhileItConnectsKeepsTheRows(explains: Bool) async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        let card = pane.card
+        pane.letGoOfConnection()
+        log.isConnectingHeld = true
+        if explains { pane.explain() } else { pane.run() }
+        await wait { pane.runSummary?.text.hasPrefix("Connecting") == true }
+        pane.cancel()
+        log.isConnectingHeld = false
+        await settle(pane)
+        #expect(pane.grid.result?.rows.count == 1 && pane.footer.stringValue == "Canceled.")
+        #expect(explains ? pane.card.state == card.state && pane.card.lines == card.lines : pane.card.state == "Canceled")
+        pane.terminate()
+    }
+
+    /// The card is about the last run, and a plan is none.
+    @Test func explainLeavesWhatTheLastRunCameTo() async {
+        let pane = pane(["connection": "t"])
+        await run("rows", in: pane)
+        let card = pane.card
+        pane.letGoOfConnection()
+        log.isDown = true
+        pane.explain()
+        await settle(pane)
+        #expect(pane.messages.text == "no answer" && pane.card.state == card.state && pane.card.lines == card.lines)
+        log.isDown = false
+        pane.explain()
+        await settle(pane)
+        #expect(pane.card.state == card.state && pane.card.lines == card.lines)
+        pane.terminate()
+    }
+
+    @Test func explainFollowsTheConnectionLine() async throws {
+        let pane = pane(["url": "tree://host", "driver": "tree"])
+        await run("q", in: pane)
+        let field = try #require(Mirror(reflecting: pane).descendant("connectionField") as? NSTextField)
+        field.stringValue = "flat://host"
+        pane.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        log.clear()
+        pane.explain()
+        await settle(pane)
+        #expect(pane.status.isConnected && log.runs == ["plan q @ app."])
+        await waitUntil { log.lines.contains("close") }
+        #expect(log.lines.contains("close"))
+        pane.terminate()
+    }
+
+    /// A run and a plan both move a tab whose connection was edited, and ask first when its session has something to lose.
+    @Test(arguments: [false, true], [false, true])
+    func aTabAsksBeforeItLeavesItsSessionToFollowItsConnection(explains: Bool, isURL: Bool) async throws {
+        let pane = pane(isURL ? ["url": "tree://host", "driver": "tree"] : ["connection": "t"])
+        @MainActor final class Asked { var titles: [String] = []; var answer = false }
+        let asked = Asked()
+        pane.confirm = { title, _, _ in
+            asked.titles.append(title)
+            return asked.answer
+        }
+        func start() async {
+            log.clear()
+            if explains { pane.explain() } else { pane.run() }
+            await settle(pane)
+        }
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        // Where it is already, nothing is lost.
+        await start()
+        #expect(asked.titles.isEmpty && log.runs.count == 1)
+        await run("rows", in: pane)
+        (pane.keyView as? NSTextView)?.string = "q"
+
+        if isURL {
+            let field = try #require(Mirror(reflecting: pane).descendant("connectionField") as? NSTextField)
+            field.stringValue = "flat://host"
+            pane.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        } else {
+            store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
+        }
+        await start()
+        #expect(asked.titles == ["Close this tab's session?"])
+        #expect(log.lines.isEmpty && pane.status.isConnected)
+        #expect(pane.footer.stringValue == "Canceled." && pane.grid.result?.rows.count == 1)
+
+        asked.answer = true
+        await start()
+        #expect(asked.titles.count == 2 && log.runs.count == 1 && pane.status.isConnected)
+        #expect(log.runs.first?.contains(isURL ? "@ app" : "@ other") == true)
+        await wait { log.lines.contains("close") }
+        // It has moved, and there is nothing more to ask.
+        await start()
+        #expect(asked.titles.count == 2 && log.runs.count == 1)
+        pane.terminate()
+    }
+
+    @Test func aSessionThatDoesNotAnswerDoesNotHoldUpTheMove() async {
+        let pane = pane(["connection": "t"])
+        var asked = 0
+        pane.confirm = { _, _, _ in asked += 1; return false }
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        log.isHeld = true
+        store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
+        await run("q", in: pane)
+        #expect(asked == 0 && log.runs.last == "q @ other.public")
+        log.isHeld = false
+        pane.terminate()
+    }
+
+    /// Both say the same and leave the tab off.
+    @Test func explainThatCannotConnectSaysWhatARunSays() async {
+        log.isDown = true
+        let ran = pane(["connection": "t"]), explained = pane(["connection": "t"])
+        await run("q", in: ran)
+        explained.explain()
+        await settle(explained)
+        #expect(log.connections == 2 && log.runs.isEmpty && !store.isLive("t"))
+        #expect(explained.messages.text == "no answer" && explained.messages.text == ran.messages.text)
+        #expect(explained.footer.stringValue == ran.footer.stringValue && explained.status == ran.status)
+    }
+
+    @Test func cancelWhileExplainConnectsLeavesTheTabOff() async {
+        log.isConnectingHeld = true
+        let pane = pane(["connection": "t"])
+        pane.explain()
+        await wait { log.connections == 1 }
+        pane.cancel()
+        #expect(pane.isBusy)
+        log.isConnectingHeld = false
+        await settle(pane)
+        #expect(log.connections == 1 && log.runs.isEmpty && !store.isLive("t") && !pane.status.isConnected)
+        #expect(pane.footer.stringValue.hasPrefix("Canceled"))
+        // It works the next time.
+        pane.explain()
+        await settle(pane)
+        #expect(store.isLive("t", database: "app"))
+        pane.terminate()
     }
 
     @Test func aSavedQueryKeepsItsSchema() async throws {

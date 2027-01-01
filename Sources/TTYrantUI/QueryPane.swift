@@ -215,7 +215,7 @@ final class QueryPane: NSObject, Pane {
     /// What the window's status bar says of the tab is something else now.
     var onStatusChange: (() -> Void)?
     var onClose: (() -> Void)?
-    /// A run on a saved connection reached the database: the connection's
+    /// A run or a plan on a saved connection reached the database: the connection's
     /// id, the database, the names the SQL wrote before a dot, and the
     /// schema unqualified names land in, when known.
     var onRan: ((String, String?, [String], String?) -> Void)?
@@ -631,8 +631,8 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         if viewTab != nil { return runView(explains: false) }
-        followConnectionLine()
-        guard let driver else { return }
+        // The tab itself follows the line once it connects, as its session may have something to lose.
+        guard let driver = lineDriver() else { return }
         read(all: all, on: driver, unclear: "Nothing ran") { await $0.run($1, on: driver) }
     }
 
@@ -765,31 +765,44 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         if viewTab != nil { return runView(explains: true) }
-        // The driver of what the connection line says now, without making
-        // the tab follow it: that would close a session Explain does not need.
+        // The tab itself follows the line once it connects, as its session may have something to lose.
         guard let driver = lineDriver() else { return }
         read(all: all, on: driver, unclear: "Nothing to explain") { await $0.explain($1.sql, after: $1.before, on: driver) }
     }
 
-    /// On a connection of its own that can change nothing, as the store's
-    /// `look` does: the tab's session is left as it is, and is not seen.
+    /// Connects the tab as a run does. The plan is made on a connection of
+    /// its own that can change nothing, as the store's `look` does: the tab's
+    /// session is left as it is for the next run, and is not seen.
     private func explain(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
-        isPlanning = true
         idleClose?.cancel()
+        var mayBeGone = false
         defer {
             running = nil
             isPlanning = false
             showRunning(false)
             scheduleIdleClose()
+            if mayBeGone { checkPlace() }
         }
+        let connection: any DatabaseConnection
+        do {
+            connection = try await connected(driver)
+        } catch {
+            mayBeGone = showNotConnected(error, sql: sql, after: before)
+            return
+        }
+        // As after a run, the Connections panel opens on where the tab is. Not when it was turned off there meanwhile.
+        defer {
+            if self.connection != nil, let savedConnectionID { onRan?(savedConnectionID, reportedDatabase ?? nil, [], sessionSchema) }
+        }
+        // Only from here on: until then, Cancel stops the connecting.
+        isPlanning = true
         wait(for: "Planning…")
         let target = target
         // Every schema the session looks in, not only the first, unless the
-        // tab was pointed at another schema or server since. Not asked for
-        // long: a session that is gone does not answer.
+        // tab was pointed at another schema since. Not asked for long: a
+        // session that is gone does not answer.
         var schemas = target.schema.map { [$0] } ?? []
-        if driver.hasSchemas, let connection, let key = try? connectionKey(driver, target), connectedTo == key,
-            let path = await answer(within: .seconds(2), { await connection.schemaPath() }) ?? nil,
+        if driver.hasSchemas, let path = await answer(within: .seconds(2), { await connection.schemaPath() }) ?? nil,
             target.schema == nil || target.schema == sessionSchema {
             schemas = path
         }
@@ -973,6 +986,22 @@ final class QueryPane: NSObject, Pane {
         relayoutBottom()
     }
 
+    /// Says why the tab could not connect to run or explain something. Returns
+    /// whether its database or schema may be gone, to look once it is free.
+    /// After a cancel nothing was sent, and the rows or the plan there stay.
+    private func showNotConnected(_ error: any Error, sql: String, after before: String) -> Bool {
+        if error is CancellationError || (error as? DatabaseError)?.kind == .canceled {
+            waiting = nil
+            say("Canceled.")
+            return false
+        }
+        show(error, sql: sql, after: before)
+        guard let error = error as? DatabaseError, !Task.isCancelled, error.refusesOnlyDatabase || error.kind == .query else { return false }
+        // It signed in, so looking again does no harm.
+        lookedWith = nil
+        return true
+    }
+
     private func run(_ chosen: QueryReading.Chosen, on driver: any DatabaseDriver) async {
         let (sql, before) = (chosen.sql, chosen.before)
         idleClose?.cancel()
@@ -989,12 +1018,8 @@ final class QueryPane: NSObject, Pane {
         do {
             connection = try await connected(driver)
         } catch {
-            show(error, sql: sql, after: before)
-            if let error = error as? DatabaseError, !Task.isCancelled, error.refusesOnlyDatabase || error.kind == .query {
-                // It signed in, so looking again does no harm.
-                lookedWith = nil
-                mayBeGone = true
-            }
+            noteFailedRun(error, sql: sql, after: before)
+            mayBeGone = showNotConnected(error, sql: sql, after: before)
             return
         }
         guard !Task.isCancelled else { return }
@@ -1018,6 +1043,7 @@ final class QueryPane: NSObject, Pane {
             elapsed = clock.now - start
             shownSQL = sql
             mayHaveChanged = (error as? DatabaseError)?.resultsBefore.isEmpty == false
+            noteFailedRun(error, sql: sql, after: before)
             show(error, sql: sql, after: before)
         }
         // Before anything else, as it looks at what the session is set to.
@@ -1269,15 +1295,20 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// The open connection, or a new one when there is none or the
-    /// connection line has changed since.
+    /// connection line has changed since. Asks first when the old one has
+    /// something to lose; a no is a cancel, and leaves it open.
     private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
         let target = target
         let key = try connectionKey(driver, target)
         if let connection, connectedTo == key { return connection }
-        dropConnection()
         wait(for: "Connecting…")
         isConnecting = true
         defer { isConnecting = false }
+        // Not asked for long: a session that is gone does not answer.
+        guard await mayLeaveSession(within: .seconds(2)) else { throw CancellationError() }
+        try Task.checkCancellation()
+        dropConnection()
+        use(driver)
         do {
             await checkHasEnded()
             let settings = try await connectionSettings(driver, target)
@@ -1715,11 +1746,20 @@ final class QueryPane: NSObject, Pane {
         return [.init(kind: .notice, text: warning)]
     }
 
-    private func show(_ error: any Error, sql: String, after before: String) {
-        // Stopping a query is the user's doing, not a failure.
-        let error = error as? DatabaseError
-            ?? DatabaseError(kind: error is CancellationError ? .canceled : .query, message: String(describing: error))
+    /// What the card says a run that failed came to. Not for a plan, which is no run.
+    private func noteFailedRun(_ error: any Error, sql: String, after before: String) {
+        let error = Self.databaseError(error)
         lastRun = (QueryText.describe(error, in: sql, after: before), error.kind == .canceled ? .canceled : .failed)
+    }
+
+    private static func databaseError(_ error: any Error) -> DatabaseError {
+        // Stopping a query is the user's doing, not a failure.
+        error as? DatabaseError
+            ?? DatabaseError(kind: error is CancellationError ? .canceled : .query, message: String(describing: error))
+    }
+
+    private func show(_ error: any Error, sql: String, after before: String) {
+        let error = Self.databaseError(error)
         // What ran before the statement that failed still has its results.
         show(error.resultsBefore, error: error, sql: sql, after: before, elapsed: elapsed)
         if error.kind == .connection, connection != nil {
@@ -2106,9 +2146,12 @@ final class QueryPane: NSObject, Pane {
     var isPlaceMissing: Bool { missing != nil }
 
     /// Whether the open session may be closed: it has nothing to lose, or the
-    /// user says so.
-    private func mayLeaveSession() async -> Bool {
-        guard let reason = await connection?.reasonToStayOpen() else { return true }
+    /// user says so. One that does not answer within the limit, when there is
+    /// one, is taken to have nothing.
+    private func mayLeaveSession(within limit: Duration? = nil) async -> Bool {
+        let found = if let limit { await reasonToStayOpen(within: limit) } else { await connection?.reasonToStayOpen() }
+        // Canceled meanwhile, there is nothing to ask about anymore.
+        guard let reason = found, !Task.isCancelled else { return true }
         return await withCheckedContinuation { done in
             // Not from the main queue, which the dialog would hold up.
             RunLoop.main.perform {
@@ -2716,8 +2759,11 @@ final class QueryPane: NSObject, Pane {
     /// A tab on no saved connection talks to whichever database its
     /// connection line is for.
     private func followConnectionLine() {
-        guard let chosen = lineDriver(), chosen.id != driverID else { return }
-        dropConnection()
+        if let chosen = lineDriver() { use(chosen) }
+    }
+
+    private func use(_ chosen: any DatabaseDriver) {
+        guard chosen.id != driverID else { return }
         driverID = chosen.id
         driver = chosen
         sql.dialect = chosen.dialect
@@ -2727,8 +2773,8 @@ final class QueryPane: NSObject, Pane {
 
     @objc private func connectionEntered() {
         guard running == nil else { return }
-        followConnectionLine()
-        guard let driver else { return }
+        // The tab itself follows the line once it connects, as its session may have something to lose.
+        guard let driver = lineDriver() else { return }
         running = Task { [weak self] in
             guard let self else { return }
             defer {
