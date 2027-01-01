@@ -1184,6 +1184,59 @@ private struct FakeServer: DatabaseDriver {
         #expect(!pane.isInTransaction)
     }
 
+    /// Closing its connection would roll the transaction back.
+    @Test func everyWayToCloseAsksAboutAnOpenTransaction() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app, docks: [.left: Dock()])
+        controller.confirm = { _, _, _ in true }
+        defer { controller.window?.close() }
+        let window = try #require(controller.window)
+        controller.newWorkspace(directory: nil)
+        let pane = pane(["connection": "t", "unedited": "true"])
+        controller.open(pane)
+        let tab = try #require(controller.layout.selected)
+        let workspace = try #require(controller.layout.workspace(controller.layout.selectedWorkspace))
+        func asksOfTransaction() -> Bool { controller.activeWork.contains(.transaction(tab: pane.title)) }
+        await run("begin", in: pane)
+        #expect(asksOfTransaction())
+
+        // Its text is asked about after the transaction, if the user goes on.
+        controller.queryPrompts.closing = { _, _ in .cancel }
+        var asked: [String] = []
+        var details: [String] = []
+        controller.confirm = { question, detail, _ in
+            asked.append(question)
+            details.append(detail)
+            return false
+        }
+        controller.closeActivePane()
+        controller.tabBar(controller.tabBar, close: tab.id)
+        controller.closeSelectedWorkspace()
+        #expect(!controller.windowShouldClose(window))
+        #expect(asked == ["Close this pane?", "Close this tab?", "Close \(workspace.title)?", "Close this window?"])
+        #expect(details.allSatisfy { $0.contains("A transaction is open in “\(pane.title)”.") })
+        #expect(controller.activePane === pane && pane.isInTransaction)
+
+        // While a query runs in it, both are said.
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "hold"
+        pane.run()
+        #expect(pane.isBusy && controller.activeWork.filter { $0 == .query || $0 == .transaction(tab: pane.title) }.count == 2)
+        controller.closeActivePane()
+        #expect(details.last?.hasPrefix("A query is running. A transaction is open in “\(pane.title)”.") == true)
+        log.isHeld = false
+        await settle(pane)
+
+        // Committed, there is nothing to ask about.
+        await run("commit", in: pane)
+        #expect(!asksOfTransaction())
+        await run("begin", in: pane)
+        controller.confirm = { _, _, _ in true }
+        controller.queryPrompts.closing = { _, _ in .dontSave }
+        controller.closeActivePane()
+        #expect(controller.pane(tab.activePane) == nil)
+    }
+
     /// The line under the grid is empty while a run waits, and then has what it came to.
     @Test func onlyTheStatusBarCountsARun() async {
         let pane = pane(["connection": "t"])

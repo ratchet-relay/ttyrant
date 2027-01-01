@@ -420,13 +420,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     var activeWork: [ActiveWork] { activeWork(in: layout.panes) }
 
     private func activeWork(in ids: [PaneID]) -> [ActiveWork] {
-        ids.compactMap { id in
-            guard let pane = panes[id], pane.isBusy else { return nil }
-            guard let terminal = pane as? TerminalPane else { return .query }
-            return .terminal(
+        ids.flatMap { id -> [ActiveWork] in
+            guard let pane = panes[id] else { return [] }
+            // A query that runs says nothing of the transaction it runs in.
+            let transaction = (pane as? QueryPane).flatMap { $0.isInTransaction ? ActiveWork.transaction(tab: $0.title) : nil }
+            guard pane.isBusy else { return [transaction].compactMap { $0 } }
+            guard let terminal = pane as? TerminalPane else { return [.query, transaction].compactMap { $0 } }
+            let work = ActiveWork.terminal(
                 program: terminal.busyWith, isClaude: terminal.runsClaude,
                 agent: app?.agents.roster[id.rawValue.uuidString],
                 tab: layout.tab(containing: id).flatMap { panes[$0.activePane]?.title })
+            return [work].compactMap { $0 }
         }
     }
 
