@@ -2214,6 +2214,26 @@ struct MySQLRenameTests {
         await connection.close()
     }
 
+    /// The prompt has to fit on the screen.
+    @Test func manyUsersWithRightsAreCounted() async throws {
+        let driver = MySQLDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        let users = (10...21).map { "many_\($0)" }
+        for sql in [
+            "drop table if exists rights_many", "drop user if exists \(users.joined(separator: ", "))", "create table rights_many (a int)",
+            "create user \(users.joined(separator: ", "))", "grant select on rights_many to \(users.prefix(10).joined(separator: ", "))",
+        ] { try await run(sql) }
+        let table = CatalogObject(kind: .table, name: "rights_many")
+        let ten = try #require(try await connection.warning(renaming: table, to: "rights_few"))
+        #expect(ten.hasSuffix("many_18@%, many_19@%."))
+        try await run("grant select on rights_many to many_20, many_21")
+        let twelve = try #require(try await connection.warning(renaming: table, to: "rights_few"))
+        #expect(twelve.hasSuffix("many_18@%, many_19@% and 2 more.") && !twelve.contains("many_20"))
+        for sql in ["drop table rights_many", "drop user \(users.joined(separator: ", "))"] { try await run(sql) }
+        await connection.close()
+    }
+
     /// Where the server takes both for one name, the rights stay.
     @Test func aTableThatChangesOnlyItsCaseWarnsWhereRightsAreLost() async throws {
         let driver = MySQLDriver()

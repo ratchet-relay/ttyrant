@@ -150,7 +150,10 @@ extension MySQLConnection {
               AND \(matches("Table_name", Self.literal(name)))
             """
         ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
-        return users.isEmpty ? nil : users.joined(separator: ", ")
+        guard !users.isEmpty else { return nil }
+        // An alert is as tall as its text: with them all, its buttons could be below the screen.
+        let (named, others) = (users.prefix(10).joined(separator: ", "), users.count - 10)
+        return others > 0 ? "\(named) and \(others) more" : named
     }
 
     /// A routine runs with the SQL mode it was made in, so the one it had is
