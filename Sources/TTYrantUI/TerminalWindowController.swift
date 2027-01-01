@@ -900,13 +900,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// or brings forward the one already open on it. With a file, the review
     /// scrolls to that file's change.
     func openReview(of agentPane: String, turn id: Int, file: String?) {
-        let existing = panes.first { ($0.value as? ReviewPane).map { $0.model.agentPane == agentPane && $0.model.turnID == id } == true }
+        let agent = app?.agents.roster[agentPane]
+        let turn = agent?.turns.first { $0.id == id }
+        let existing = panes.first {
+            guard let model = ($0.value as? ReviewPane)?.model, model.agentPane == agentPane else { return false }
+            // A turn that is gone from the agents has only its number to go by.
+            return turn.map(model.isReview(of:)) ?? (model.turnID == id)
+        }
         let pane: ReviewPane
         if let (paneID, found) = existing.map({ ($0.key, $0.value as! ReviewPane) }), let tab = layout.tab(containing: paneID) {
             pane = found
             jump { layout.select(tab.id) }
         } else {
-            guard let agent = app?.agents.roster[agentPane], let turn = agent.turns.first(where: { $0.id == id }) else { return }
+            guard let agent, let turn else { return }
             let paneID = PaneID()
             pane = ReviewPane(
                 model: ReviewModel(agentPane: agentPane, turn: turn, agentTitle: agent.title, store: app?.agents),
