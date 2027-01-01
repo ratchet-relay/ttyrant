@@ -259,7 +259,7 @@ final class QueryPane: NSObject, Pane {
     /// A plan is being made: Cancel stops its task, not the tab's session.
     private var isPlanning = false
     private var resultsTable: StackedView?
-    private let resultPicker = NSPopUpButton()
+    let resultPicker = NSPopUpButton()
     let footer = StatusText()
     /// What a run is waiting on, `Connecting…` or `Running…`, and since when.
     private var waiting: (label: String, since: ContinuousClock.Instant)? {
@@ -334,10 +334,15 @@ final class QueryPane: NSObject, Pane {
     /// What it waits on, and for how long from the first second on. Sooner than a terminal's command, and not later when
     /// what it waits on changes.
     var runSummary: CommandStatus.Summary? {
+        guard let waiting else { return nil }
         let now = ContinuousClock.now
-        guard let waiting, now - waitStart >= Self.quietWait else { return nil }
-        let seconds = TimeInterval((now - waiting.since).components.seconds)
-        let label = waiting.label.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+        return Self.summary(of: waiting.label, after: now - waiting.since, waited: now - waitStart)
+    }
+    /// `elapsed` is how long it has waited on this, `waited` how long in all.
+    static func summary(of label: String, after elapsed: Duration, waited: Duration) -> CommandStatus.Summary? {
+        guard waited >= quietWait else { return nil }
+        let seconds = TimeInterval(elapsed.components.seconds)
+        let label = label.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
         guard seconds >= 1 else { return .init(kind: .running, text: label) }
         return .init(kind: .running, text: "\(label) · \(CommandStatus.duration(seconds))")
     }
@@ -1338,7 +1343,8 @@ final class QueryPane: NSObject, Pane {
         grid.commitTyping()
         runLine = nil
         showPickedRows()
-        sayResults()
+        // While something runs, the line is about that.
+        if waiting == nil { sayResults() }
         askAboutPicked()
     }
 

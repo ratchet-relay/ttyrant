@@ -1008,10 +1008,7 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.footer.stringValue == said)
         await wait { pane.footer.stringValue.isEmpty }
         #expect(pane.footer.onClick == nil && pane.footer.fittingSize.height == height)
-        // At first without a time, and not only once there is one.
-        await wait { pane.runSummary?.text == "Running" }
-        #expect(pane.runSummary == .init(kind: .running, text: "Running"))
-        await wait { pane.runSummary?.text != "Running" }
+        await wait { pane.runSummary?.text.hasPrefix("Running · ") == true }
         #expect(pane.runSummary?.kind == .running && pane.runSummary?.text.wholeMatch(of: /Running · [1-9].*s/) != nil)
         #expect(pane.untilNextSummary.map { $0 > 0 && $0 <= 1 } == true)
         #expect(pane.isWaiting && pane.footer.stringValue.isEmpty)
@@ -1020,6 +1017,63 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.runSummary == nil && !pane.isWaiting)
         #expect(pane.footer.stringValue.hasPrefix("Nothing came back"))
         pane.terminate()
+    }
+
+    /// Soon, at first without a time, and not later when what it waits on changes.
+    @Test func aWaitIsShownBeforeItsFirstSecond() {
+        func text(_ elapsed: Int, _ waited: Int) -> String? {
+            QueryPane.summary(of: "Running…", after: .milliseconds(elapsed), waited: .milliseconds(waited))?.text
+        }
+        #expect(text(199, 199) == nil)
+        #expect(text(200, 200) == "Running" && text(0, 900) == "Running" && text(999, 999) == "Running")
+        #expect(text(1_000, 1_000) == "Running · 1s" && text(65_000, 70_000) == "Running · 1m 5s")
+    }
+
+    @Test func anotherResultPickedDuringARunLeavesTheLineEmpty() async {
+        let pane = pane(["connection": "t"])
+        await run("both", in: pane)
+        func pick(_ index: Int) {
+            pane.resultPicker.selectItem(at: index)
+            pane.resultPicker.sendAction(pane.resultPicker.action, to: pane.resultPicker.target)
+        }
+        #expect(pane.resultPicker.numberOfItems == 2)
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "hold"
+        pane.run()
+        await wait { pane.footer.stringValue.isEmpty }
+        pick(1)
+        #expect(pane.isWaiting && pane.footer.stringValue.isEmpty)
+        log.isHeld = false
+        await settle(pane)
+        #expect(pane.footer.stringValue.hasPrefix("Nothing came back"))
+        // With nothing running, the line is about the one picked.
+        await run("both", in: pane)
+        pick(1)
+        #expect(pane.footer.stringValue.contains("2 rows affected"))
+        pane.terminate()
+    }
+
+    /// The pane itself says nothing of it, and it is still in view.
+    @Test func aQueryThatRunsBesideTheActivePaneIsInTheStatusBar() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app, docks: [.left: Dock()])
+        controller.confirm = { _, _, _ in true }
+        defer { controller.window?.close() }
+        let query = pane(["connection": "t"]), other = pane(["connection": "f"])
+        controller.open(query)
+        controller.split(.horizontal)
+        #expect(controller.activePane is TerminalPane)
+        log.isHeld = true
+        (query.keyView as? NSTextView)?.string = "hold"
+        query.run()
+        // Counted by the bar's own clock.
+        await wait { controller.statusBar.shownCommand?.hasPrefix("Running · ") == true }
+        #expect(controller.statusBar.shownQuery == nil)
+        // Not from another tab.
+        controller.open(other)
+        #expect(controller.statusBar.shownCommand == nil && !controller.isCounting)
+        log.isHeld = false
+        await settle(query)
     }
 
     @Test func theLineSaysTheErrorAfterAWait() async {

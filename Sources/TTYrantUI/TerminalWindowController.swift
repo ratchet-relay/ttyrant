@@ -1227,7 +1227,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// The active pane's command or query in the status bar, and the clock that counts it up.
+    /// The active pane's command or query in the status bar, and the clock that counts it up. While nothing runs there, a
+    /// query that does beside it, in the same tab: its own pane does not say so.
     private func showCommandStatus() {
         let query = activePane as? QueryPane
         statusBar.show(query: query?.status)
@@ -1236,10 +1237,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
         let now = Date()
         // Before the time is read to be shown: a second that passes in between is then shown early, not late.
-        let next = query?.untilNextSummary ?? pane?.command.untilNextSecond(now: now, runningSince: conversation)
-        statusBar.show(
-            command: query?.runSummary
-                ?? pane?.command.summary(now: now, program: pane?.busyWith, runningSince: conversation))
+        let beside = layout.selected?.panes.lazy.compactMap { self.panes[$0] as? QueryPane }.first { $0 !== query && $0.isWaiting }
+        let next = [
+            query?.untilNextSummary, pane?.command.untilNextSecond(now: now, runningSince: conversation), beside?.untilNextSummary,
+        ].compactMap { $0 }.min()
+        let own = query?.runSummary ?? pane?.command.summary(now: now, program: pane?.busyWith, runningSince: conversation)
+        statusBar.show(command: own?.kind == .running ? own : beside?.runSummary ?? own)
         commandClock?.invalidate()
         commandClock = next.map { next in
             let clock = Timer(timeInterval: next, repeats: false) { [weak self] _ in
