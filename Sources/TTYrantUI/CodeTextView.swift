@@ -229,7 +229,7 @@ final class CodeTextView: NSTextView {
 
     // In a long text, what scrolls into sight gets its colors here.
     override func viewWillDraw() {
-        coloring.color(in: visibleRect)
+        coloring.colorBeforeDrawing()
         super.viewWillDraw()
     }
 

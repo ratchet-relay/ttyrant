@@ -242,6 +242,22 @@ private struct SeededNumbers: RandomNumberGenerator {
         #expect(view.drawn(.foregroundColor, at: 2) as? NSColor == other.comment)
     }
 
+    /// AppKit draws some of what is out of sight ahead of scrolling, and draws it again only for other colors.
+    @Test func whatIsDrawnAheadOfScrollingIsColoredToo() {
+        let line = "select 'a' -- b\n"
+        let view = view(.sql, String(repeating: line, count: 5000))
+        func drawn(_ row: Int) -> NSColor? { view.drawn(.foregroundColor, at: 2 + row * line.utf16.count) as? NSColor }
+        let rect = NSRect(x: 0, y: 0, width: view.bounds.width, height: 400 * 14)
+        view.prepareContent(in: rect)
+        // As AppKit has it once the editor was idle for a while.
+        view.preparedContentRect = rect
+        view.insertText("/*", replacementRange: NSRange(location: 0, length: 0))
+        view.finishReading()
+        #expect(drawn(350) == light.comment && drawn(4000) == light.text)
+        color(view, other)
+        #expect(drawn(350) == other.comment)
+    }
+
     /// What is slow to read is colored in parts, without another key.
     @Test func theRestIsColoredLater() async {
         struct Slow: LineSyntax {

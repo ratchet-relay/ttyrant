@@ -102,6 +102,19 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
     /// How many lines above and below those in sight are colored too.
     private static let linesAround = 100
 
+    /// What is in sight, with what AppKit drew around it ahead of scrolling:
+    /// that is drawn again only when its colors are others.
+    private func drawnRect(of view: NSTextView) -> NSRect {
+        let (visible, prepared) = (view.visibleRect, view.preparedContentRect)
+        return visible.intersects(prepared) ? visible.union(prepared) : visible
+    }
+
+    /// Colors what is about to be drawn, or was drawn ahead.
+    func colorBeforeDrawing() {
+        guard let view else { return }
+        color(in: drawnRect(of: view))
+    }
+
     /// Colors what is to be colored in and around `rect`, which is about to be drawn.
     func color(in rect: NSRect) {
         guard document.count > Self.fewLines, let view, let layout = view.layoutManager, let container = view.textContainer else {
@@ -111,13 +124,13 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
         color(around: layout.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: container))
     }
 
-    /// The same for what is in sight, without having it laid out. What the
+    /// The same for what is drawn, without having it laid out. What the
     /// last edit moved into sight is colored before it is drawn.
     private func colorNearby() {
         guard document.count > Self.fewLines, let view, let layout = view.layoutManager, let container = view.textContainer else {
             return color(document.takeUndrawn(in: 0...(document.count - 1)))
         }
-        let (rect, origin) = (view.visibleRect, view.textContainerOrigin)
+        let (rect, origin) = (drawnRect(of: view), view.textContainerOrigin)
         color(around: layout.glyphRange(
             forBoundingRectWithoutAdditionalLayout: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: container))
     }

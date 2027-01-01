@@ -231,7 +231,10 @@ public final class CodeDocument {
     public var isUpToDate: Bool { nextStale() == nil }
 
     private func nextStale() -> Int? {
-        lines[min(firstStale, lines.count)...].firstIndex { $0.isStale }
+        // Remembered, as a key can ask many times and a long text has many lines after it.
+        let found = lines[min(firstStale, lines.count)...].firstIndex { $0.isStale }
+        firstStale = found ?? lines.count
+        return found
     }
 
     /// What is read by part without a look at the clock, in UTF-16 units: less
