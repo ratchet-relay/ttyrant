@@ -652,4 +652,15 @@ import Testing
         let plain = String(decoding: Appearance().encoded(), as: UTF8.self)
         #expect(!plain.contains("rowLimit") && !plain.contains("maxRows"))
     }
+
+    @Test func theLargestFileToOpenIsReadCheckedAndWrittenOnlyWhenChanged() {
+        #expect(Appearance().databaseMaxFileMegabytes == 10)
+        #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("maxFileMegabytes"))
+        let bad = Appearance(json: Data(#"{"database": {"maxFileMegabytes": 0}}"#.utf8))
+        #expect(bad.databaseMaxFileMegabytes == 10 && bad.problems.count == 1)
+        var changed = Appearance()
+        changed.databaseMaxFileMegabytes = 50
+        #expect(Appearance(json: changed.encoded()).databaseMaxFileMegabytes == 50)
+        #expect(changed.withDefaultDatabases == Appearance())
+    }
 }

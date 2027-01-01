@@ -91,11 +91,15 @@ struct DatabasesPane: View {
                 Toggle("Show parameter hints", isOn: withAutocomplete(\.databaseHintsParameters))
             }
             .disabled(!store.appearance.databaseCompletes)
+            CountField(
+                title: "Largest file to open", unit: "MB", value: store.appearance.databaseMaxFileMegabytes,
+                range: Appearance.databaseMaxFileMegabytesRange
+            ) { value in store.edit { $0.databaseMaxFileMegabytes = value } }
         } header: {
             Text("Query Editor")
         } footer: {
             Text(
-                "Database objects are schemas, tables, columns and your own functions. Parameter hints show what a function takes while you write a call to it."
+                "Database objects are schemas, tables, columns and your own functions. Parameter hints show what a function takes while you write a call to it. In more than a million characters of SQL, neither appears by itself."
             )
         }
     }

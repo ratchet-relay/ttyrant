@@ -135,14 +135,16 @@ extension QueryText {
     /// None is from a comment, and one from a string or a quoted name has nothing of its text.
     static func outerWords(in sql: String, _ dialect: SQLDialect) -> [String] { outerWords(of: bareUnits(sql, dialect)[...]) }
 
+    /// A name has its dots with it, `t.enable`, but `select.5` is two words. Made once: a script can have
+    /// tens of thousands of statements, and making it takes longer than reading one.
+    private static let outerWord = try! NSRegularExpression(
+        pattern: SQLDialect.transactNumber + #"|\.*[\p{L}_@#$][\w@#$]*(?:\.+[\p{L}_@#$][\w@#$]*)*|[\w@#$]+|\x{2}+|[()]"#)
+
     private static func outerWords(of units: ArraySlice<UInt16>) -> [String] {
         let bare = String(decoding: units, as: UTF16.self) as NSString
-        // A name has its dots with it, `t.enable`, but `select.5` is two words.
-        let regex = try! NSRegularExpression(
-            pattern: SQLDialect.transactNumber + #"|\.*[\p{L}_@#$][\w@#$]*(?:\.+[\p{L}_@#$][\w@#$]*)*|[\w@#$]+|\x{2}+|[()]"#)
         var words: [String] = []
         var depth = 0
-        for match in regex.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
+        for match in outerWord.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) {
             let word = bare.substring(with: match.range).lowercased()
             if word == ")" { depth = max(0, depth - 1) }
             if depth > 0 { words[words.count - 1] += word + " " } else if word != ")" { words.append(word) }
