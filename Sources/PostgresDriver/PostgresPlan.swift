@@ -248,8 +248,10 @@ extension PostgresConnection {
 
     /// For a plain table's own column of a type that has an order, as an
     /// index needs. A `varchar` is compared as text, and its index serves
-    /// that; a number compared as text has no use for one.
-    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> String? {
+    /// that; a number compared as text has no use for one. Nil too where the
+    /// server has not looked at the column's values since it was added: what
+    /// it says of them is a guess then.
+    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
         try await reading {
             try self.checkIsRestricted()
             let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
@@ -260,6 +262,8 @@ extension PostgresConnection {
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
+                      and exists (select 1 from pg_stats s
+                                  where s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited)
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
                       and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
                             (t.typtype = 'e' or t.typname = 'varchar' or exists (
@@ -271,7 +275,7 @@ extension PostgresConnection {
             guard let schema = found.first?.first ?? nil else { return nil }
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
-            return "CREATE INDEX ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));"
+            return .init(sql: "CREATE INDEX ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));")
         }
     }
 
@@ -427,18 +431,29 @@ enum PostgresPlan {
         guard node.type == "Seq Scan", let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
             let column = column(in: filter)
         else { return nil }
-        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isPerProcess ? node.processes : 1))
+        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isPerProcess ? node.processes : 1),
+            isRange: column.isRange)
     }
 
     /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.
-    static func column(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison)? {
-        // A name, then `::text` where a `varchar` is compared as one, and a number, a text with its type, or a parameter.
-        let pattern =
-            /\((?<cast>\()?(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?<text>\)::text)? (?:=|<|>|<=|>=) (?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::[\p{L}\p{N}_ ."]+(?:\([0-9,]+\))?(?: with(?:out)? time zone)?|\$[0-9]+)\)/
+    /// Not in a range against parameters: the server takes that for a fixed
+    /// part of any table. Nor in a comparison with a collation of its own,
+    /// which an index in the column's does not serve.
+    static func column(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool)? {
+        // A name, then `::text` where a `varchar` is compared as one.
+        let left =
+            #/\((?<cast>\()?(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?<text>\)::text)? (?<sign>=|<=|>=|<|>) /#
+        // A number, or a text with its type.
+        let value =
+            /(?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::(?:character varying|double precision|bit varying|(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*))(?:\([0-9,]+\))?(?: with(?:out)? time zone)?)\)/
         return QueryPlan.Step.Condition.column(in: filter, and: " AND ") { text in
-            guard let match = text.prefixMatch(of: pattern), (match.cast == nil) == (match.text == nil) else { return nil }
+            guard let match = text.prefixMatch(of: left), (match.cast == nil) == (match.text == nil) else { return nil }
+            let isRange = match.sign != "=", rest = text[match.range.upperBound...]
+            guard let end = rest.prefixMatch(of: value)?.range.upperBound
+                ?? (isRange ? nil : rest.prefixMatch(of: /\$[0-9]+\)/)?.range.upperBound)
+            else { return nil }
             let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
-            return name.map { ($0, match.text == nil ? .itself : .text, match.range.upperBound) }
+            return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
         }
     }
 

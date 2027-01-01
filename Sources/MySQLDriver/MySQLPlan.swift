@@ -87,8 +87,10 @@ extension MySQLConnection {
     }
 
     /// A text that is compared with a number is read as one, row by row, and
-    /// no index serves that. A long text can only have a part of it indexed.
-    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> String? {
+    /// no index serves that. A long text can only have a part of it indexed:
+    /// how long depends on how the table stores its rows, and on the size of a page.
+    /// Without a histogram, the server guesses how many rows have a value.
+    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
         try await reading {
             try self.checkIsRestricted()
             let numbers = "'tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'year'"
@@ -105,12 +107,23 @@ extension MySQLConnection {
                 FROM information_schema.COLUMNS c JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
                 WHERE c.TABLE_SCHEMA = \(table.schema.map(Self.literal) ?? "DATABASE()") AND c.TABLE_NAME = \(Self.literal(table.name))
                   AND c.COLUMN_NAME = \(Self.literal(condition.column)) AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'
-                  AND c.TABLE_SCHEMA NOT IN ('mysql', 'sys') AND c.DATA_TYPE IN (\(types)) AND COALESCE(c.CHARACTER_OCTET_LENGTH, 0) <= 767
+                  AND c.TABLE_SCHEMA NOT IN ('mysql', 'sys') AND c.DATA_TYPE IN (\(types))
+                  AND COALESCE(c.CHARACTER_OCTET_LENGTH, 0)
+                      <= IF(t.ROW_FORMAT IN ('Dynamic', 'Compressed'), LEAST(3072, @@innodb_page_size * 3 DIV 16), 767)
                 """)
             guard let record = found.first, let column = record["NAME"] else { return nil }
             let place = table.schema.map { Self.quoted($0) + "." } ?? ""
             let name = String("\(table.name)_\(column)".prefix(60)) + "_idx"
-            return "CREATE INDEX \(Self.quoted(name)) ON \(place)\(Self.quoted(table.name)) (\(Self.quoted(column)));"
+            // Version 5.7 has no histograms, and no such table.
+            let histograms = try? self.records(
+                """
+                SELECT COLUMN_NAME FROM information_schema.COLUMN_STATISTICS
+                WHERE SCHEMA_NAME = \(Self.literal(record["PLACE"] ?? "")) AND TABLE_NAME = \(Self.literal(table.name))
+                  AND COLUMN_NAME = \(Self.literal(column))
+                """)
+            return .init(
+                sql: "CREATE INDEX \(Self.quoted(name)) ON \(place)\(Self.quoted(table.name)) (\(Self.quoted(column)));",
+                isGuess: histograms?.isEmpty != false)
         }
     }
 
@@ -268,13 +281,13 @@ enum MySQLPlan {
     }
 
     /// The column in "(`shop`.`o`.`id` = 5)", or in two such with `and` between them.
-    static func column(in condition: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison)? {
+    static func column(in condition: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool)? {
         let pattern =
-            /\((?:`(?:[^`]|``)+`\.){0,2}`(?<name>(?:[^`]|``)+)` (?:=|<|>|<=|>=) (?:(?<number>-?[0-9.]+(?:e[+-]?[0-9]+)?)|(?<time>DATE|TIME|TIMESTAMP)?'(?:[^'\\]|\\.|'')*')\)/
+            /\((?:`(?:[^`]|``)+`\.){0,2}`(?<name>(?:[^`]|``)+)` (?<sign>=|<=|>=|<|>) (?:(?<number>-?[0-9.]+(?:e[+-]?[0-9]+)?)|(?<time>DATE|TIME|TIMESTAMP)?'(?:[^'\\]|\\.|'')*')\)/
         return QueryPlan.Step.Condition.column(in: condition, and: " and ") { text in
             guard let match = text.prefixMatch(of: pattern) else { return nil }
             let kind: QueryPlan.Step.Condition.Comparison = match.number != nil ? .number : match.time != nil ? .itself : .text
-            return (match.name.replacingOccurrences(of: "``", with: "`"), kind, match.range.upperBound)
+            return (match.name.replacingOccurrences(of: "``", with: "`"), kind, match.sign != "=", match.range.upperBound)
         }
     }
 
@@ -519,12 +532,13 @@ enum MySQLPlan {
                 steps: children(of: node, around).all)
         }
 
-        /// Without an index or a histogram the server takes a tenth of the rows to have any one value.
+        /// Only for a table that the statement names itself, as a view's may be
+        /// another one of that name, and where no hint limits the indexes.
         private func condition(_ node: PlanJSON.Object, _ examined: Double?) -> QueryPlan.Step.Condition? {
             guard let text = node["attached_condition"]?.string, let examined, let filtered = node["filtered"]?.double,
-                let column = MySQLPlan.column(in: text)
+                let alias = node["table_name"]?.string, names.mayUseNewIndex(alias), let column = MySQLPlan.column(in: text)
             else { return nil }
-            return .init(column: column.name, comparison: column.as, rowsKept: examined * filtered / 100, isGuess: filtered == 10)
+            return .init(column: column.name, comparison: column.as, rowsKept: examined * filtered / 100, isRange: column.isRange)
         }
 
         /// What it says itself, and not what is said inside it.
@@ -622,6 +636,17 @@ struct MySQLTableNames {
     /// as for one that a view reads.
     func table(_ name: String) -> Table { (tables[name.lowercased()] ?? nil) ?? Table(name: name) }
 
+    /// Names of tables that the query has an index hint for.
+    private var hinted: Set<String> = []
+    /// Whether a comment holds hints, or SQL that only some versions read.
+    private var hasHintComments = false
+
+    /// Whether the query names the table itself, and leaves the choice of index to the server.
+    func mayUseNewIndex(_ name: String) -> Bool {
+        let name = name.lowercased()
+        return (tables[name] ?? nil) != nil && !hinted.contains(name) && !hasHintComments
+    }
+
     /// A view that is merged into the query brings its own names. One that
     /// the plan has more often than the query gives it may be of either.
     mutating func keepOwnNames(in plan: [String]) {
@@ -650,6 +675,7 @@ struct MySQLTableNames {
 
     init(in sql: String, dialect: SQLDialect = .mysql) {
         let pieces = Self.pieces(of: sql, dialect)
+        hasHintComments = sql.contains("/*+") || sql.contains("/*!")
         var places: [Place] = [.other]
         /// The `WITH` query that each pair of parentheses is in.
         var owners: [String?] = [nil]
@@ -702,6 +728,10 @@ struct MySQLTableNames {
                     index = next
                 }
                 let key = alias.lowercased()
+                let after = name(at: next) == nil ? next : next + 1
+                if after < pieces.count, case .word(let word) = pieces[after], ["use", "force", "ignore"].contains(word.lowercased()) {
+                    hinted.insert(key)
+                }
                 if table.schema == nil, isRecursive, table.name.lowercased() == owners[owners.count - 1] { withQueries.insert(key) }
                 given.append((key, owners[owners.count - 1]))
                 if table.schema == nil { reads[table.name.lowercased(), default: []].append(owners[owners.count - 1]) }

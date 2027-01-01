@@ -20,19 +20,19 @@ import Testing
     }
 
     @Test func anIndexIsForFewRowsOfALargeTable() {
-        func isWorth(_ kept: Double, of rows: Int?, isGuess: Bool = false) -> Bool {
-            PlanAdvice.isWorthAnIndex(.init(column: "a", rowsKept: kept, isGuess: isGuess), rows: rows, indexes: [])
+        func keepsFew(_ kept: Double, isRange: Bool = false, isGuess: Bool = false) -> Bool {
+            PlanAdvice.keepsFew(.init(column: "a", rowsKept: kept, isRange: isRange), rows: 1_000_000, isGuess: isGuess)
         }
-        #expect(isWorth(10, of: 1_000_000))
-        #expect(!isWorth(10, of: 9_999))
-        #expect(!isWorth(10, of: nil))
-        #expect(!isWorth(60_000, of: 1_000_000))
-        #expect(isWorth(100_000, of: 1_000_000, isGuess: true))
+        #expect(keepsFew(10) && keepsFew(10, isRange: true))
+        #expect(!keepsFew(60_000))
+        // A guess is of no use for a range, however few rows it says.
+        #expect(keepsFew(100_000, isGuess: true) && !keepsFew(10, isRange: true, isGuess: true))
+        #expect(PlanAdvice.lacksIndex(few, rows: 10_000, indexes: []) && !PlanAdvice.lacksIndex(few, rows: 9_999, indexes: []))
     }
 
     @Test func anIndexThatStartsWithTheColumnIsEnough() {
         func isWorth(_ parts: [TableDescription.Index.Part], isInUse: Bool = true) -> Bool {
-            PlanAdvice.isWorthAnIndex(few, rows: 1_000_000, indexes: [.init(name: "i", parts: parts, method: "btree", isInUse: isInUse)])
+            PlanAdvice.lacksIndex(few, rows: 1_000_000, indexes: [.init(name: "i", parts: parts, method: "btree", isInUse: isInUse)])
         }
         #expect(!isWorth([.init(.column("customer_id")), .init(.column("id"))]))
         #expect(!isWorth([.init(.column("customer_id"))], isInUse: false))
@@ -41,8 +41,8 @@ import Testing
     }
 
     @Test func aGuessIsSaidToBeOne() {
-        let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000, isGuess: true), rows: 1_000_000)
+        let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, isGuess: true)
         #expect(guess.contains("only guesses") && !guess.contains("100"))
-        #expect(!PlanAdvice.reason(scan(1, few), few, rows: 1_000_000).contains("guess"))
+        #expect(!PlanAdvice.reason(scan(1, few), few, rows: 1_000_000, isGuess: false).contains("guess"))
     }
 }

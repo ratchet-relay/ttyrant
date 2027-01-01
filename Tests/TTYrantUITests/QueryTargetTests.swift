@@ -978,6 +978,23 @@ private struct FakeServer: DatabaseDriver {
         pane.terminate()
     }
 
+    /// The tab can be pointed elsewhere while its plan still shows.
+    @Test func adviceOpensWhereItsPlanWasMade() async throws {
+        let app = AppDelegate(connections: store)
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        let pane = controller.newQueryTab(connection: "t", database: "app", text: "q")
+        pane.explain()
+        await settle(pane)
+        pane.choose(database: "other")
+        await wait { pane.database == "other" }
+        #expect(pane.database == "other")
+        pane.planPane.onOpenSQL?("create index")
+        let opened = try #require(controller.activePane as? QueryPane)
+        #expect(opened !== pane && opened.savedConnectionID == "t" && opened.database == "app")
+        #expect((opened.keyView as? NSTextView)?.string == "create index")
+    }
+
     /// The rows under the connection, and not only its lamp.
     @Test func explainOpensTheDatabaseInTheConnectionsPanel() async {
         let app = AppDelegate(connections: store)

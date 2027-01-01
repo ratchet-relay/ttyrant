@@ -2521,9 +2521,12 @@ struct MySQLPlanTests {
 
     @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
         try await looking(in: "plan_advice", [
-            "create table big (id int primary key, customer int, name varchar(20), note text) stats_sample_pages = 1000",
             """
-            insert into big select n, n % 5000, concat('n', n), 'x' from
+            create table big (id int primary key, customer int, name varchar(20), note text, wide varchar(255), tenth int)
+                character set utf8mb4 stats_sample_pages = 1000
+            """,
+            """
+            insert into big select n, n % 5000, concat('n', n), 'x', n, n % 10 from
                 (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 + f.d * 10000 n from digits a, digits b, digits c, digits e, digits f where f.d < 4) m
             """, "analyze table big",
         ]) { (writer, looker) async throws in
@@ -2538,6 +2541,35 @@ struct MySQLPlanTests {
             for sql in ["name = 7", "note = 'x'", "customer > 7", "id = 7", "customer + 0 = 7"] {
                 #expect(try await advice("select * from big where \(sql)").isEmpty, "\(sql)")
             }
+            // Three guesses of a third make few rows of any table.
+            #expect(try await advice("select * from big where customer > 7 and customer < 90 and customer >= 8").isEmpty)
+            // A hint leaves a new index out.
+            for hint in ["use index (primary)", "b force index (primary)", "as b ignore index (primary)"] {
+                #expect(try await advice("select * from big \(hint) where customer = 7").isEmpty, "\(hint)")
+            }
+            #expect(try await advice("select /*+ NO_INDEX(big) */ * from big where customer = 7").isEmpty)
+            #expect(try await advice("select * from big where name = 'n7' collate utf8mb4_bin").isEmpty)
+            // The usual text column can be indexed, where the rows are not in an old format.
+            #expect(try await advice("select * from big where wide = 'x'").map(\.sql) == ["CREATE INDEX `big_wide_idx` ON `big` (`wide`);"])
+            _ = try await writer.run("create index big_wide_idx on big (wide); drop index big_wide_idx on big", rowLimit: 1)
+            _ = try await writer.run("create table old_rows row_format=compact as select * from big; analyze table old_rows", rowLimit: 9)
+            #expect(try await advice("select * from old_rows where wide = 'x'").isEmpty)
+            #expect(try await advice("select * from old_rows where customer = 7").count == 1)
+            // With a histogram the server knows.
+            _ = try await writer.run("analyze table big update histogram on tenth, customer", rowLimit: 9)
+            #expect(try await advice("select * from big where tenth = 3").isEmpty)
+            let known = try await advice("select * from big where customer = 7")
+            #expect(known.count == 1 && known.first?.reason.contains("guess") == false)
+            // The table of a view in another database has the name of one here.
+            _ = try await writer.run("""
+                drop database if exists plan_advice_far; create database plan_advice_far;
+                create table plan_advice_far.big as select * from big;
+                create view recent as select * from plan_advice_far.big; analyze table plan_advice_far.big
+                """, rowLimit: 9)
+            let far = try await advice("select * from recent where customer = 7")
+            _ = try await writer.run("drop view recent; drop database plan_advice_far", rowLimit: 1)
+            #expect(far.isEmpty)
+
             _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
             #expect(try await advice("select * from big b where b.customer = 7").isEmpty)
         }

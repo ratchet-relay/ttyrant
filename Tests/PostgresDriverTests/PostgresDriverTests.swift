@@ -2981,9 +2981,11 @@ struct PostgresPlanTests {
         #expect(column(#"("Order"."customer ""Id""" = $1)"#) == #"customer "Id" itself"#)
         #expect(column("((o.status)::text = 'it''s) AND (x'::text)") == "status text")
         #expect(column("((o.at >= '2026-01-01 00:00:00-06'::timestamp with time zone) AND (o.at < '2026-02-01'::date))") == "at itself")
+        #expect(column(#"(o.size = 'big'::shop."Size")"#) == "size itself" && column("(o.at > '2026-01-01 00:00:00'::timestamp(3) without time zone)") == "at itself")
         for other in [
             "(o.a = o.b)", "(lower(o.a) = 'x'::text)", "((o.a = 1) AND (o.b = 2))", "((o.a = 1) OR (o.a = 2))", "(o.a <> 1)",
             "((o.a)::numeric = 1.5)", "(o.a ~~ 'x%'::text)", "(o.a = (InitPlan 1).col1)", "((o.a = 1) AND (o.a = o.b))", "(o.a IS NULL)",
+            #"(o.a > 't9'::text COLLATE "C")"#, #"((o.a)::text = 'x'::text COLLATE "de_DE")"#, "(o.a > $1)", "((o.a >= $1) AND (o.a < $2))",
         ] { #expect(column(other) == nil, "\(other)") }
     }
 
@@ -3007,6 +3009,12 @@ struct PostgresPlanTests {
                 #"select * from "Big" where kind = 1"#, #"select * from "Big" where customer + 0 = 7"#, "select * from parts where customer = 7",
                 #"select * from "Big" where id = 7"#, #"select * from "Big" where customer::text = '7'"#,
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What a parameter's range covers, and what is in a column not looked at yet, are guesses.
+            #expect(try await advice(#"select * from "Big" where customer = $1"#).count == 1)
+            #expect(try await advice(#"select * from "Big" where customer >= $1 and customer < $2"#).isEmpty)
+            #expect(try await advice(#"select * from "Big" where name = 'n7' collate "C""#).isEmpty)
+            _ = try await writer.run(#"alter table "Big" add fresh int default 1"#, rowLimit: 1)
+            #expect(try await advice(#"select * from "Big" where fresh = 1"#).isEmpty)
             // What it says works, and then there is nothing left to say.
             _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
             let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])

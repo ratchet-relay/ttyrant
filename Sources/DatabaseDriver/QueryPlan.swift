@@ -58,28 +58,29 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var comparison: Comparison
             /// About how many of the table's rows pass each time it runs, for all processes.
             public var rowsKept: Double
-            /// Whether the server knows nothing of the column's values, and `rowsKept` is a fixed part of the table.
-            public var isGuess: Bool
+            /// Whether it is for more than one value: `<`, `>=` and so on.
+            public var isRange: Bool
 
-            public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isGuess: Bool = false) {
+            public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false) {
                 self.column = column
                 self.comparison = comparison
                 self.rowsKept = rowsKept
-                self.isGuess = isGuess
+                self.isRange = isRange
             }
 
             /// The column that a condition compares, read by what matches one
             /// comparison. Nil where any part of it is something else, or of another column.
             public static func column(
-                in text: String, and: String, _ comparison: (Substring) -> (column: String, as: Comparison, end: String.Index)?
-            ) -> (name: String, as: Comparison)? {
-                if let only = comparison(text[...]), only.end == text.endIndex { return (only.column, only.as) }
+                in text: String, and: String,
+                _ comparison: (Substring) -> (column: String, as: Comparison, isRange: Bool, end: String.Index)?
+            ) -> (name: String, as: Comparison, isRange: Bool)? {
+                if let only = comparison(text[...]), only.end == text.endIndex { return (only.column, only.as, only.isRange) }
                 guard text.hasPrefix("("), text.hasSuffix(")") else { return nil }
                 var rest = text.dropFirst().dropLast()
-                var found: (name: String, as: Comparison)?
+                var found: (name: String, as: Comparison, isRange: Bool)?
                 while let next = comparison(rest) {
-                    guard found == nil || found! == (next.column, next.as) else { return nil }
-                    found = (next.column, next.as)
+                    if let found, found.name != next.column || found.as != next.as { return nil }
+                    found = (next.column, next.as, next.isRange || found?.isRange == true)
                     rest = rest[next.end...]
                     if rest.isEmpty { return found }
                     guard rest.hasPrefix(and) else { return nil }

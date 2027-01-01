@@ -10,6 +10,19 @@ public struct PlanAdvice: Equatable, Sendable {
         self.sql = sql
     }
 
+    /// An index that a driver would make for a condition.
+    public struct Index: Equatable, Sendable {
+        public var sql: String
+        /// Whether the server knows nothing of the column's values, so that
+        /// the rows it says are kept are a fixed part of any table.
+        public var isGuess: Bool
+
+        public init(sql: String, isGuess: Bool = false) {
+            self.sql = sql
+            self.isGuess = isGuess
+        }
+    }
+
     /// Below this, reading all of a table takes no time worth an index.
     static let leastRows = 10_000
     /// The part of the plan's own cost that a step has to have.
@@ -32,11 +45,15 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
-    /// Nil unless the table is large, few of its rows are kept and no index starts with the column.
-    static func isWorthAnIndex(_ condition: QueryPlan.Step.Condition, rows: Int?, indexes: [TableDescription.Index]) -> Bool {
-        guard let rows, rows >= leastRows else { return false }
-        // A guess says nothing of how many there are.
-        guard condition.isGuess || condition.rowsKept / Double(rows) <= mostKept else { return false }
+    /// Whether few of a table's rows are kept. Where that is a guess, one
+    /// value may well be of few rows, and a range says nothing.
+    static func keepsFew(_ condition: QueryPlan.Step.Condition, rows: Int, isGuess: Bool) -> Bool {
+        isGuess ? !condition.isRange : condition.rowsKept / Double(rows) <= mostKept
+    }
+
+    /// Whether the table is large and no index starts with the column.
+    static func lacksIndex(_ condition: QueryPlan.Step.Condition, rows: Int, indexes: [TableDescription.Index]) -> Bool {
+        guard rows >= leastRows else { return false }
         // Also one that is hidden, unfinished or for some rows only: that one is for the user to look at, not for a second.
         return !indexes.contains { index in
             switch index.parts.first?.term {
@@ -46,13 +63,13 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
-    static func reason(_ step: QueryPlan.Step, _ condition: QueryPlan.Step.Condition, rows: Int) -> String {
+    static func reason(_ step: QueryPlan.Step, _ condition: QueryPlan.Step.Condition, rows: Int, isGuess: Bool) -> String {
         let table = step.table ?? ""
         let all = rows.formatted(.number.precision(.significantDigits(1...2)))
         let kept = max(condition.rowsKept.rounded(), 1)
         let reads = "This step reads all of \(table), about \(all) rows, "
         let helps = "An index on \(condition.column) may help, but makes writes to the table slower."
-        guard !condition.isGuess else {
+        guard !isGuess else {
             return reads + "to find those with the right \(condition.column). \(helps) "
                 + "The server only guesses how many rows match. If it is a large part of them, the index will not help."
         }
@@ -71,10 +88,12 @@ extension DatabaseConnection {
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
             guard let rows = try? await statistics(of: table).rowCount,
                 let indexes = try? await describe(table).indexes,
-                PlanAdvice.isWorthAnIndex(condition, rows: rows, indexes: indexes),
-                let sql = try? await indexStatement(for: condition, on: table)
+                PlanAdvice.lacksIndex(condition, rows: rows, indexes: indexes),
+                let index = try? await indexStatement(for: condition, on: table),
+                PlanAdvice.keepsFew(condition, rows: rows, isGuess: index.isGuess)
             else { continue }
-            advice[place] = PlanAdvice(reason: PlanAdvice.reason(step, condition, rows: rows), sql: sql)
+            advice[place] = PlanAdvice(
+                reason: PlanAdvice.reason(step, condition, rows: rows, isGuess: index.isGuess), sql: index.sql)
         }
         return advice
     }

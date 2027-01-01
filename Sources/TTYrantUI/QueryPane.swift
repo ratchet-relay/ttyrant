@@ -420,9 +420,12 @@ final class QueryPane: NSObject, Pane {
 
     /// Settings for another tab that runs where this one does, or nil when
     /// this one says nowhere yet.
-    var settingsForAnotherTab: [String: String]? {
-        let target = target
-        guard hasPlace else { return nil }
+    var settingsForAnotherTab: [String: String]? { hasPlace ? settings(forAnotherTabAt: target) : nil }
+
+    /// The same for where the plan that shows was made, as the tab may have moved since.
+    private(set) var settingsOfPlan: [String: String]?
+
+    private func settings(forAnotherTabAt target: QueryTarget) -> [String: String] {
         var settings = ["driver": driverID]
         settings["connection"] = target.connection
         settings["url"] = target.url
@@ -797,7 +800,7 @@ final class QueryPane: NSObject, Pane {
         // Only from here on: until then, Cancel stops the connecting.
         isPlanning = true
         wait(for: "Planning…")
-        let target = target
+        let target = target, place = settings(forAnotherTabAt: target)
         // Every schema the session looks in, not only the first, unless the
         // tab was pointed at another schema since. Not asked for long: a
         // session that is gone does not answer.
@@ -826,6 +829,7 @@ final class QueryPane: NSObject, Pane {
             try Task.checkCancellation()
             waiting = nil
             show(plan, advice)
+            settingsOfPlan = place
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
                 note(plan, unseen: unseen)
@@ -887,6 +891,7 @@ final class QueryPane: NSObject, Pane {
     /// Puts a plan in the grid's place, or the results back for nil.
     private func showPlan(_ plan: QueryPlan?, _ advice: [Int: PlanAdvice] = [:]) {
         planPane.show(plan, advice: advice)
+        settingsOfPlan = nil
         hasPlan = plan != nil
         placeResults()
     }

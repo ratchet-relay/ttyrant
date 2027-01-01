@@ -1034,7 +1034,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 if let query { self?.run(view: query, $0, explains: $1) }
             }
             query.planPane.onOpenSQL = { [weak self, weak query] sql in
-                guard let self, let settings = query?.settingsForAnotherTab else { return }
+                guard let self, let settings = query?.settingsOfPlan else { return }
                 openQueryTab(settings.merging(["text": sql, QueryPane.uneditedKey: "true"]) { $1 })
             }
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
