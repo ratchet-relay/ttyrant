@@ -78,23 +78,27 @@ import TTYrantKit
         #expect(refusal.isShown(in: scroll), "\(scroll.documentVisibleRect), and the mark ends at \(refusal.bottom(in: scroll))")
     }
 
+    /// AppKit says at once that the user scrolls, but moves the text only when the screen is drawn next, which on a
+    /// busy machine can be never. So this does not need the text to move: it gets narrower, which moves the mark.
     @Test func aDialogDoesNotScrollBackAfterTheUserScrolled() async throws {
         let (window, scroll, refusal) = try await refused()
         defer { window.close() }
-        let first = scroll.documentVisibleRect.minY
-        // A wheel turns on until it scrolls, as one event can be lost on a busy machine.
-        for _ in 0..<20 where scroll.documentVisibleRect.minY >= first {
-            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 40, wheel2: 0, wheel3: 0))
-            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
-            for _ in 0..<20 where scroll.documentVisibleRect.minY >= first { try await Task.sleep(for: .milliseconds(20)) }
-        }
-        try await Task.sleep(for: .milliseconds(200))
+        refusal.phases = []
+        // A mouse wheel, whose events have no phase of their own.
+        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 2, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        // Once it is over, the text has moved or never will.
+        await waitUntil { refusal.phases.contains(.interacting) && refusal.phases.last == .idle }
+        try #require(refusal.phases.contains(.interacting) && refusal.phases.last == .idle, "\(refusal.phases)")
         let chosen = scroll.documentVisibleRect.minY
-        #expect(chosen < first)
         try await narrow(window, scroll)
-        // Time to scroll back, which it must not do.
-        try await Task.sleep(for: .milliseconds(200))
+        // Time to scroll back, which it must not do. In many turns, as one can be too few on a busy machine.
+        for _ in 0..<40 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(scroll.documentVisibleRect.minY == chosen)
+        #expect(!refusal.isShown(in: scroll))
         // The next refusal is scrolled to again.
         refusal.mark = nil
         window.layoutIfNeeded()
@@ -119,6 +123,8 @@ import TTYrantKit
             + "\nnope\n" + Array(repeating: "select 1", count: 30).joined(separator: "\n")
         var nope: NSRange { (sql as NSString).range(of: "nope") }
         var mark: NSRange?
+        /// What the scroll view went through, as SwiftUI tells the dialog too.
+        @ObservationIgnored var phases: [ScrollPhase] = []
 
         /// Where the mark ends as the text is laid out now.
         func bottom(in scroll: NSScrollView) -> CGFloat {
@@ -134,7 +140,10 @@ import TTYrantKit
 
     private struct Refused: View {
         let refusal: Refusal
-        var body: some View { DialogSQL(sql: refusal.sql, dialect: nil, mark: refusal.mark) }
+        var body: some View {
+            DialogSQL(sql: refusal.sql, dialect: nil, mark: refusal.mark)
+                .onScrollPhaseChange { _, phase in refusal.phases.append(phase) }
+        }
     }
 
     /// The SQL of a dialog that was refused and has scrolled to the mark, in a window that can change its width.
