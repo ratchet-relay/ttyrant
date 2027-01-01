@@ -621,8 +621,8 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         if viewTab != nil { return runView(explains: false) }
-        followConnectionLine()
-        guard let driver else { return }
+        // The tab itself follows the line once it connects, as its session may have something to lose.
+        guard let driver = lineDriver() else { return }
         read(all: all, on: driver, unclear: "Nothing ran") { await $0.run($1, on: driver) }
     }
 
@@ -749,8 +749,8 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         if viewTab != nil { return runView(explains: true) }
-        followConnectionLine()
-        guard let driver else { return }
+        // The tab itself follows the line once it connects, as its session may have something to lose.
+        guard let driver = lineDriver() else { return }
         read(all: all, on: driver, unclear: "Nothing to explain") { await $0.explain($1.sql, after: $1.before, on: driver) }
     }
 
@@ -1267,15 +1267,20 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// The open connection, or a new one when there is none or the
-    /// connection line has changed since.
+    /// connection line has changed since. Asks first when the old one has
+    /// something to lose; a no is a cancel, and leaves it open.
     private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
         let target = target
         let key = try connectionKey(driver, target)
         if let connection, connectedTo == key { return connection }
-        dropConnection()
         wait(for: "Connecting…")
         isConnecting = true
         defer { isConnecting = false }
+        // Not asked for long: a session that is gone does not answer.
+        guard await mayLeaveSession(within: .seconds(2)) else { throw CancellationError() }
+        try Task.checkCancellation()
+        dropConnection()
+        use(driver)
         do {
             await checkHasEnded()
             let settings = try await connectionSettings(driver, target)
@@ -2131,9 +2136,12 @@ final class QueryPane: NSObject, Pane {
     var isPlaceMissing: Bool { missing != nil }
 
     /// Whether the open session may be closed: it has nothing to lose, or the
-    /// user says so.
-    private func mayLeaveSession() async -> Bool {
-        guard let reason = await connection?.reasonToStayOpen() else { return true }
+    /// user says so. One that does not answer within the limit, when there is
+    /// one, is taken to have nothing.
+    private func mayLeaveSession(within limit: Duration? = nil) async -> Bool {
+        let found = if let limit { await reasonToStayOpen(within: limit) } else { await connection?.reasonToStayOpen() }
+        // Canceled meanwhile, there is nothing to ask about anymore.
+        guard let reason = found, !Task.isCancelled else { return true }
         return await withCheckedContinuation { done in
             // Not from the main queue, which the dialog would hold up.
             RunLoop.main.perform {
@@ -2739,8 +2747,11 @@ final class QueryPane: NSObject, Pane {
     /// A tab on no saved connection talks to whichever database its
     /// connection line is for.
     private func followConnectionLine() {
-        guard let chosen = lineDriver(), chosen.id != driverID else { return }
-        dropConnection()
+        if let chosen = lineDriver() { use(chosen) }
+    }
+
+    private func use(_ chosen: any DatabaseDriver) {
+        guard chosen.id != driverID else { return }
         driverID = chosen.id
         driver = chosen
         sql.dialect = chosen.dialect
@@ -2750,8 +2761,8 @@ final class QueryPane: NSObject, Pane {
 
     @objc private func connectionEntered() {
         guard running == nil else { return }
-        followConnectionLine()
-        guard let driver else { return }
+        // The tab itself follows the line once it connects, as its session may have something to lose.
+        guard let driver = lineDriver() else { return }
         running = Task { [weak self] in
             guard let self else { return }
             defer {

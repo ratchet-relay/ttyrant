@@ -993,6 +993,65 @@ private struct FakeServer: DatabaseDriver {
         pane.terminate()
     }
 
+    /// A run and a plan both move a tab whose connection was edited, and ask first when its session has something to lose.
+    @Test(arguments: [false, true], [false, true])
+    func aTabAsksBeforeItLeavesItsSessionToFollowItsConnection(explains: Bool, isURL: Bool) async throws {
+        let pane = pane(isURL ? ["url": "tree://host", "driver": "tree"] : ["connection": "t"])
+        @MainActor final class Asked { var titles: [String] = []; var answer = false }
+        let asked = Asked()
+        pane.confirm = { title, _, _ in
+            asked.titles.append(title)
+            return asked.answer
+        }
+        func start() async {
+            log.clear()
+            if explains { pane.explain() } else { pane.run() }
+            await settle(pane)
+        }
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        // Where it is already, nothing is lost.
+        await start()
+        #expect(asked.titles.isEmpty && log.runs.count == 1)
+
+        if isURL {
+            let field = try #require(Mirror(reflecting: pane).descendant("connectionField") as? NSTextField)
+            field.stringValue = "flat://host"
+            pane.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        } else {
+            store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
+        }
+        let connections = log.connections
+        await start()
+        #expect(asked.titles == ["Close this tab's session?"])
+        #expect(log.lines.isEmpty && log.connections == connections && pane.status.isConnected)
+        #expect(pane.footer.stringValue.hasPrefix("Canceled"))
+
+        asked.answer = true
+        await start()
+        #expect(asked.titles.count == 2 && log.runs.count == 1 && pane.status.isConnected)
+        #expect(log.runs.first?.contains(isURL ? "@ app" : "@ other") == true)
+        await wait { log.lines.contains("close") }
+        // It has moved, and there is nothing more to ask.
+        await start()
+        #expect(asked.titles.count == 2 && log.runs.count == 1)
+        pane.terminate()
+    }
+
+    @Test func aSessionThatDoesNotAnswerDoesNotHoldUpTheMove() async {
+        let pane = pane(["connection": "t"])
+        var asked = 0
+        pane.confirm = { _, _, _ in asked += 1; return false }
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        log.isHeld = true
+        store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "other"]))
+        await run("q", in: pane)
+        #expect(asked == 0 && log.runs.last == "q @ other.public")
+        log.isHeld = false
+        pane.terminate()
+    }
+
     /// Both say the same and leave the tab off.
     @Test func explainThatCannotConnectSaysWhatARunSays() async {
         log.isDown = true
