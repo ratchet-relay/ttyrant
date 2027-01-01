@@ -94,14 +94,14 @@ import Testing
 
     private func inserts(
         _ columns: [QueryResult.Column], _ batches: [[[String?]]], rows: Int, driver: any DatabaseDriver = PostgresDriver(),
-        batchStart: String = ""
+        insertGuard: String = ""
     ) throws -> String {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("out.sql")
         let writer = try ExportWriter(
-            format: .sql, to: url, inserts: InsertStyle(table: "t", rowsPerStatement: rows, driver: driver, batchStart: batchStart))
+            format: .sql, to: url, inserts: InsertStyle(table: "t", rowsPerStatement: rows, driver: driver, insertGuard: insertGuard))
         try writer.write(script: "BEFORE;\n")
         for batch in batches { try writer.write(columns: columns, rows: batch) }
         try writer.write(script: "AFTER;\n")
@@ -174,8 +174,11 @@ import Testing
         #expect(many.components(separatedBy: ";\nGO\n\nINSERT INTO").count == 3)
         #expect(many.components(separatedBy: "IDENTITY_INSERT").count == 3)
         // The first is begun by what is before the rows.
-        let guarded = try inserts(columns, [rows], rows: 300, driver: SQLServerDriver(), batchStart: "START;\n")
-        #expect(guarded == many.replacingOccurrences(of: ";\nGO\n\nINSERT INTO", with: ";\nGO\nSTART;\n\nINSERT INTO"))
+        let guarded = try inserts(columns, [rows], rows: 300, driver: SQLServerDriver(), insertGuard: "START;\n")
+        #expect(
+            guarded == many.replacingOccurrences(of: ";\nGO\n\nINSERT INTO", with: ";\nGO\nSTART;\n\nINSERT INTO")
+                .replacingOccurrences(of: ");\n\nINSERT INTO", with: ");\nSTART;\n\nINSERT INTO"))
+        #expect(guarded.components(separatedBy: "START;").count == guarded.components(separatedBy: "INSERT INTO").count - 1)
         // Without rows, or for the others, there is nothing of this.
         #expect(try inserts(columns, [[]], rows: 5, driver: SQLServerDriver()) == "BEFORE;\n\nAFTER;\n")
         #expect(try !inserts(columns, [rows], rows: 300).contains("GO\n"))

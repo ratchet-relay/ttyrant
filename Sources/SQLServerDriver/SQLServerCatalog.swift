@@ -244,8 +244,9 @@ extension SQLServerConnection {
                 from sys.check_constraints c where c.parent_object_id = @id order by c.name;
 
                 select f.object_id, f.name, f.key_index_id, s.name schema_name, t.name table_name, f.is_disabled, f.is_not_trusted, f.is_not_for_replication,
-                       f.delete_referential_action_desc on_delete, f.update_referential_action_desc on_update, \(Self.comment(1, "f.object_id"))
+                       x.name key_index, x.is_disabled key_index_is_disabled, f.delete_referential_action_desc on_delete, f.update_referential_action_desc on_update, \(Self.comment(1, "f.object_id"))
                 from sys.foreign_keys f left join sys.tables t on t.object_id = f.referenced_object_id left join sys.schemas s on s.schema_id = t.schema_id
+                left join sys.indexes x on x.object_id = f.referenced_object_id and x.index_id = f.key_index_id
                 where f.parent_object_id = @id order by f.name;
 
                 select k.constraint_object_id, c.name, r.name referenced

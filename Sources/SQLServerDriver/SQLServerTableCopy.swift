@@ -37,7 +37,8 @@ extension SQLServerConnection {
     /// go to a temporary table first, and from there all at once. Then no key has to be switched off, which would take the right to alter the
     /// table, lock it for everybody and need a transaction. The server refuses what it would refuse from anybody, and then takes none of them.
     ///
-    /// `sqlcmd` goes on after an error. With a batch of rows missing, none are to be loaded.
+    /// `sqlcmd` goes on after an error, and other clients do within a batch too. With an INSERT of rows missing, none are to be loaded. Each one
+    /// is looked at, as `@@ERROR` is of the last statement alone.
     /// It also runs nothing more at all where an INSERT of several rows fails and its batch goes on. So the INSERT is the last in its own, or
     /// what fails is caught, for the session to take identities of other tables again.
     func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows {
@@ -53,7 +54,7 @@ extension SQLServerConnection {
         var insert = "INSERT INTO \(target) (\(columns))\nSELECT \(columns) FROM \(rows);"
         if let identity { insert = "BEGIN TRY\n\(identity.before)\n\(insert)\n\(identity.after)\nEND TRY\nBEGIN CATCH\n\(identity.after)\nTHROW;\nEND CATCH;" }
         script.rowsTable = rows
-        script.batchStart = "IF @@ERROR <> 0 SET NOEXEC ON;\n"
+        script.insertGuard = "IF @@ERROR <> 0 SET NOEXEC ON;\n"
         script.before += """
             -- Rows can refer to later ones, so they are put together here first and go to the table all at once.
             IF OBJECT_ID(N'tempdb..\(rows)') IS NOT NULL DROP TABLE \(rows);
@@ -62,12 +63,12 @@ extension SQLServerConnection {
                 \(writer.columnsOfRows.joined(separator: ",\n    "))
             );
             GO
-            \(script.batchStart)
+            \(script.insertGuard)
             """
         script.after = """
             GO
 
-            \(script.batchStart)\(insert)
+            \(script.insertGuard)\(insert)
             GO
             SET NOEXEC OFF;
             GO

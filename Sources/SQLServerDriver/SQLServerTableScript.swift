@@ -367,6 +367,22 @@ struct SQLServerTableWriter {
             + (Self.isOn(key, "is_not_for_replication") ? " NOT FOR REPLICATION" : "")
     }
 
+    /// Whether it is to another table's key or unique index that is off: the server keeps such a foreign key, but makes none.
+    private func refersToDisabled(_ key: Record) -> Bool {
+        Self.isOn(key, "key_index_is_disabled") && !(key["schema_name"] == parts.schema && key["table_name"] == parts.name)
+    }
+    private func writtenReference(_ key: Record) -> String? { refersToDisabled(key) ? nil : reference(key) }
+
+    /// Adds a check to a table with rows. The server looks at a row only when it is written, so it trusts a check on the time, or by a function,
+    /// that an old row no longer fits. Whether all do is known only when this runs.
+    private func addAfterRows(check: Record, to script: inout SQLServerScript) {
+        let own = Self.quoted(check["name"])
+        script.add("ALTER TABLE \(name) WITH NOCHECK ADD CONSTRAINT \(own) \(self.check(check))")
+        let message = SQLServerDriver.quoted("Rows do not fit the check \(check["name"] ?? ""). It is on for new ones, but not trusted.", prefix: "N")
+        script.add(
+            "IF EXISTS (SELECT 1 FROM \(name) WHERE NOT (\(check["definition"] ?? ""))) PRINT \(message)\nELSE ALTER TABLE \(name) WITH CHECK CHECK CONSTRAINT \(own)")
+    }
+
     /// Adds a check or a foreign key as it is now: rows from before it may never have been checked, and it can be switched off.
     private func add(_ constraint: Record, _ definition: String, to script: inout SQLServerScript) {
         let own = Self.quoted(constraint["name"])
@@ -433,6 +449,9 @@ struct SQLServerTableWriter {
         }
         for key in parts.foreignKeys where reference(key) == nil {
             notes.append("Not written: the foreign key \(key["name"] ?? ""), to a table this login may not see.")
+        }
+        for key in parts.foreignKeys where reference(key) != nil && refersToDisabled(key) {
+            notes.append("Not written: the foreign key \(key["name"] ?? ""), as the index \(key["key_index"] ?? "") of \(key["table_name"] ?? "") that it needs is disabled.")
         }
         for trigger in parts.triggers where trigger["definition"] != nil && named(trigger: trigger).isRenamed == false {
             notes.append(SQLServerScript.unrenamed(trigger["name"] ?? ""))
@@ -507,7 +526,7 @@ struct SQLServerTableWriter {
     func addIndexesBeforeRows(to script: inout SQLServerScript) {
         indexesBeforeRows.compactMap(statement).forEach { script.add($0) }
         guard !isInMemory else { return }
-        for key in keysBeforeRows { if let reference = reference(key) { add(key, reference, to: &script) } }
+        for key in keysBeforeRows { if let reference = writtenReference(key) { add(key, reference, to: &script) } }
         for index in ownIndexes where isOffForRows(index) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
     }
 
@@ -516,9 +535,11 @@ struct SQLServerTableWriter {
     func addRest(to script: inout SQLServerScript, isAfterRows: Bool = false) {
         let made = isAfterRows ? Set(indexesBeforeRows.compactMap { $0["index_id"] }) : []
         if !isInMemory { plainIndexes.filter { !made.contains($0["index_id"] ?? "") }.compactMap(statement).forEach { script.add($0) } }
-        for check in parts.checks where check["definition"] != nil { add(check, self.check(check), to: &script) }
+        for check in parts.checks where check["definition"] != nil {
+            if isAfterRows && !Self.isOn(check, "is_not_trusted") { addAfterRows(check: check, to: &script) } else { add(check, self.check(check), to: &script) }
+        }
         let there = isAfterRows ? Set(keysBeforeRows.compactMap { $0["object_id"] }) : []
-        for key in parts.foreignKeys where !there.contains(key["object_id"] ?? "") { if let reference = reference(key) { add(key, reference, to: &script) } }
+        for key in parts.foreignKeys where !there.contains(key["object_id"] ?? "") { if let reference = writtenReference(key) { add(key, reference, to: &script) } }
         let written = ownIndexes.filter(isWritten)
         for column in parts.ownColumns {
             // The older way to have a default or a check, made once and bound to many columns.
@@ -538,7 +559,7 @@ struct SQLServerTableWriter {
             script.add(comment: index["constraint_comment"], on: place + [("CONSTRAINT", index["constraint_name"] ?? "")])
             script.add(comment: index["comment"], on: place + [("INDEX", index["name"] ?? "")])
         }
-        for constraint in parts.checks + parts.foreignKeys.filter({ reference($0) != nil }) {
+        for constraint in parts.checks + parts.foreignKeys.filter({ writtenReference($0) != nil }) {
             script.add(comment: constraint["comment"], on: place + [("CONSTRAINT", constraint["name"] ?? "")])
         }
         for note in leftOut { script.add(note: note) }

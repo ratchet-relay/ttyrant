@@ -65,7 +65,7 @@ private func exported(
     let head = "INSERT INTO \(around.rowsTable ?? name) (\(columns.map { SQLServerConnection.bracketed($0.name) }.joined(separator: ", "))) VALUES\n"
     // The server takes no more in one statement.
     text += stride(from: 0, to: values.count, by: 1000).map { head + values[$0..<min($0 + 1000, values.count)].joined(separator: ",\n") + ";\n" }
-        .joined(separator: "GO\n" + around.batchStart)
+        .joined(separator: "GO\n" + around.insertGuard)
     text += (around2.map { $0.after + "\n" } ?? "") + around.after
     if structure { text += try await connection.counters(of: table) }
     await connection.close()
@@ -242,7 +242,7 @@ extension SQLServerCatalogTests {
                 """, rowLimit: 1)
             let connection = try await connect(server, database: databases[0])
             _ = try await connection.run("""
-                create table dbo.quick (id int identity(1, 1) not null primary key nonclustered, up int null constraint fk_up references dbo.quick (id), note nvarchar(20), index ix_note (note))
+                create table dbo.quick (id int identity(1, 1) not null primary key nonclustered, up int null constraint fk_up references dbo.quick (id), note nvarchar(20), index ix_note (note), constraint ck_id check (id > 0))
                   with (memory_optimized = on)
                 GO
                 insert dbo.quick (note) values (N'a'), (N'é')
@@ -254,6 +254,7 @@ extension SQLServerCatalogTests {
             _ = try await connection.run("drop table dbo.quick\nGO\n" + text, rowLimit: 1)
             let rows = "select id, note from dbo.quick order by id"
             #expect(try await connection.run(rows, rowLimit: 9).first?.rows == [["1", "a"], ["2", "é"]])
+            #expect(try await connection.run("select is_not_trusted from sys.check_constraints", rowLimit: 9).first?.rows == [["0"]])
             let data = try await exported(table("quick"), structure: false) { try await connect(server, database: databases[0]) }
             // The rows are there already.
             await #expect(throws: DatabaseError.self) { try await connection.run(data, rowLimit: 1) }
@@ -487,6 +488,82 @@ extension SQLServerCatalogTests {
             let text = try await exported(table("chain"), structure: false) { try await connect(server, database: databases[0]) }
             _ = try await connection.run("delete dbo.chain\nGO\n" + text, rowLimit: 1)
             #expect(try await connection.run("select count(*), sum(next) from dbo.chain", rowLimit: 1).first?.rows == [["2500", "3126249"]])
+            await connection.close()
+        }
+    }
+
+    /// An INSERT in the middle of a batch fails, and the client goes on with the next one.
+    @Test(arguments: Servers.all) func aMissingInsertLoadsNothing(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.staff (id int primary key, n tinyint, boss int references dbo.staff)
+                insert dbo.staff select value, 77, null from (values (1), (2), (3), (4), (5), (6), (7), (8), (9)) v(value)
+                """, rowLimit: 1)
+            let text = try await exported(table("staff"), structure: false) { try await connect(server, database: databases[0]) }
+            let broken = text.replacingOccurrences(of: "(5, 77,", with: "(5, 777,")
+            #expect(broken != text)
+            _ = try await connection.run("delete dbo.staff", rowLimit: 1)
+            var codes: [String?] = []
+            for batch in broken.components(separatedBy: "\nGO\n") {
+                do { _ = try await connection.run(batch, rowLimit: 1) } catch { codes.append((error as? DatabaseError)?.code) }
+            }
+            #expect(codes == ["220"])
+            #expect(try await connection.run("select count(*) from dbo.staff", rowLimit: 1).first?.rows == [["0"]])
+            _ = try await connection.run(text, rowLimit: 1)
+            #expect(try await connection.run("select count(*) from dbo.staff", rowLimit: 1).first?.rows == [["9"]])
+            await connection.close()
+        }
+    }
+
+    /// The server trusts a check that a row fitted when it was written.
+    @Test(arguments: Servers.all) func aCheckThatARowNoLongerFitsIsNotTrusted(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.latest (day date); insert dbo.latest values ('2000-01-01')
+                GO
+                create function dbo.day() returns date as begin return (select day from dbo.latest) end
+                GO
+                create table dbo.codes (id int identity(1, 1) primary key, until date, n int, constraint [ck 'day' ]]] check (until > dbo.day()), constraint ck_n check (n > 0))
+                insert dbo.codes values ('2001-01-01', 1), ('2003-01-01', null); update dbo.latest set day = '2002-01-01'
+                """, rowLimit: 1)
+            func state(_ table: String) async throws -> [[String?]]? {
+                try await connection.run("select is_not_trusted, is_disabled from sys.check_constraints where parent_object_id = object_id('dbo.\(table)') order by name", rowLimit: 9).first?.rows
+            }
+            #expect(try await state("codes") == [["0", "0"], ["0", "0"]])
+            let copy = try await connection.script(duplicating: table("codes"), as: .init(name: "copied", includesRows: true))
+            _ = try await connection.run(copy.create, rowLimit: 1)
+            let text = try await exported(table("codes"), structure: true) { try await connect(server, database: databases[0]) }
+            _ = try await connection.run("drop table dbo.codes\nGO\n" + text, rowLimit: 1)
+            for name in ["codes", "copied"] {
+                #expect(try await state(name) == [["1", "0"], ["0", "0"]], "\(name)")
+                #expect(try await connection.run("select count(*) from dbo.\(name)", rowLimit: 1).first?.rows == [["2"]], "\(name)")
+                await #expect { try await connection.run("insert dbo.\(name) values ('2001-01-01', 1)", rowLimit: 1) } throws: { ($0 as? DatabaseError)?.code == "547" }
+            }
+            await connection.close()
+        }
+    }
+
+    /// The server keeps the key, but makes no other like it.
+    @Test(arguments: Servers.all) func aKeyToAnotherTablesDisabledIndexIsLeftOut(_ server: String) async throws {
+        try await withDatabases(server) { databases, _ in
+            let connection = try await connect(server, database: databases[0])
+            _ = try await connection.run("""
+                create table dbo.parent (id int primary key, code int constraint uq_code unique); insert dbo.parent values (1, 5)
+                create table dbo.child (id int identity(1, 1) primary key, code int constraint fk_code references dbo.parent (code), up int constraint fk_up references dbo.parent)
+                insert dbo.child values (5, 1); alter index uq_code on dbo.parent disable
+                """, rowLimit: 1)
+            await #expect { try await connection.script(duplicating: table("child"), as: .init(name: "copied", includesRows: true, parts: [.foreignKeys])) } throws: {
+                let message = ($0 as? DatabaseError)?.message
+                return message?.contains("fk_code") == true && message?.contains("uq_code") == true
+            }
+            _ = try await connection.run(try await connection.script(duplicating: table("child"), as: .init(name: "copied", includesRows: true)).create, rowLimit: 1)
+            let text = try await exported(table("child"), structure: true) { try await connect(server, database: databases[0]) }
+            #expect(text.contains("-- Not written: the foreign key fk_code"))
+            _ = try await connection.run("drop table dbo.child\nGO\n" + text, rowLimit: 1)
+            #expect(try await connection.run("select name, is_not_trusted from sys.foreign_keys", rowLimit: 9).first?.rows == [["fk_up", "0"]])
+            #expect(try await connection.run("select * from dbo.child", rowLimit: 9).first?.rows == [["1", "5", "1"]])
             await connection.close()
         }
     }

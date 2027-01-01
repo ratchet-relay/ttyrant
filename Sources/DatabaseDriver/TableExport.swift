@@ -27,8 +27,8 @@ public struct TableScriptAroundRows: Equatable, Sendable {
     public var after: String
     /// The table the INSERT statements put the rows in, where `after` has them go on to the one they are for.
     public var rowsTable: String?
-    /// What each later batch of rows begins with, in a database that runs a file in those.
-    public var batchStart = ""
+    /// What is before each later INSERT of rows, for a client that goes on after an error.
+    public var insertGuard = ""
     /// Columns the rows are written without, as others have their values too.
     public var omitted: Set<String>
     /// What has to be written after the table's name to read its rows.

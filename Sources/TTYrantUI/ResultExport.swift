@@ -162,8 +162,8 @@ struct InsertStyle {
     var written: Set<String> = []
     /// The table that gets the rows first, when a script around them has them go on from there.
     var rowsTable: String?
-    /// What a batch begins with, after the first.
-    var batchStart = ""
+    /// What is before each INSERT after the first.
+    var insertGuard = ""
 
     /// Whether an INSERT gives this one a value. The result knows only of the table it came from, which can be another.
     func writes(_ column: QueryResult.Column) -> Bool {
@@ -254,9 +254,10 @@ final class ExportWriter {
                 batch = (batch.rows + statement.rows, batch.size + statement.size)
                 statement = (0, 0)
                 if let end = style.batchEnd, batch.rows >= InsertStyle.batchRows || batch.size >= InsertStyle.sizeLimit {
-                    text += end + style.batchStart
+                    text += end
                     batch = (0, 0)
                 }
+                text += style.insertGuard
             }
         }
         let identities = rowsWritten == 0 && style.rowsTable == nil ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
