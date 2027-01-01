@@ -25,10 +25,20 @@ public struct InsertSession: Equatable, Sendable {
 public struct TableScriptAroundRows: Equatable, Sendable {
     public var before: String
     public var after: String
+    /// The table the INSERT statements put the rows in, where `after` has them go on to the one they are for.
+    public var rowsTable: String?
+    /// What is before each later INSERT of rows, for a client that goes on after an error.
+    public var insertGuard = ""
+    /// Columns the rows are written without, as others have their values too.
+    public var omitted: Set<String>
+    /// What has to be written after the table's name to read its rows.
+    public var hint: String
 
-    public init(before: String, after: String = "") {
+    public init(before: String, after: String = "", omitted: Set<String> = [], hint: String = "") {
         self.before = before
         self.after = after
+        self.omitted = omitted
+        self.hint = hint
     }
 }
 
@@ -37,6 +47,7 @@ extension DatabaseDriver {
     public func givingIdentities(to table: String, columns: [String]) -> (before: String, after: String)? { nil }
     public func literal(_ value: String?, type: String) -> String { Self.standardLiteral(value) }
     public func wholeValue(of column: String, type: String) -> String { column }
+    public func writtenValue(of column: String, type: String) -> String? { nil }
 
     /// A string as standard SQL has it.
     public static func standardLiteral(_ value: String?) -> String {
@@ -47,6 +58,9 @@ extension DatabaseDriver {
 extension DatabaseConnection {
     public func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
         TableScriptAroundRows(before: try await ddl(for: table))
+    }
+    public func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows {
+        TableScriptAroundRows(before: "")
     }
     public func counters(of table: CatalogObject) async throws -> String { "" }
 }

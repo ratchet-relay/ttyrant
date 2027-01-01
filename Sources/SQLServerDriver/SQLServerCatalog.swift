@@ -200,7 +200,7 @@ extension SQLServerConnection {
                 left join sys.data_spaces l on l.data_space_id = t.lob_data_space_id
                 where t.object_id = @id;
 
-                select c.*, coalesce(t.name, b.name) type_name, case when t.is_user_defined = 1 then ts.name end type_schema,
+                select c.*, coalesce(t.name, b.name) type_name, b.name base_name, case when t.is_user_defined = 1 then ts.name end type_schema,
                        case when t.user_type_id is null then 1 else 0 end type_is_hidden,
                        case when c.default_object_id <> isnull(t.default_object_id, 0) then bd.name end bound_default, bds.name bound_default_schema,
                        case when c.rule_object_id <> isnull(t.rule_object_id, 0) then br.name end bound_rule, brs.name bound_rule_schema, dc.name default_name,
@@ -243,9 +243,10 @@ extension SQLServerConnection {
                 select c.name, c.definition, c.is_disabled, c.is_not_trusted, c.is_not_for_replication, \(Self.comment(1, "c.object_id"))
                 from sys.check_constraints c where c.parent_object_id = @id order by c.name;
 
-                select f.object_id, f.name, s.name schema_name, t.name table_name, f.is_disabled, f.is_not_trusted, f.is_not_for_replication,
-                       f.delete_referential_action_desc on_delete, f.update_referential_action_desc on_update, \(Self.comment(1, "f.object_id"))
+                select f.object_id, f.name, f.key_index_id, s.name schema_name, t.name table_name, f.is_disabled, f.is_not_trusted, f.is_not_for_replication,
+                       x.name key_index, x.is_disabled key_index_is_disabled, f.delete_referential_action_desc on_delete, f.update_referential_action_desc on_update, \(Self.comment(1, "f.object_id"))
                 from sys.foreign_keys f left join sys.tables t on t.object_id = f.referenced_object_id left join sys.schemas s on s.schema_id = t.schema_id
+                left join sys.indexes x on x.object_id = f.referenced_object_id and x.index_id = f.key_index_id
                 where f.parent_object_id = @id order by f.name;
 
                 select k.constraint_object_id, c.name, r.name referenced

@@ -1248,7 +1248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, .newShortcut, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .openFile, .saveQuery, .saveQueryAs, .explainQuery, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
+        main.addItem(menu("File", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .openFile, .saveQuery, .saveQueryAs, .explainQuery, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .showContextMenu, .clear]))
         main.addItem(menu("View", [.search, nil, .goBack, .goForward, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))
         main.addItem(toolsMenu())

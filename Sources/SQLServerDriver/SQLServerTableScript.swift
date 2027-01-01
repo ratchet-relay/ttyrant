@@ -40,6 +40,9 @@ struct SQLServerScript {
         add("EXEC sys.sp_addextendedproperty N'MS_Description', \(text(comment)), " + levels.map { "'\($0.kind)', \(text($0.name))" }.joined(separator: ", "))
     }
 
+    /// Has the next statement start a batch.
+    mutating func endBatch() { isOpen = false }
+
     mutating func add(note: String) {
         let line = "-- " + note + "\n"
         if batches.isEmpty { batches.append(line) } else { batches[batches.count - 1] += "\n" + line }
@@ -70,7 +73,7 @@ struct SQLServerScript {
 
 /// Writes a table, or what belongs to a view, from the catalog.
 struct SQLServerTableWriter {
-    private let parts: SQLServerConnection.Parts
+    let parts: SQLServerConnection.Parts
     private let name: String
 
     init(_ parts: SQLServerConnection.Parts) {
@@ -82,7 +85,36 @@ struct SQLServerTableWriter {
     private static func quoted(_ name: String?) -> String { SQLServerConnection.bracketed(name ?? "") }
     private static func isOn(_ record: Record, _ key: String) -> Bool { record[key] == "1" }
 
-    private var isInMemory: Bool { Self.isOn(parts.table, "is_memory_optimized") }
+    var isInMemory: Bool { Self.isOn(parts.table, "is_memory_optimized") }
+    var isExternal: Bool { Self.isOn(parts.table, "is_external") }
+    var isEdge: Bool { Self.isOn(parts.table, "is_edge") }
+
+    /// Those that a copy's rows are given values for, as SQL. A set of sparse columns has the values of the others.
+    var columnsToCopy: [String] {
+        (isEdge ? ["$from_id", "$to_id"] : []) + parts.ownColumns.filter {
+            !Self.isOn($0, "is_computed") && $0["type_name"] != "timestamp" && ["0", nil].contains($0["generated_always_type"])
+                && !Self.isOn($0, "is_column_set")
+        }.map { Self.quoted($0["name"]) }
+    }
+
+    /// Those the server computes, and does not tell this login how.
+    var columnsOfHiddenExpressions: [String] {
+        parts.ownColumns.filter { Self.isOn($0, "is_computed") && $0["computed_definition"] == nil }.compactMap { $0["name"] }
+    }
+
+    /// The same as `columnsToCopy` with their types, for a temporary table: that database has none of a user's types. A value of a user's own
+    /// class is its bytes. Sparse ones stay that, with their set, or a row could be too long for the server and the columns too many.
+    var columnsOfRows: [String] {
+        let taken = Set(columnsToCopy)
+        return parts.ownColumns.filter { taken.contains(Self.quoted($0["name"])) || Self.isOn($0, "is_column_set") }.map { column in
+            var plain = column
+            if column["type_schema"] != nil || column["type_name"] == "sysname" { plain["type_name"] = column["base_name"] }
+            (plain["type_schema"], plain["xml_collection"]) = (nil, nil)
+            let isOwnClass = column["type_schema"] != nil && column["base_name"] == nil
+            let end = Self.isOn(column, "is_column_set") ? " COLUMN_SET FOR ALL_SPARSE_COLUMNS" : Self.isOn(column, "is_sparse") ? " SPARSE NULL" : " NULL"
+            return "\(Self.quoted(column["name"])) \(isOwnClass ? "varbinary(max)" : type(plain))" + (column["collation_name"].map { " COLLATE \($0)" } ?? "") + end
+        }
+    }
 
     /// Without the parentheses the server puts around every expression: `((0))` is `0`.
     static func bare(_ expression: String) -> String {
@@ -335,6 +367,22 @@ struct SQLServerTableWriter {
             + (Self.isOn(key, "is_not_for_replication") ? " NOT FOR REPLICATION" : "")
     }
 
+    /// Whether it is to another table's key or unique index that is off: the server keeps such a foreign key, but makes none.
+    private func refersToDisabled(_ key: Record) -> Bool {
+        Self.isOn(key, "key_index_is_disabled") && !(key["schema_name"] == parts.schema && key["table_name"] == parts.name)
+    }
+    private func writtenReference(_ key: Record) -> String? { refersToDisabled(key) ? nil : reference(key) }
+
+    /// Adds a check to a table with rows. The server looks at a row only when it is written, so it trusts a check on the time, or by a function,
+    /// that an old row no longer fits. Whether all do is known only when this runs.
+    private func addAfterRows(check: Record, to script: inout SQLServerScript) {
+        let own = Self.quoted(check["name"])
+        script.add("ALTER TABLE \(name) WITH NOCHECK ADD CONSTRAINT \(own) \(self.check(check))")
+        let message = SQLServerDriver.quoted("Rows do not fit the check \(check["name"] ?? ""). It is on for new ones, but not trusted.", prefix: "N")
+        script.add(
+            "IF EXISTS (SELECT 1 FROM \(name) WHERE NOT (\(check["definition"] ?? ""))) PRINT \(message)\nELSE ALTER TABLE \(name) WITH CHECK CHECK CONSTRAINT \(own)")
+    }
+
     /// Adds a check or a foreign key as it is now: rows from before it may never have been checked, and it can be switched off.
     private func add(_ constraint: Record, _ definition: String, to script: inout SQLServerScript) {
         let own = Self.quoted(constraint["name"])
@@ -372,20 +420,38 @@ struct SQLServerTableWriter {
     }
 
     /// What the table has that is not written, for the reader of its DDL to know.
-    var leftOut: [String] {
+    var leftOut: [String] { leftOut(withCompression: true) }
+
+    func leftOut(withCompression: Bool) -> [String] {
         var notes: [String] = []
         if parts.about["sees_all"] == "0" { notes.append("This login may not see all of this definition. Parts of it can be missing.") }
         for column in parts.ownColumns where Self.isOn(column, "type_is_hidden") {
             notes.append("The column \(column["name"] ?? "") has a type this login may not see. What is written is the type it is made from, if any.")
         }
+        for name in columnsOfHiddenExpressions {
+            notes.append("Not written: that the column \(name) is computed, with an expression this login may not see.")
+        }
+        // A name the login may not see is NULL.
+        for column in parts.ownColumns where column["encryption_type"] != nil && column["encryption_key"] == nil {
+            notes.append("Not written: that the column \(column["name"] ?? "") is encrypted, with a key this login may not see.")
+        }
+        for column in parts.ownColumns where !["0", nil].contains(column["xml_collection_id"]) && column["xml_collection"] == nil {
+            notes.append("Not written: the schema collection of the column \(column["name"] ?? ""), which this login may not see.")
+        }
+        if parts.table["temporal_type"] == "2", parts.table["history_name"] == nil {
+            notes.append("Not written: that it is versioned, with a history table this login may not see.")
+        }
         for index in plainIndexes where !isWritten(index) {
             notes.append("Not written: the \((index["type_desc"] ?? "").lowercased()) index \(index["name"] ?? "").")
         }
-        for index in parts.indexes where index["compression"] != index["most_compression"] {
+        for index in parts.indexes where withCompression && index["compression"] != index["most_compression"] {
             notes.append("Not written: the compression of \(index["name"].map { "the index \($0)" } ?? "the table"), which differs between its partitions.")
         }
         for key in parts.foreignKeys where reference(key) == nil {
             notes.append("Not written: the foreign key \(key["name"] ?? ""), to a table this login may not see.")
+        }
+        for key in parts.foreignKeys where reference(key) != nil && refersToDisabled(key) {
+            notes.append("Not written: the foreign key \(key["name"] ?? ""), as the index \(key["key_index"] ?? "") of \(key["table_name"] ?? "") that it needs is disabled.")
         }
         for trigger in parts.triggers where trigger["definition"] != nil && named(trigger: trigger).isRenamed == false {
             notes.append(SQLServerScript.unrenamed(trigger["name"] ?? ""))
@@ -426,17 +492,54 @@ struct SQLServerTableWriter {
 
     var script: String {
         var script = SQLServerScript()
-        script.add(tableStatement)
-        if let escalation = parts.table["lock_escalation_desc"], escalation != "TABLE" { script.add("ALTER TABLE \(name) SET (LOCK_ESCALATION = \(escalation))") }
+        addTable(to: &script)
         addRest(to: &script)
         return script.text
     }
 
+    /// The table with its columns and keys. `guards` has nothing after it run where it could not be made: `sqlcmd` goes on, and the rows would
+    /// go to one that was there.
+    func addTable(to script: inout SQLServerScript, guards: Bool = false) {
+        script.add(tableStatement)
+        if guards {
+            script.endBatch()
+            script.add("IF @@ERROR <> 0 SET NOEXEC ON")
+            script.endBatch()
+        }
+        if let escalation = parts.table["lock_escalation_desc"], escalation != "TABLE" { script.add("ALTER TABLE \(name) SET (LOCK_ESCALATION = \(escalation))") }
+    }
+
+    /// One that is off, and so the table can have rows that it would refuse: repeated values, or ones too long for it.
+    private func isOffForRows(_ index: Record) -> Bool { Self.isOn(index, "is_disabled") && kind(index) == .nonclustered }
+    private var indexesBeforeRows: [Record] {
+        isInMemory ? [] : plainIndexes.filter { [.clustered, .clusteredColumnstore].contains(kind($0)) || isOffForRows($0) }
+    }
+
+    /// Those to one of the table's own that is off. They are made while it is on, and are switched off with it.
+    private var keysBeforeRows: [Record] {
+        let off = Set((isInMemory ? [] : ownIndexes.filter(isOffForRows)).compactMap { $0["index_id"] })
+        return parts.foreignKeys.filter { $0["schema_name"] == parts.schema && $0["table_name"] == parts.name && off.contains($0["key_index_id"] ?? "") }
+    }
+
+    /// Those that are off are made and switched off while there are no rows for them to refuse. The clustered one is before them, as
+    /// making it builds the others again.
+    func addIndexesBeforeRows(to script: inout SQLServerScript) {
+        indexesBeforeRows.compactMap(statement).forEach { script.add($0) }
+        guard !isInMemory else { return }
+        for key in keysBeforeRows { if let reference = writtenReference(key) { add(key, reference, to: &script) } }
+        for index in ownIndexes where isOffForRows(index) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
+    }
+
     /// The indexes, the constraints that are added later, the comments and the triggers: for a view as well, which has some of them.
-    func addRest(to script: inout SQLServerScript) {
-        if !isInMemory { plainIndexes.compactMap(statement).forEach { script.add($0) } }
-        for check in parts.checks where check["definition"] != nil { add(check, self.check(check), to: &script) }
-        for key in parts.foreignKeys { if let reference = reference(key) { add(key, reference, to: &script) } }
+    /// `isAfterRows` leaves out what `addIndexesBeforeRows` made.
+    func addRest(to script: inout SQLServerScript, isAfterRows: Bool = false) {
+        let made = isAfterRows ? Set(indexesBeforeRows.compactMap { $0["index_id"] }) : []
+        if !isInMemory { plainIndexes.filter { !made.contains($0["index_id"] ?? "") }.compactMap(statement).forEach { script.add($0) } }
+        for check in parts.checks where check["definition"] != nil {
+            if isAfterRows && !Self.isOn(check, "is_not_trusted") { addAfterRows(check: check, to: &script) } else { add(check, self.check(check), to: &script) }
+        }
+        let there = isAfterRows ? Set(keysBeforeRows.compactMap { $0["object_id"] }) : []
+        for key in parts.foreignKeys where !there.contains(key["object_id"] ?? "") { if let reference = writtenReference(key) { add(key, reference, to: &script) } }
         let written = ownIndexes.filter(isWritten)
         for column in parts.ownColumns {
             // The older way to have a default or a check, made once and bound to many columns.
@@ -446,7 +549,7 @@ struct SQLServerTableWriter {
                 script.add("EXEC sys.\(procedure) \(text(SQLServerConnection.qualified(schema, bound))), \(text(name + "." + Self.quoted(column["name"])))")
             }
         }
-        for index in written where Self.isOn(index, "is_disabled") { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
+        for index in written where Self.isOn(index, "is_disabled") && !(isAfterRows && isOffForRows(index)) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
 
         let place = [("SCHEMA", parts.schema), (parts.isView ? "VIEW" : "TABLE", parts.name)]
         // A view's own is with its definition.
@@ -456,7 +559,7 @@ struct SQLServerTableWriter {
             script.add(comment: index["constraint_comment"], on: place + [("CONSTRAINT", index["constraint_name"] ?? "")])
             script.add(comment: index["comment"], on: place + [("INDEX", index["name"] ?? "")])
         }
-        for constraint in parts.checks + parts.foreignKeys.filter({ reference($0) != nil }) {
+        for constraint in parts.checks + parts.foreignKeys.filter({ writtenReference($0) != nil }) {
             script.add(comment: constraint["comment"], on: place + [("CONSTRAINT", constraint["name"] ?? "")])
         }
         for note in leftOut { script.add(note: note) }

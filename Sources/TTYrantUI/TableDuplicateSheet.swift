@@ -40,7 +40,8 @@ final class TableDuplicateModel {
     init(table: CatalogObject, place: String, parts: [TableDuplicate.Part], taken: Set<String> = []) {
         self.table = table
         self.place = place
-        self.parts = parts
+        // Not offered, though the drivers can: a copied trigger can go on changing the original, or read its rows.
+        self.parts = parts.filter { $0 != .triggers }
         name = TableDuplicate.freeName(for: table.name) { taken.contains($0.lowercased()) }
     }
 
@@ -123,6 +124,9 @@ struct TableDuplicateSheet: View {
                         Toggle(part.rawValue, isOn: model.binding(part))
                     }
                     DialogNote("Columns, the primary key, constraints and indexes are always copied.")
+                    Label("Triggers and permissions will not be copied.", icon: .warning)
+                        .font(.callout)
+                        .foregroundStyle(Color.part(.warning))
                 }
             }
         }

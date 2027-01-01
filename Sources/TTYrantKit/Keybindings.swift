@@ -258,7 +258,7 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .newShortcut, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .openFile, .saveQuery, .saveQueryAs, .explainQuery, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
+        ("File", [.newWindow, .newTab, .newQueryTab, .openFile, .saveQuery, .saveQueryAs, .explainQuery, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt, .showContextMenu]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.search, .goBack, .goForward, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleAgentDetail]),

@@ -167,13 +167,14 @@ private struct ServerDriver: DatabaseDriver {
 
     @Test func theSheetStartsWithAFreeNameAndNothingChecked() {
         let model = TableDuplicateModel(
-            table: CatalogObject(kind: .table, name: "Orders"), place: "", parts: [.triggers],
+            table: CatalogObject(kind: .table, name: "Orders"), place: "", parts: [.foreignKeys, .triggers, .rowSecurity],
             taken: ["orders", "orders_copy"])
+        #expect(model.parts == [.foreignKeys, .rowSecurity])
         #expect(model.copy == TableDuplicate(name: "Orders_copy_2", includesRows: false))
-        model.binding(.triggers).wrappedValue = true
+        model.binding(.foreignKeys).wrappedValue = true
         model.name = " mine "
         model.includesRows = true
-        #expect(model.copy == TableDuplicate(name: "mine", includesRows: true, parts: [.triggers]))
+        #expect(model.copy == TableDuplicate(name: "mine", includesRows: true, parts: [.foreignKeys]))
         model.name = " "
         #expect(!model.showsProblems)
         model.run()

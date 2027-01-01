@@ -73,17 +73,17 @@ import Testing
 /// One at a time: each makes databases, which slows a small server down for the tests beside it that measure time.
 @Suite(.serialized, .enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
 struct SQLServerCatalogTests {
-    private func connect(_ server: String, database: String? = nil, user: String? = nil) async throws -> any DatabaseConnection {
+    func connect(_ server: String, database: String? = nil, user: String? = nil) async throws -> any DatabaseConnection {
         var settings = Servers.settings(server)
         settings["database"] = database
         if let user { (settings["user"], settings["password"]) = (user, Self.password) }
         return try await SQLServerDriver().connect(settings)
     }
 
-    private static let password = "Any-Str0ng-pass"
+    static let password = "Any-Str0ng-pass"
 
     /// Runs with as many new databases as asked for, and drops them.
-    private func withDatabases(
+    func withDatabases(
         _ server: String, _ count: Int = 1, _ body: ([String], any DatabaseConnection) async throws -> Void
     ) async throws {
         let names = (0..<count).map { _ in "ttyrant_c_\(UUID().uuidString.prefix(8).lowercased())" }
@@ -98,10 +98,10 @@ struct SQLServerCatalogTests {
         if let failure { throw failure }
     }
 
-    private func table(_ name: String, _ schema: String = "dbo") -> CatalogObject { CatalogObject(kind: .table, schema: schema, name: name) }
+    func table(_ name: String, _ schema: String = "dbo") -> CatalogObject { CatalogObject(kind: .table, schema: schema, name: name) }
 
     /// What tables need to be there first.
-    private static let ground = """
+    static let ground = """
         create schema sales
         GO
         create default dbo.zero as 0
@@ -115,7 +115,7 @@ struct SQLServerCatalogTests {
         create table sales.customers (id int not null constraint pk_customers primary key, code char(3) not null, region int not null, constraint uq_customers unique (code, region))
         """
 
-    private static let tables: [(name: String, script: String)] = [
+    static let tables: [(name: String, script: String)] = [
         ("orders", """
             create table sales.orders (
               id bigint identity(100, 5) not for replication not null,

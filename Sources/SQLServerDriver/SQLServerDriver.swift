@@ -65,7 +65,8 @@ public struct SQLServerDriver: DatabaseDriver {
             typesWithDecimals: ["decimal", "numeric"], foreignKeyActions: ["NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"],
             indexMethods: ["nonclustered", "clustered", "nonclustered columnstore"], orderedIndexMethods: ["nonclustered", "clustered"],
             // It refuses a value too, but for a session that asks to give one.
-            hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, canEditRoutines: true, maintenance: Self.maintenance,
+            hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, canEditRoutines: true, duplicateParts: [.foreignKeys, .triggers],
+            maintenance: Self.maintenance,
             databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
     }
 
@@ -121,7 +122,12 @@ public struct SQLServerDriver: DatabaseDriver {
         return "CREATE DATABASE \(dialect.identifier(name)) COLLATE \(collation)"
     }
 
-    public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession(maxRows: 1000) }
+    /// `sqlcmd` has QUOTED_IDENTIFIER off, and then the server takes no row for a table with a filtered index or an indexed computed column.
+    /// It is read before a batch runs, so it needs one of its own.
+    public func insertSession(copyingTable: Bool) -> InsertSession {
+        InsertSession(
+            opening: "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;\nGO\n", maxRows: 1000)
+    }
 
     /// Only where one of them is the table's own identity: the server refuses this for a table without one, and then wants
     /// a value for it. A query can give the identity of another table.
@@ -160,6 +166,8 @@ public struct SQLServerDriver: DatabaseDriver {
     /// is written after it, for the server to drop instead. Doubling both is not enough before a return alone, where a
     /// long text and a short one are read differently. In pieces put together with `+`, a few thousand such
     /// lines are more than the server can take.
+    ///
+    /// For what is dropped like that, `sqlcmd` also finds none of its variables in `$(HOME)`. It would put their values there.
     static func quoted(_ value: String, prefix: String = "") -> String {
         let escaped = Array(value.escaping(["'": "''"]).utf8)
         var written: [UInt8] = []
@@ -167,6 +175,7 @@ public struct SQLServerDriver: DatabaseDriver {
         for (index, byte) in escaped.enumerated() {
             written.append(byte)
             if byte == 0x5C, index + 1 < escaped.count, [10, 13].contains(escaped[index + 1]) { written += [0x5C, 10] }
+            if byte == 0x24, index + 1 < escaped.count, escaped[index + 1] == 0x28 { written += [0x5C, 10] }
         }
         return "\(prefix)'\(String(decoding: written, as: UTF8.self))'"
     }
