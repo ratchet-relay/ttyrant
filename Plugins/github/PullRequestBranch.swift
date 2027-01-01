@@ -15,9 +15,18 @@ struct PullRequestBranch: Hashable, Sendable {
         case number(Int)
     }
 
+    /// When the branch here got its name, and its commit then.
+    struct Start: Hashable, Sendable {
+        var date: Date
+        var commit: String
+    }
+
     /// The repository pull requests are opened in.
     var base: GitHubRepository
     var head: Head
+    /// What tells a new branch from an old one of the same name. Nil when git
+    /// does not say, or when the branch was taken from the one on GitHub.
+    var start: Start?
 
     /// A remote on github.com.
     private struct Remote {
@@ -49,12 +58,21 @@ struct PullRequestBranch: Hashable, Sendable {
         }
 
         let (remote, name) = Self.pushTarget(of: branch, settings, among: remotes, in: directory)
+        start = Self.start(of: branch, named: name, among: remotes, in: directory)
         guard let remote else {
             head = .branch(name, owner: nil)
             return
         }
         guard let repository = Self.repository(remote, among: remotes) else { return nil }
         head = .branch(name, owner: repository.isSame(as: base) ? nil : repository.owner)
+    }
+
+    /// Whether a pull request of this name, which ended at `date` with `commit`
+    /// as its last, can be this branch's. One that ended before the branch was
+    /// made is an older branch's, unless this one was made from its last commit.
+    func canHave(endedAt date: Date?, commit: String?) -> Bool {
+        guard let start, let date else { return true }
+        return start.date <= date || start.commit == commit
     }
 
     /// Whether a branch that is not the default one would have a pull request
@@ -90,6 +108,24 @@ struct PullRequestBranch: Hashable, Sendable {
         let remote = settings["pushremote"] ?? text(["config", "remote.pushDefault"], in: directory) ?? settings["remote"]
         // `.` is this repository: the branch follows a local one.
         return (remote == "." ? nil : remote, name)
+    }
+
+    /// From the branch's reflog, which goes when the branch is deleted. `name` is the branch's on GitHub.
+    private static func start(of branch: String, named name: String, among remotes: [Remote], in directory: String) -> Start? {
+        // A new name only here leaves the one on GitHub as it was.
+        let renamed = name == branch ? ["--grep-reflog=^Branch: renamed "] : []
+        let entry = text(
+            [
+                "log", "--walk-reflogs", "--max-count=1", "--no-show-signature", "--date=unix", "--format=%H %gd %gs", "--basic-regexp",
+                "--grep-reflog=^branch: Created from ", "--grep-reflog=^branch: Reset to ",
+            ] + renamed + ["refs/heads/\(branch)", "--"], in: directory)
+        guard let match = entry?.wholeMatch(of: /([0-9a-f]+) \S+@\{([0-9]+)\} (.*)/), let seconds = TimeInterval(match.2) else { return nil }
+        // Checked out again, it may be behind its pull request.
+        let source = match.3.split(separator: " ").last.map(String.init)
+        let isFromGitHub = remotes.contains { remote in
+            ["", "remotes/", "refs/remotes/"].contains { source == "\($0)\(remote.name)/\(name)" }
+        }
+        return isFromGitHub ? nil : Start(date: Date(timeIntervalSince1970: seconds), commit: String(match.1))
     }
 
     /// `branch.<name>.*`, by the last part of each key, in lower case.

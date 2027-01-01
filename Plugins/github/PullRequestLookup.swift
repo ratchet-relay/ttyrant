@@ -54,7 +54,7 @@ struct PullRequestLookup {
             case .failure(let error): outcomes[asked.place] = .failure(error.from(asked.owner))
             case .success(let answer):
                 if case .branch(let branch) = asked.place, case .branch(let name, let owner) = branch.head {
-                    if let url = answer.pick(name, of: owner)?.url {
+                    if let url = answer.pick(name, of: owner, for: branch)?.url {
                         later[url, default: []].append(asked.place)
                     } else {
                         outcomes[asked.place] = .success(nil)
@@ -187,7 +187,7 @@ struct PullRequestLookup {
                     repository(owner: $owner, name: $name) {
                       defaultBranchRef { name }
                       pullRequests(headRefName: $branch, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
-                        nodes { url state isCrossRepository headRepositoryOwner { login } }
+                        nodes { url state closedAt headRefOid isCrossRepository headRepositoryOwner { login } }
                       }
                     }
                     """, ["owner": repository.owner, "name": repository.name, "branch": name]))
@@ -206,14 +206,15 @@ struct PullRequestLookup {
         var pullRequests: Nodes<Candidate>?
 
         /// As `gh` picks it: an open one before the others, then the newest.
-        func pick(_ branch: String, of owner: String?) -> Candidate? {
+        /// Unlike `gh`, it leaves out those of an older branch of the same name.
+        func pick(_ branch: String, of owner: String?, for local: PullRequestBranch) -> Candidate? {
             // The default branch has no pull request of its own. `gh` still
             // gives an open one, which for a branch that only follows the
             // default one would be somebody else's.
             if owner == nil, defaultBranchRef?.name == branch { return nil }
             // Forks have branches of the same name.
             let own = (pullRequests?.all ?? []).filter { $0.isFrom(owner) }
-            return own.first { $0.state == "OPEN" } ?? own.first
+            return own.first { $0.state == "OPEN" } ?? own.first { local.canHave(endedAt: $0.ended, commit: $0.headRefOid) }
         }
     }
 }
@@ -230,9 +231,14 @@ private struct Candidate: Decodable {
     struct Owner: Decodable { var login: String }
     var url: String
     var state: String
+    var closedAt: String?
+    var headRefOid: String?
     var isCrossRepository: Bool
     /// Nil when the fork is gone.
     var headRepositoryOwner: Owner?
+
+    /// When it was merged or closed.
+    var ended: Date? { closedAt.flatMap { try? Date.ISO8601FormatStyle().parse($0) } }
 
     func isFrom(_ owner: String?) -> Bool {
         guard let owner else { return !isCrossRepository }
