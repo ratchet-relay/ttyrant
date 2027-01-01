@@ -54,7 +54,8 @@ import TTYrantKit
             NSAttributedString(string: text, attributes: [.font: font]).boundingRect(
                 with: NSSize(width: scroll.contentSize.width - 20, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
         }
-        let bottom = 10 + height(before)
+        /// For the width there is now: scroll bars that stay in sight take some of it after the first layout.
+        var bottom: CGFloat { 10 + height(before) }
         func isShown() -> Bool {
             window.layoutIfNeeded()
             let visible = scroll.documentVisibleRect
