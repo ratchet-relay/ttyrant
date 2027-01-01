@@ -146,6 +146,8 @@ struct QueryPrompts {
     }
     /// The question, and what it would do.
     var replace: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Replace") }
+    /// The question, and what the new name would do.
+    var rename: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Rename") }
     var failed: @MainActor (String, String) -> Void = { Confirm.tell($0, detail: $1) }
 
     private static func askClosing(_ title: String, hasFile: Bool) -> Closing {

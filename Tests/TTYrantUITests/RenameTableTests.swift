@@ -20,6 +20,8 @@ private struct RenamingServer: DatabaseDriver {
         var holdsCatalog = false
         /// Called when a connection is made.
         var onConnect: (@Sendable () async -> Void)?
+        /// What the connection says of a new name.
+        var warning: String?
         /// Called while the statement runs.
         var onRun: (@Sendable () async -> Void)?
     }
@@ -67,6 +69,7 @@ private struct RenamingServer: DatabaseDriver {
             return TableDescription(columns: [.init(name: "id", type: "int")])
         }
         func ddl(for object: CatalogObject) async throws -> String { "" }
+        func warning(renaming object: CatalogObject, to name: String) async throws -> String? { server.state.withLock { $0.warning } }
         func close() async {}
     }
 }
@@ -154,6 +157,40 @@ private struct RenamingServer: DatabaseDriver {
         await wait { !answers.told.isEmpty }
         #expect(answers.told == ["“orders” could not be renamed. taken is taken"])
         #expect(tables == ["orders", "taken"] && design.place.table == "orders" && model.selected == "\(folder)/orders")
+    }
+
+    @Test(arguments: [false, true])
+    func aWarningIsAskedAbout(goesOn: Bool) async throws {
+        defer { window.window?.close() }
+        await openTree()
+        server.state.withLock { $0.warning = "reader@% loses it." }
+        var (asked, mainQueueRan) = ([String](), false)
+        window.queryPrompts.rename = { question, warning in
+            asked.append("\(question) \(warning)")
+            // As a dialog runs the run loop: the main queue has to go on.
+            DispatchQueue.main.async { MainActor.assumeIsolated { mainQueueRan = true } }
+            let end = Date(timeIntervalSinceNow: 2)
+            while !mainQueueRan, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+            return goesOn
+        }
+        #expect(await window.rename("s", database: "app", orders, to: "sales") == goesOn)
+        #expect(asked == ["Rename “orders” to “sales”? reader@% loses it."] && mainQueueRan)
+        #expect(ran == (goesOn ? ["ALTER TABLE shop.orders RENAME TO sales"] : []))
+        #expect(tables == [goesOn ? "sales" : "orders", "taken"] && answers.told.isEmpty)
+    }
+
+    /// The designer can be edited while the question is there.
+    @Test func changesMadeDuringTheQuestionStopIt() async throws {
+        defer { window.window?.close() }
+        await openTree()
+        let design = try await design()
+        server.state.withLock { $0.warning = "reader@% loses it." }
+        window.queryPrompts.rename = { _, _ in
+            design.addColumn()
+            return true
+        }
+        #expect(await !window.rename("s", database: "app", orders, to: "sales"))
+        #expect(ran.isEmpty && answers.told.count == 1 && answers.told[0].contains("designer tab"))
     }
 
     @Test func aDesignerFollowsAndAQueryKeepsItsText() async throws {

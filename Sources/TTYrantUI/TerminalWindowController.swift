@@ -784,8 +784,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Gives a table, a view, a function or a procedure another name, which
     /// the tabs it is designed or edited in take too. Not while one has
-    /// changes that are not applied. False when it kept its name, once the
-    /// user has been told why.
+    /// changes that are not applied. False when it kept its name: the user has
+    /// been told why, or said so.
     func rename(_ connection: String, database: String?, _ object: CatalogObject, to name: String) async -> Bool {
         guard let app else { return false }
         func tabs() -> [any RenamedPane] {
@@ -802,10 +802,23 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         do {
             try checkTabs()
-            // Again once connected: that can take a while.
-            try await app.connections.rename(connection, database: database, object, to: name, check: checkTabs)
+            // Again once connected, and after a question: both can take a while.
+            try await app.connections.rename(
+                connection, database: database, object, to: name,
+                confirm: { warning in
+                    await withCheckedContinuation { done in
+                        // Not from the main queue, which the dialog would hold up.
+                        RunLoop.main.perform {
+                            MainActor.assumeIsolated {
+                                done.resume(returning: self.queryPrompts.rename("Rename “\(object.name)” to “\(name)”?", warning))
+                            }
+                        }
+                    }
+                }, check: checkTabs)
             for tab in tabs() { tab.objectWasRenamed(to: name) }
             return true
+        } catch is CancellationError {
+            return false
         } catch {
             queryPrompts.failed("“\(object.name)” could not be renamed.", ConnectionStore.describe(error))
             return false
