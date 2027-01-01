@@ -48,9 +48,33 @@ public enum GitSnapshot {
             return Arrival(before: head, unsure: [])
         }
         guard let now = take(in: root), let files = changes(from: head, to: now, in: root) else { return nil }
-        let unsure = files.map(\.path).filter { changed($0, in: root) >= started }
+        var doubted = Set(files.map(\.path).filter { changed($0, in: root) >= started })
+        if !doubted.isEmpty {
+            // Renaming a folder leaves the files in it as old as they were.
+            guard let renames = renames(from: head, to: now, in: root) else { return nil }
+            doubted.formUnion(renames.filter { doubted.contains($0.from) }.map(\.to))
+        }
+        // A committed file put back where a folder is now takes the place of all in it.
+        let unsure = files.map(\.path).filter { path in
+            var place = path
+            while !place.isEmpty {
+                if doubted.contains(place) { return true }
+                place = (place as NSString).deletingLastPathComponent
+            }
+            return false
+        }
         guard !unsure.isEmpty else { return Arrival(before: now, unsure: []) }
         return replacing(unsure, in: now, from: head, root: root).map { Arrival(before: $0, unsure: unsure) }
+    }
+
+    /// The files git takes for renamed between two snapshots.
+    private static func renames(from before: String, to after: String, in root: String) -> [(from: String, to: String)]? {
+        guard let output = Git.run(
+            ["diff", "--name-status", "-z", "--find-renames", "--diff-filter=R", before, after], in: root)
+        else { return nil }
+        // Each is `R<similarity>`, the old path and the new, each ended by a NUL.
+        let fields = output.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        return stride(from: 0, to: fields.count - 2, by: 3).map { (fields[$0 + 1], fields[$0 + 2]) }
     }
 
     /// When a file was last written, moved or replaced. That of a file that
@@ -80,8 +104,9 @@ public enum GitSnapshot {
         let environment = ["GIT_INDEX_FILE": scratch.path, "GIT_LITERAL_PATHSPECS": "1"]
         guard (try? Data(paths.joined(separator: "\0").utf8).write(to: list)) != nil,
             Git.run(["read-tree", tree], in: root, environment: environment) != nil,
+            // Without a refresh, which would read every file there is.
             Git.run(
-                ["reset", "--quiet", "--pathspec-from-file=\(list.path)", "--pathspec-file-nul", other], in: root,
+                ["reset", "--quiet", "--no-refresh", "--pathspec-from-file=\(list.path)", "--pathspec-file-nul", other], in: root,
                 environment: environment) != nil
         else { return nil }
         return Git.run(["write-tree"], in: root, environment: environment).flatMap(line)

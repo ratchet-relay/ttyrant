@@ -309,6 +309,36 @@ import TTYrantKit
         #expect(TurnRevert.states(of: part, running: false, later: []) == ["config.json": .locked(.unsure), "later.json": .ready])
     }
 
+    /// Git cannot snapshot a repository while a file there cannot be read or
+    /// goes away: the turn's next event there looks again.
+    @Test func aRepositoryThatCouldNotBeSnapshottedIsLookedAtAgain() async throws {
+        let repo = try await repository("a")
+        let other = try await repository("b")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: other)
+        }
+        let locked = other.appendingPathComponent("locked.txt")
+        try "mine\n".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        let file = other.appendingPathComponent("made.txt")
+        try "turn\n".write(to: file, atomically: true, encoding: .utf8)
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Write", detail: file.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.touched.count == 2 }
+        #expect(store.roster["pane-1"]?.turns.last?.parts.count == 1)
+
+        try FileManager.default.removeItem(at: locked)
+        store.apply(event("PostToolUse", cwd: repo.path, tool: "Write", detail: file.path))
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true
+            && store.roster["pane-1"]?.turns.last?.parts.count == 2 }
+        #expect(store.roster["pane-1"]?.turns.last?.parts.last?.files?.map(\.path) == ["made.txt"])
+    }
+
     /// What Claude did in the user's session: never leaving the main
     /// checkout, it made a worktree and changed it through shell commands.
     @Test func aWorktreeMadeAndChangedByShellCommandsIsFound() async throws {

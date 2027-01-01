@@ -86,10 +86,12 @@ public enum TurnRevert {
         var states: [String: State] = [:]
         for file in files {
             let path = file.path
+            // Not one that is unsure of it: it may never have touched the
+            // file, and cannot revert it. What it did change is seen below.
             let holder = newestFirst.first { other in
                 other.turn.parts.contains { theirs in
                     theirs.root == part.root && theirs.files?.contains { $0.path == path } == true
-                        && theirs.reverted?.contains(path) != true
+                        && theirs.reverted?.contains(path) != true && theirs.unsure?.contains(path) != true
                 }
             }
             let lock: Lock? =

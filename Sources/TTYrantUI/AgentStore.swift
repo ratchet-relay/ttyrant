@@ -518,7 +518,12 @@ final class AgentStore {
                 else { return nil }
                 // The write that brought the turn here may have landed already.
                 let isKnown = known.snapshots.contains { $0.root == root }
-                let arrival = isKnown ? nil : GitSnapshot.arrival(in: root, since: known.started)
+                // Git fails when a file goes away under it, such as the
+                // temporary one of a save: again at once, and failing that
+                // at the next event there, which may have come already.
+                let arrival = isKnown ? nil
+                    : GitSnapshot.arrival(in: root, since: known.started) ?? GitSnapshot.arrival(in: root, since: known.started)
+                if !isKnown, arrival == nil { await self?.forget(folder: folder, pane: pane) }
                 return { roster in
                     if let arrival {
                         let unsure = arrival.unsure.isEmpty ? nil : arrival.unsure
@@ -581,6 +586,9 @@ final class AgentStore {
             break
         }
     }
+
+    /// Has a folder looked up again when the turn is next seen in it.
+    private func forget(folder: String, pane: String) { seenFolders[pane]?.remove(folder) }
 
     /// Notes the linked working tree a session goes to or writes a file in.
     /// Those it commits in, pushes from or makes are found in its commands.
