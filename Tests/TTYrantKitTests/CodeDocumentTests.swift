@@ -299,6 +299,20 @@ private struct SeededNumbers: RandomNumberGenerator {
         #expect(parts.isEmpty)
     }
 
+    /// Each question went through every line below what was read last: a
+    /// bracket over one with many in between took most of a second.
+    @Test func askingManyTimesDoesNotGoThroughTheLinesEachTime() {
+        let document = CodeDocument(String(repeating: "(a)\n", count: 100_000), syntax: .byLine(ToySyntax()))
+        finish(document)
+        document.edit(NSRange(location: 1, length: 0), with: "b")
+        finish(document)
+        let elapsed = ContinuousClock().measure {
+            for at in 0..<5000 { #expect(document.isInText(at: at, apartFrom: 0) == false) }
+        }
+        print("asking 5000 times took \(elapsed)")
+        #expect(elapsed < .seconds(2))
+    }
+
     /// Each word looked for its token from the end of the line: a line of a
     /// megabyte took seconds, on a key.
     @Test func theCodeOfOneLongLineIsReadInOnePass() {

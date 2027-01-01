@@ -236,6 +236,18 @@ final class CodeTextView: NSTextView {
         checking.update()
     }
 
+    // In a long text, what scrolls into sight gets its colors here.
+    override func viewWillDraw() {
+        coloring.colorBeforeDrawing()
+        super.viewWillDraw()
+    }
+
+    // AppKit draws some of what is out of sight ahead of scrolling.
+    override func prepareContent(in rect: NSRect) {
+        coloring.color(in: rect)
+        super.prepareContent(in: rect)
+    }
+
     /// Writes `text` in place of `range` as one change that is undone by
     /// itself, the way a key does: the cursor is set while the change is
     /// made, so that the list of completions stays by its word and the hint

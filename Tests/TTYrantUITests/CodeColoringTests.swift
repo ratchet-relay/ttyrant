@@ -207,6 +207,57 @@ private struct SeededNumbers: RandomNumberGenerator {
         #expect((view.drawn(.font, at: 4) as? NSFont)?.fontName.contains("Emoji") == false)
     }
 
+    /// AppKit takes a millisecond for each color once it has those of a whole long script.
+    @Test func aLongTextIsColoredWhereItIsSeen() throws {
+        let line = "select 'a' -- b\n"
+        let view = view(.sql, String(repeating: line, count: 5000))
+        func drawn(_ row: Int) -> NSColor? { view.drawn(.foregroundColor, at: row * line.utf16.count) as? NSColor }
+        func draw() throws {
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.visibleRect))
+            view.cacheDisplay(in: view.visibleRect, to: image)
+        }
+        #expect(drawn(0) == light.keyword && drawn(4000) == light.text)
+        view.scrollRangeToVisible(NSRange(location: 4000 * line.utf16.count, length: 0))
+        #expect(view.visibleRect.minY > 10_000)
+        try draw()
+        #expect(drawn(4000) == light.keyword && drawn(2000) == light.text)
+
+        // What an edit changes out of sight has its new color once it is seen.
+        func below() -> NSColor? { view.drawn(.foregroundColor, at: 2 + 4000 * line.utf16.count) as? NSColor }
+        view.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        try draw()
+        view.insertText("/*", replacementRange: NSRange(location: 0, length: 0))
+        view.finishReading()
+        try draw()
+        #expect(view.drawn(.foregroundColor, at: 2) as? NSColor == light.comment && below() == light.keyword)
+        view.scrollRangeToVisible(NSRange(location: 4000 * line.utf16.count, length: 0))
+        try draw()
+        #expect(below() == light.comment)
+        // So has what another theme changes.
+        color(view, other)
+        try draw()
+        #expect(below() == other.comment && view.drawn(.foregroundColor, at: 2) as? NSColor == light.comment)
+        view.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        try draw()
+        #expect(view.drawn(.foregroundColor, at: 2) as? NSColor == other.comment)
+    }
+
+    /// AppKit draws some of what is out of sight ahead of scrolling, and draws it again only for other colors.
+    @Test func whatIsDrawnAheadOfScrollingIsColoredToo() {
+        let line = "select 'a' -- b\n"
+        let view = view(.sql, String(repeating: line, count: 5000))
+        func drawn(_ row: Int) -> NSColor? { view.drawn(.foregroundColor, at: 2 + row * line.utf16.count) as? NSColor }
+        let rect = NSRect(x: 0, y: 0, width: view.bounds.width, height: 400 * 14)
+        view.prepareContent(in: rect)
+        // As AppKit has it once the editor was idle for a while.
+        view.preparedContentRect = rect
+        view.insertText("/*", replacementRange: NSRange(location: 0, length: 0))
+        view.finishReading()
+        #expect(drawn(350) == light.comment && drawn(4000) == light.text)
+        color(view, other)
+        #expect(drawn(350) == other.comment)
+    }
+
     /// What is slow to read is colored in parts, without another key.
     @Test func theRestIsColoredLater() async {
         struct Slow: LineSyntax {

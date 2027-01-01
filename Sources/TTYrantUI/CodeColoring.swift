@@ -3,7 +3,9 @@ import TTYrantKit
 
 /// Colors the text of an editor, only where its tokens changed. The colors
 /// are temporary attributes of the layout manager: AppKit does not lay the
-/// text out again for those, as it does for any in the text itself.
+/// text out again for those, as it does for any in the text itself. In a long
+/// text only the lines near those in sight have them: AppKit keeps all of them
+/// in one list, and putting one in a list of a whole script's takes a millisecond.
 @MainActor
 final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
     /// How long reading may hold up a key.
@@ -24,7 +26,11 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
 
     /// Without them the text stays plain.
     var colors: EditorColors? {
-        didSet { if colors != oldValue { color(IndexSet(integersIn: 0..<document.count)) } }
+        didSet {
+            guard colors != oldValue else { return }
+            document.drawAgain()
+            colorNearby()
+        }
     }
 
     init(_ view: NSTextView) {
@@ -81,13 +87,59 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
     /// Colors what changed since the last time. What takes too long to read
     /// follows by itself, in parts, with keys in between.
     func update() {
-        color(document.update(within: Self.budget))
+        _ = document.update(within: Self.budget)
+        colorNearby()
         guard !document.isUpToDate, !isWaiting else { return }
         isWaiting = true
         DispatchQueue.main.async { [weak self] in
             self?.isWaiting = false
             self?.update()
         }
+    }
+
+    /// The most lines that are colored whether they are in sight or not.
+    private static let fewLines = 1000
+    /// How many lines above and below those in sight are colored too.
+    private static let linesAround = 100
+
+    /// What is in sight, with what AppKit drew around it ahead of scrolling:
+    /// that is drawn again only when its colors are others.
+    private func drawnRect(of view: NSTextView) -> NSRect {
+        let (visible, prepared) = (view.visibleRect, view.preparedContentRect)
+        return visible.intersects(prepared) ? visible.union(prepared) : visible
+    }
+
+    /// Colors what is about to be drawn, or was drawn ahead.
+    func colorBeforeDrawing() {
+        guard let view else { return }
+        color(in: drawnRect(of: view))
+    }
+
+    /// Colors what is to be colored in and around `rect`, which is about to be drawn.
+    func color(in rect: NSRect) {
+        guard document.count > Self.fewLines, let view, let layout = view.layoutManager, let container = view.textContainer else {
+            return colorNearby()
+        }
+        let origin = view.textContainerOrigin
+        color(around: layout.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: container))
+    }
+
+    /// The same for what is drawn, without having it laid out. What the
+    /// last edit moved into sight is colored before it is drawn.
+    private func colorNearby() {
+        guard document.count > Self.fewLines, let view, let layout = view.layoutManager, let container = view.textContainer else {
+            return color(document.takeUndrawn(in: 0...(document.count - 1)))
+        }
+        let (rect, origin) = (drawnRect(of: view), view.textContainerOrigin)
+        color(around: layout.glyphRange(
+            forBoundingRectWithoutAdditionalLayout: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: container))
+    }
+
+    private func color(around glyphs: NSRange) {
+        guard let layout = view?.layoutManager else { return }
+        let range = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let (first, last) = (document.line(at: range.location), document.line(at: NSMaxRange(range)))
+        color(document.takeUndrawn(in: max(first - Self.linesAround, 0)...(last + Self.linesAround)))
     }
 
     private func color(_ lines: IndexSet) {
@@ -123,7 +175,7 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
         let kinds = Set(colors.styles.filter { $0.value.contains(.underline) }.keys)
         guard !kinds.isEmpty else { return }
         let length = view.string.utf16.count
-        for line in 0..<document.count {
+        for line in 0..<document.count where document.isDrawn(line) {
             let whole = document.range(of: line)
             // A line not read again yet has the tokens of what it was.
             for token in document.tokens(of: line) where kinds.contains(token.kind) {
