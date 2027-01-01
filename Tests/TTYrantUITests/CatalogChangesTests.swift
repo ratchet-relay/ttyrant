@@ -449,7 +449,7 @@ private struct TableDriver: DatabaseDriver {
         store.reread("s", database: "app")
         await waitFor { reads("app") == 2 }
         try await store.rename(
-            "s", database: "app", table: CatalogObject(kind: .table, schema: "public", name: "orders"), to: "sales")
+            "s", database: "app", CatalogObject(kind: .table, schema: "public", name: "orders"), to: "sales")
         #expect(tables(store, "app") == ["sales"])
         server.state.withLock { ($0.databases["app"], $0.letsThrough) = (["sales", "more"], 1) }
         await waitFor { reads("app") == 3 }

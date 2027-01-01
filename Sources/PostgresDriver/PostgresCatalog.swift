@@ -974,6 +974,53 @@ extension PostgresConnection {
         return Self.script([definition] + [comment].compactMap { $0 })
     }
 
+    /// Writes nothing of its own. Code kept as a string goes on using the old name, so a routine that calls itself keeps that. The
+    /// server follows the names in a `BEGIN ATOMIC` body by itself.
+    func script(renaming object: CatalogObject, to name: String) async throws -> String? {
+        guard object.kind.isRoutine else { return nil }
+        return try await reading {
+            let found = try self.rows(
+                """
+                select p.prosrc, n.nspname, array_to_json(p.proargnames)
+                from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+                  join pg_catalog.pg_language l on l.oid = p.prolang
+                where n.nspname = \(object.schema.map(Self.literal) ?? "pg_catalog.current_schema()") and p.proname = \(Self.literal(object.name))
+                  and l.lanname in ('sql', 'plpgsql')
+                  \(object.signature.map { "and pg_catalog.pg_get_function_identity_arguments(p.oid) = \(Self.literal($0))" } ?? "")
+                """)
+            for row in found {
+                let arguments = try row[2].map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+                guard !Self.uses(row[0] ?? "", routine: object.name, schema: row[1] ?? "", arguments: arguments) else {
+                    throw DatabaseError(
+                        kind: .query, message: "Its code uses its own name, and would go on looking for \(object.name), which would be gone.")
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Whether code calls `routine`, or names one of its arguments with it, as `routine.argument`. Not what is in a string or a comment.
+    /// Another routine with the same name counts too: which one a call means is for the server to work out.
+    static func uses(_ code: String, routine: String, schema: String, arguments: [String]) -> Bool {
+        var units = Array(code.utf16)
+        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment].contains(token.kind) {
+            // A string is not a space: `a 'b' (` is no call of `a`.
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) { units[index] = token.kind == .comment ? 0x20 : 0x02 }
+        }
+        /// As it can be written: in quotes, or bare in any case where the server would make it this one.
+        func pattern(_ name: String) -> String {
+            let quoted = NSRegularExpression.escapedPattern(for: "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"")
+            guard name == name.lowercased() else { return quoted }
+            return "(?:\(quoted)|(?<![\\w$\"])(?i:\(NSRegularExpression.escapedPattern(for: name)))(?![\\w$\"]))"
+        }
+        let own = pattern(routine)
+        var uses = ["(?:\(pattern(schema))\\s*\\.\\s*|(?<!\\.)(?<!\\.\\s))\(own)\\s*\\("]
+        let named = arguments.filter { !$0.isEmpty }.map(pattern)
+        if !named.isEmpty { uses.append("(?<!\\.)\(own)\\s*\\.\\s*(?:\(named.joined(separator: "|")))") }
+        let bare = String(decoding: units, as: UTF16.self)
+        return uses.contains { bare.range(of: $0, options: .regularExpression) != nil }
+    }
+
     static func commentLiteral(_ text: String) -> String {
         text.utf8.contains(UInt8(ascii: "\\")) ? literal(text) : "'" + text.escaping(["'": "''"]) + "'"
     }

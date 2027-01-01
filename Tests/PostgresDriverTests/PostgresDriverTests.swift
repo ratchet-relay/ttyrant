@@ -2703,13 +2703,40 @@ struct PostgresRenameTests {
         for node in before where node.signature != "a text" {
             let object = try #require(CatalogObject(node, schema: "rename_others"))
             #expect(driver.capabilities.renamableKinds.contains(object.kind))
+            #expect(try await connection.script(renaming: object, to: "New \(node.name)") == nil)
             try await run(try driver.statement(renaming: object, to: "New \(node.name)"))
         }
+        try await run(
+            """
+            create function rename_others.walk(n int) returns int language plpgsql as
+            $$ begin return case when n > 0 then rename_others.walk(n - 1) else 0 end; end $$
+            """)
+        let walk = CatalogObject(kind: .function, schema: "rename_others", name: "walk", signature: "n integer")
+        await #expect { try await connection.script(renaming: walk, to: "other") } throws: {
+            ($0 as? DatabaseError)?.message.contains("its own name") == true
+        }
+        try await run("drop function rename_others.walk")
         let after = Set(try await nodes().map { "\($0.kind) \($0.name)(\($0.signature ?? ""))" })
         #expect(after == Set(before.map { "\($0.kind) \($0.signature == "a text" ? "" : "New ")\($0.name)(\($0.signature ?? ""))" }))
         #expect(try await granted() == grants)
         try await run("drop schema rename_others cascade")
         await connection.close()
+    }
+}
+
+@Suite struct PostgresOwnNameTests {
+    @Test(arguments: [
+        ("select walk(n - 1)", true), ("SELECT Walk (1)", true), (#"select "walk"(1)"#, true), ("select here.walk(1)", true),
+        (#"select "here" . walk(1)"#, true), ("select walk.n + 1", true), ("select walk /* n */ (1)", true),
+        ("select there.walk(1)", false), ("select sidewalk(1), walk_on(1)", false), (#"select "Walk"(1)"#, false), ("select 'walk(1)'", false),
+        ("select 1 -- walk(1)", false), ("select id from walk where walk.id = 1", false), ("select walk from t", false),
+    ]) func aCallOfItselfIsFound(_ code: String, _ isUsed: Bool) {
+        #expect(PostgresConnection.uses(code, routine: "walk", schema: "here", arguments: ["n"]) == isUsed)
+    }
+
+    @Test func aNameWithCapitalsNeedsItsQuotes() {
+        #expect(PostgresConnection.uses(#"select "My ""Sum"(1)"#, routine: "My \"Sum", schema: "s", arguments: []))
+        #expect(!PostgresConnection.uses("select sum(1)", routine: "Sum", schema: "s", arguments: []))
     }
 }
 

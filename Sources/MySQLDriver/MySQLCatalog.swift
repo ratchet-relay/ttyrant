@@ -91,28 +91,34 @@ extension MySQLConnection {
         }
     }
 
-    /// Writes nothing of its own. Rights given on a view alone stay with its old name, so one that has any keeps that.
+    /// Writes nothing of its own. Rights given on a view alone stay with its old name, so one that has any keeps that. The server also
+    /// keeps those of a dropped one, for the next that has its name.
     func script(renaming object: CatalogObject, to name: String) async throws -> String? {
         guard object.kind == .view else { return nil }
         return try await reading {
-            let users: [String]
-            do {
-                // A server that ignores the case of names can have this one in lower case.
-                func matches(_ column: String, _ value: String) -> String {
-                    "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
-                }
-                users = try self.records(
+            // A server that ignores the case of names can have this one in lower case.
+            func matches(_ column: String, _ value: String) -> String {
+                "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
+            }
+            func users(of name: String) throws -> String? {
+                let users = try self.records(
                     """
                     SELECT * FROM mysql.tables_priv WHERE \(matches("Db", object.schema.map(Self.literal) ?? "DATABASE()"))
-                      AND \(matches("Table_name", Self.literal(object.name)))
+                      AND \(matches("Table_name", Self.literal(name)))
                     """
                 ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
+                return users.isEmpty ? nil : users.joined(separator: ", ")
+            }
+            let (lost, gained): (String?, String?)
+            do {
+                (lost, gained) = (try users(of: object.name), try users(of: name))
             } catch let error as DatabaseError where error.kind == .query {
                 throw DatabaseError(
                     kind: .query, message: "Rights given on this view alone would be lost, and this user may not see whether there are any.")
             }
-            guard users.isEmpty else {
-                throw DatabaseError(kind: .query, message: "Rights given on this view alone would be lost: \(users.joined(separator: ", ")).")
+            if let lost { throw DatabaseError(kind: .query, message: "Rights given on this view alone would be lost: \(lost).") }
+            if let gained {
+                throw DatabaseError(kind: .query, message: "There are rights left on the name \(name), which would apply to this view: \(gained).")
             }
             return nil
         }

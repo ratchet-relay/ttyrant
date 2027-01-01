@@ -2202,6 +2202,12 @@ struct MySQLRenameTests {
         await reader.close()
         // Rights on the whole database stay.
         for sql in ["revoke select on `Old View` from view_reader", "grant select on `\(database)`.* to view_reader"] { try await run(sql) }
+        // Those of a dropped view wait for the next one of its name.
+        for sql in ["create view `New ``View` as select 2 a", "grant select on `New ``View` to view_reader", "drop view `New ``View`"] { try await run(sql) }
+        await #expect { try await connection.script(renaming: old, to: new.name) } throws: {
+            ($0 as? DatabaseError)?.message.contains("left on the name New `View, which would apply to this view: view_reader@%") == true
+        }
+        try await run("revoke select on `New ``View` from view_reader")
         #expect(try await connection.script(renaming: old, to: new.name) == nil)
         try await run(try driver.statement(renaming: old, to: new.name))
         #expect(try await connection.viewDefinition(of: new).query.contains("1"))

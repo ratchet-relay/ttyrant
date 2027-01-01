@@ -152,14 +152,23 @@ extension SQLServerConnection {
     func script(renaming object: CatalogObject, to name: String) async throws -> String? {
         guard object.kind == .view || object.kind.isRoutine else { return nil }
         func refusal(_ message: String) -> DatabaseError { DatabaseError(kind: .query, message: message) }
+        // Before anything else is read, so that a later change is seen.
+        let before = isBefore2016 ? nil : try await state(of: object)
         let module = try await module(object, takesHidden: true).module
+        guard try await !callsItself(object) else {
+            throw refusal("It calls itself, and would go on calling \(object.name), which would be gone.")
+        }
         guard module["definition"] != nil else { return nil }
-        guard !isBefore2016 else { throw refusal("A \(object.kind.rawValue) can be renamed on SQL Server 2016 and newer only.") }
+        guard let before else { throw refusal("A \(object.kind.rawValue) can be renamed on SQL Server 2016 and newer only.") }
         guard (module["signatures"] ?? "0") == "0" else {
             throw refusal("It is signed, and renaming it would lose the signature, with the permissions that gives it.")
         }
         guard let text = Self.replacement(module, object.kind, named: name) else {
             throw refusal("Its name was not found in its definition, which would keep the old one.")
+        }
+        // The script would be split there, and the rest would run by itself.
+        guard !SQLScript.hasSeparator(text, dialect: .sqlServer) else {
+            throw refusal("Its definition has a line that is only GO, which would end it there.")
         }
         var indexes: [String] = []
         if object.kind == .view {
@@ -170,8 +179,66 @@ extension SQLServerConnection {
             indexes = try SQLServerTableWriter(parts).viewIndexes()
         }
         let settings = SQLServerScript.unusualSettings(module).map { "SET \($0) OFF;\n" }.joined()
-        let batches = [settings + "BEGIN TRANSACTION;\n", try SQLServerDriver().statement(renaming: object, to: name) + ";\n", text + "\n"]
+        func check(_ found: String, is expected: String, _ message: String) -> String {
+            "IF \(found) <> '\(expected)' THROW 50000, \(SQLServerDriver.quoted(message, prefix: "N")), 1;\n"
+        }
+        let batches = [
+            settings + "BEGIN TRANSACTION;\n",
+            // The renaming locks it, so nothing changes it after the check.
+            try SQLServerDriver().statement(renaming: object, to: name) + ";\n"
+                + check(Self.contents(of: before.id), is: before.contents, "It was changed while it was being renamed. Try again."),
+            text + "\n",
+            // A `SELECT *` is worked out again, and what was granted would cover a new column.
+            check(
+                Self.columns(of: before.id), is: before.columns,
+                "Its columns would change, as what it reads from has changed since it was made. Refresh it first, with sp_refreshsqlmodule."),
+        ]
         return (batches + indexes + ["COMMIT;\n"]).joined(separator: "GO\n")
+    }
+
+    private static func hash(_ values: String) -> String { "convert(varchar(64), hashbytes('SHA2_256', concat(convert(nvarchar(max), N''), \(values))), 2)" }
+
+    /// A hash of a module's text and settings, its signatures and its indexes.
+    private static func contents(of id: String) -> String {
+        hash(
+            """
+            (select definition, uses_ansi_nulls, uses_quoted_identifier from sys.sql_modules where object_id = \(id) for json path), \
+            (select count(*) from sys.crypt_properties where class = 1 and major_id = \(id)), \
+            (select index_id, name, type, is_disabled from sys.indexes where object_id = \(id) order by index_id for json path), \
+            (select index_id, column_id, key_ordinal, is_descending_key, is_included_column from sys.index_columns where object_id = \(id) \
+            order by index_id, index_column_id for json path)
+            """)
+    }
+
+    /// A hash of the columns a view or a function gives.
+    private static func columns(of id: String) -> String {
+        hash(
+            """
+            (select column_id, name, user_type_id, max_length, precision, scale, collation_name, is_nullable from sys.columns \
+            where object_id = \(id) order by column_id for json path), ''
+            """)
+    }
+
+    private func state(of object: CatalogObject) async throws -> (id: String, contents: String, columns: String) {
+        let found = try await read(
+            Self.finding(object) + "select @id id, \(Self.contents(of: "@id")) contents, \(Self.columns(of: "@id")) columns where @id is not null;")
+        guard let record = found.first.map(Self.records)?.first else { throw Self.missing(object) }
+        guard let id = record["id"], let contents = record["contents"], let columns = record["columns"] else { throw Self.unreadable }
+        return (id, contents, columns)
+    }
+
+    /// Whether its code names it, as the server has it: not what is in a string. A name without a schema is looked for in its own first.
+    private func callsItself(_ object: CatalogObject) async throws -> Bool {
+        try await read(
+            Self.finding(object) + """
+                select count(*) from sys.sql_expression_dependencies d join sys.all_objects o on o.object_id = d.referencing_id
+                where d.referencing_id = @id and d.referencing_class = 1 and d.referenced_class = 1 and d.referenced_minor_id = 0
+                  and (d.referenced_id = @id or (d.referenced_id is null and d.referenced_server_name is null
+                    and isnull(nullif(d.referenced_database_name, N''), db_name()) = db_name()
+                    and isnull(nullif(d.referenced_schema_name, N''), schema_name(o.schema_id)) = schema_name(o.schema_id)
+                    and d.referenced_entity_name = o.name));
+                """
+        ).first?.rows.first?.first != "0"
     }
 
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
