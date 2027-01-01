@@ -251,6 +251,9 @@ public protocol DatabaseConnection: Sendable {
     /// What the user has to know before a table or a view of this name is made, as who could read it at once; nil where nothing is.
     func warning(creating object: CatalogObject) async throws -> String?
 
+    /// The same before a database of this name is made.
+    func warning(creatingDatabase name: String) async throws -> String?
+
     /// A table's DDL in two, for its rows to go between. A partitioned table
     /// comes with its partitions, which its rows need somewhere to go.
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows
@@ -364,6 +367,7 @@ extension DatabaseConnection {
     public func script(renaming object: CatalogObject, to name: String) async throws -> String? { nil }
     public func warning(renaming object: CatalogObject, to name: String) async throws -> String? { nil }
     public func warning(creating object: CatalogObject) async throws -> String? { nil }
+    public func warning(creatingDatabase name: String) async throws -> String? { nil }
     public var database: String? { nil }
     public var place: ServerPlace? { nil }
     public func databases() async throws -> [String] { [] }

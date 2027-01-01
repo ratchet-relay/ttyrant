@@ -48,6 +48,8 @@ final class DatabaseChangeModel {
     /// Runs the statement, calling back right before it is sent.
     @ObservationIgnored var perform:
         (_ name: String, _ options: [String: String], _ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _, _, _ in }
+    /// The question, and who gets to a new database.
+    @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Create") }
     /// Asks the server what each option can be set to.
     @ObservationIgnored var readChoices: () async throws -> [String: [ColumnChoices.TableOption.Value]] = { [:] }
     @ObservationIgnored var onClose: () -> Void = {}
@@ -124,6 +126,11 @@ final class DatabaseChangeModel {
         }
     }
 
+    /// Asks about a warning, unless the sheet was closed meanwhile.
+    func goesOn(despite warning: String) async -> Bool {
+        await Confirm.fromTask { self.task?.isCancelled == false && self.confirm("Create “\(self.name)”?", warning) }
+    }
+
     func run() {
         guard canRun else { return }
         phase = .connecting
@@ -137,7 +144,8 @@ final class DatabaseChangeModel {
                 // Canceled while connecting: the sheet is gone already.
                 guard phase != .connecting || !Task.isCancelled else { return }
                 if phase == .stopping, (error as? DatabaseError)?.kind == .canceled { return onClose() }
-                failure = ConnectionStore.describe(error)
+                // The user said no to a warning, and may choose another name.
+                failure = phase == .connecting && error is CancellationError ? nil : ConnectionStore.describe(error)
                 phase = .asking
             }
         }

@@ -2910,10 +2910,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             change: change, place: "On \(connection.name)", driver: driver,
             isSavedWithConnection: driver.databaseField.flatMap { connection.values[$0] } == change.dropped)
         model.readChoices = { try await store.databaseChoices(id) }
-        model.perform = { [weak self] name, options, willSend in
+        model.perform = { [weak self, unowned model] name, options, willSend in
             switch change {
             case .create:
-                let listed = try await store.createDatabase(id, named: name, options: options, willSend: willSend)
+                let listed = try await store.createDatabase(
+                    id, named: name, options: options, confirm: { await model.goesOn(despite: $0) }, willSend: willSend)
                 self?.connectionsModel.showDatabase(listed, on: id)
             case .drop(let database):
                 try await store.dropDatabase(id, named: database, willSend: willSend)

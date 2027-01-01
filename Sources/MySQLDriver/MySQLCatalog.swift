@@ -148,6 +148,25 @@ extension MySQLConnection {
         }
     }
 
+    /// The rights given on a dropped database wait for the next of its name. Those given on a pattern that only
+    /// takes it in, such as `shop%`, are not left over: they are meant for databases still to be made.
+    func warning(creatingDatabase name: String) async throws -> String? {
+        // The server refuses to make it again, and the rights are in use.
+        if try await databases().contains(name) { return nil }
+        return try await reading {
+            do {
+                // `_` is a wildcard there, so a careful grant has it as `\_`.
+                let plain = ["_", "%"].reduce("Db") { "REPLACE(\($0), \(Self.literal("\\" + $1)), \(Self.literal($1)))" }
+                return try self.users("FROM mysql.db WHERE \(Self.matches(plain, Self.literal(name)))").map {
+                    "There are permissions left on the name \(name), which will apply to this database: \($0)."
+                }
+            } catch let error as DatabaseError where error.kind == .query {
+                return "Permissions given on a database stay with its name when it is dropped. This user may not see whether "
+                    + "there are any on \(name), which would apply to this database."
+            }
+        }
+    }
+
     private func warning(ofRightsLeftOn name: String, in schema: String?, for kind: CatalogObject.Kind) throws -> String? {
         try users(withRightsOn: name, in: schema).map {
             "There are permissions left on the name \(name), which will apply to this \(kind.rawValue): \($0)."
@@ -156,16 +175,21 @@ extension MySQLConnection {
 
     /// Who was given rights on a table or a view alone, or on columns of it. They go by its name, whether or not it is there.
     private func users(withRightsOn name: String, in schema: String?) throws -> String? {
-        // A server that ignores the case of names can have this one in lower case.
-        func matches(_ column: String, _ value: String) -> String {
-            "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
-        }
-        let users = try records(
+        try users(
             """
-            SELECT * FROM mysql.tables_priv WHERE \(matches("Db", schema.map(Self.literal) ?? "DATABASE()"))
-              AND \(matches("Table_name", Self.literal(name)))
-            """
-        ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
+            FROM mysql.tables_priv WHERE \(Self.matches("Db", schema.map(Self.literal) ?? "DATABASE()"))
+              AND \(Self.matches("Table_name", Self.literal(name)))
+            """)
+    }
+
+    /// A server that ignores the case of names can have one in lower case.
+    private static func matches(_ column: String, _ value: String) -> String {
+        "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
+    }
+
+    /// The users in these rows of a table of rights, for a message; nil where there are none.
+    private func users(_ rows: String) throws -> String? {
+        let users = try records("SELECT * \(rows)").map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
         guard !users.isEmpty else { return nil }
         // An alert is as tall as its text: with them all, its buttons could be below the screen.
         let (named, others) = (users.prefix(10).joined(separator: ", "), users.count - 10)

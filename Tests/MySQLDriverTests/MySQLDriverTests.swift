@@ -2369,6 +2369,45 @@ struct MySQLDatabaseTests {
         }
         await connection.close()
     }
+    /// Who could read a dropped database reads the next one of its name.
+    @Test func aNewDatabaseWarnsOfRightsLeftOnItsName() async throws {
+        let driver = MySQLDriver()
+        var settings = try #require(TestServer.shared).settings
+        settings["database"] = nil
+        let connection = try await driver.connect(settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        let name = "left_shop"
+        for sql in [
+            "drop database if exists \(name)", "drop user if exists shop_reader, shop_careful, shop_pattern",
+            "create user shop_reader identified by 'reads'", "create user shop_careful, shop_pattern", "create database \(name)",
+        ] { try await run(sql) }
+        #expect(try await connection.warning(creatingDatabase: "left_other") == nil)
+        for sql in [
+            "grant select on \(name).* to shop_reader", "grant select on `left\\_shop`.* to shop_careful",
+            // Meant for databases still to be made.
+            "grant select on `left%`.* to shop_pattern", "grant select on `lef__shop`.* to shop_pattern",
+        ] { try await run(sql) }
+        // It is there: the server refuses another.
+        #expect(try await connection.warning(creatingDatabase: name) == nil)
+        try await run("drop database \(name)")
+        let warning = try #require(try await connection.warning(creatingDatabase: name))
+        #expect(warning.contains("left on the name left_shop") && warning.hasSuffix(": shop_careful@%, shop_reader@%."))
+        #expect(try await connection.warning(creatingDatabase: "left_other") == nil)
+        // The warning is true.
+        for sql in [
+            try driver.statement(creatingDatabase: name, options: [:]), "create table \(name).secret (a int)",
+        ] { try await run(sql) }
+        var others = settings
+        (others["user"], others["password"]) = ("shop_reader", "reads")
+        let reader = try await driver.connect(others)
+        _ = try await reader.run("select * from \(name).secret", rowLimit: 1)
+        // One who may not look is told that.
+        #expect(try await reader.warning(creatingDatabase: "left_other")?.contains("may not see") == true)
+        await reader.close()
+        for sql in ["drop database \(name)", "drop user shop_reader, shop_careful, shop_pattern"] { try await run(sql) }
+        await connection.close()
+    }
+
     @Test func aDatabaseTakesItsOptions() async throws {
         let driver = MySQLDriver()
         let connection = try await driver.connect(try #require(TestServer.shared).settings)
