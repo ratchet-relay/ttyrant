@@ -101,7 +101,7 @@ extension EditorLanguage {
     /// SQL in a dialect: Return and Tab write the completion that is selected.
     static func sql(_ context: SQLContext) -> EditorLanguage {
         EditorLanguage(
-            id: LanguageKey.sql.id, syntax: .byText(SQLSyntax(dialect: context.dialect, marksMacroValues: context.marksMacroValues)),
+            id: LanguageKey.sql.id, syntax: .byPart(SQLPartSyntax(dialect: context.dialect, marksMacroValues: context.marksMacroValues)),
             completer: SQLCompleter(context), hinter: SQLHinter(context),
             // Without a dialect nothing says what is a string, and a bracket would be closed in one.
             pairs: context.dialect == nil ? [] : CodePair.standard,

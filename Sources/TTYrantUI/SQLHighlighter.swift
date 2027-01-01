@@ -21,8 +21,7 @@ extension CodeToken.Kind {
     }
 }
 
-/// SQL is read as a whole: what language a function's body is in can come
-/// after it.
+/// SQL as a whole text, for one that is only shown.
 struct SQLSyntax: TextSyntax {
     /// Without one the SQL stays plain.
     var dialect: SQLDialect?
@@ -40,5 +39,39 @@ struct SQLSyntax: TextSyntax {
             tokens += MacroPlaceholder.all(in: text).map { CodeToken(kind: .parameter, range: $0.range) }
         }
         return tokens
+    }
+}
+
+/// The same a part at a time, for an editor: a key has only what it changes read again.
+struct SQLPartSyntax: PartSyntax {
+    struct State: Equatable {
+        /// Without a dialect there is none.
+        fileprivate var sql: SQLTokenizer.PartReader.State?
+    }
+
+    private let reader: SQLTokenizer.PartReader?
+    private let marksMacroValues: Bool
+
+    init(dialect: SQLDialect?, marksMacroValues: Bool = false) {
+        reader = dialect.map(SQLTokenizer.PartReader.init)
+        self.marksMacroValues = marksMacroValues
+    }
+
+    func read(_ part: Range<Int>, of units: [UInt16], after state: State?) -> (tokens: [CodeToken], end: State, looked: Int) {
+        var tokens: [CodeToken] = []
+        var (end, looked) = (State(), part.upperBound)
+        if let reader {
+            let read = reader.read(part, of: units, after: state?.sql)
+            tokens = read.tokens.map { CodeToken(kind: .init($0.kind), range: $0.range) }
+            (end.sql, looked) = (read.end, read.looked)
+        }
+        // One has no line break in it. Most lines have no brace either.
+        if marksMacroValues, units[part].contains(123) {
+            let text = String(decoding: units[part], as: UTF16.self)
+            tokens += MacroPlaceholder.all(in: text).map {
+                CodeToken(kind: .parameter, range: NSRange(location: part.lowerBound + $0.range.location, length: $0.range.length))
+            }
+        }
+        return (tokens, end, looked)
     }
 }

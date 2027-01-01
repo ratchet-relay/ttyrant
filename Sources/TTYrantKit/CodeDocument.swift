@@ -16,8 +16,23 @@ public protocol TextSyntax {
     func read(_ text: String) -> [CodeToken]
 }
 
+/// Reads a text a part at a time, for a language where what comes after a
+/// line can decide what is in it, and seldom does. A part is a line, or
+/// several: a break past ASCII, such as U+2028, ends a line but no part, as
+/// such a language may take it for a letter.
+public protocol PartSyntax {
+    /// What a part leaves open for the next one, such as a comment.
+    associatedtype State: Equatable
+    /// The tokens and `looked` are in UTF-16 units of the text, and the part
+    /// comes with its line break. `looked` is how far the read went for what
+    /// is in the part, or its end: an edit up to there has it read again.
+    /// The first part has no state before it.
+    func read(_ part: Range<Int>, of units: [UInt16], after state: State?) -> (tokens: [CodeToken], end: State, looked: Int)
+}
+
 public enum CodeSyntax {
     case byLine(any LineSyntax)
+    case byPart(any PartSyntax)
     case byText(any TextSyntax)
 }
 
@@ -60,12 +75,18 @@ public final class CodeDocument {
         /// In UTF-16 units of the text.
         var start: Int
         var tokens: [CodeToken] = []
-        /// The state the line after it was read with, if that was read.
+        /// The state the line after it was read with, if that was read. Only
+        /// the last line of a part has one.
         var end: (any Equatable)?
+        /// How many units from its start were looked at for its part, if that
+        /// is more than the part has, or up to the end of the text.
+        var looked = 0
         /// Whether its tokens are to be read again.
         var isStale = true
         /// Whether its text was edited since it was last given out.
         var isEdited = true
+        /// Whether its tokens are drawn as they are now.
+        var isDrawn = false
     }
 
     private var units: [UInt16]
@@ -172,6 +193,36 @@ public final class CodeDocument {
         }
         lines.replaceSubrange(first...last, with: made)
         firstStale = min(firstStale, first)
+        guard case .byPart = syntax else { return }
+        // A part is read from its first line.
+        let start = startOfPart(first)
+        lines[start].isStale = true
+        firstStale = min(firstStale, start)
+        for line in 0..<start where lines[line].looked > 0 && lines[line].start + lines[line].looked >= range.location {
+            lines[line].isStale = true
+            firstStale = min(firstStale, line)
+        }
+    }
+
+    // MARK: Parts
+
+    /// Whether a part goes on after a line.
+    private func goesOn(after line: Int) -> Bool {
+        line + 1 < lines.count && units[lines[line + 1].start - 1] > 127
+    }
+
+    /// The first line of the part that `line` is in.
+    private func startOfPart(_ line: Int) -> Int {
+        var line = line
+        while line > 0, goesOn(after: line - 1) { line -= 1 }
+        return line
+    }
+
+    /// The last line of the part that `line` is in.
+    private func endOfPart(_ line: Int) -> Int {
+        var line = line
+        while goesOn(after: line) { line += 1 }
+        return line
     }
 
     // MARK: Reading
@@ -183,6 +234,11 @@ public final class CodeDocument {
         lines[min(firstStale, lines.count)...].firstIndex { $0.isStale }
     }
 
+    /// What is read by part without a look at the clock, in UTF-16 units: less
+    /// than a millisecond's worth, so that a text of common size is always
+    /// read at once.
+    private static let leastRead = 20_000
+
     /// Reads what is out of date, and stops once `budget` is over; the rest is
     /// for the next call. A syntax that reads the whole text always does so.
     /// Gives the lines to color again: those whose tokens are others now, and
@@ -191,6 +247,7 @@ public final class CodeDocument {
         guard !isUpToDate else { return [] }
         switch syntax {
         case .byLine(let syntax): return read(by: syntax, within: budget)
+        case .byPart(let syntax): return read(by: syntax, within: budget)
         case .byText(let syntax): return take(syntax.read(text))
         case nil: return take([])
         }
@@ -211,38 +268,94 @@ public final class CodeDocument {
         return changed
     }
 
+    private func read<Syntax: PartSyntax>(by syntax: Syntax, within budget: Duration) -> IndexSet {
+        var changed = IndexSet()
+        let clock = ContinuousClock()
+        let end = clock.now + budget
+        var count = 0
+        while let first = nextStale() {
+            let last = endOfPart(first)
+            let next = last + 1 < lines.count ? lines[last + 1].start : units.count
+            let part = lines[first].start..<next
+            let read = syntax.read(part, of: units, after: first > 0 ? lines[first - 1].end as? Syntax.State : nil)
+            let fresh = split(read.tokens, over: first...last)
+            for line in first...last {
+                if set(fresh[line - first], of: line) { changed.insert(line) }
+                lines[line].looked = 0
+                if line < last { lines[line].end = nil }
+            }
+            // That the text ends there counts too: more can be added below.
+            if read.looked > next || next == units.count { lines[first].looked = read.looked - part.lowerBound }
+            if last + 1 < lines.count, lines[last].end as? Syntax.State != read.end { lines[last + 1].isStale = true }
+            lines[last].end = read.end
+            firstStale = last + 1
+            count += part.count
+            if count >= Self.leastRead, clock.now >= end { break }
+        }
+        return changed
+    }
+
     /// Takes the tokens of the whole text.
     private func take(_ tokens: [CodeToken]) -> IndexSet {
-        var fresh = [[CodeToken]](repeating: [], count: lines.count)
-        var line = 0
-        for token in tokens {
-            // Mostly the line of the one before, or one soon after.
-            if token.range.location < lines[line].start { line = self.line(at: token.range.location) }
-            while line + 1 < lines.count, lines[line + 1].start <= token.range.location { line += 1 }
-            // One may go on over several lines.
-            var part = line
-            while part < lines.count, lines[part].start < NSMaxRange(token.range) {
-                let within = NSIntersectionRange(token.range, range(of: part))
-                if within.length > 0 {
-                    let range = NSRange(location: within.location - lines[part].start, length: within.length)
-                    fresh[part].append(CodeToken(kind: token.kind, range: range))
-                }
-                part += 1
-            }
-        }
+        let fresh = split(tokens, over: 0...(lines.count - 1))
         var changed = IndexSet()
         for line in lines.indices where set(fresh[line], of: line) { changed.insert(line) }
         firstStale = lines.count
         return changed
     }
 
+    /// Gives each of these lines its tokens, in UTF-16 units of the line.
+    private func split(_ tokens: [CodeToken], over span: ClosedRange<Int>) -> [[CodeToken]] {
+        var fresh = [[CodeToken]](repeating: [], count: span.count)
+        var line = span.lowerBound
+        for token in tokens {
+            // Mostly the line of the one before, or one soon after.
+            if token.range.location < lines[line].start { line = self.line(at: token.range.location) }
+            while line < span.upperBound, lines[line + 1].start <= token.range.location { line += 1 }
+            // One may go on over several lines.
+            var part = line
+            while part <= span.upperBound, lines[part].start < NSMaxRange(token.range) {
+                let within = NSIntersectionRange(token.range, range(of: part))
+                if within.length > 0 {
+                    let range = NSRange(location: within.location - lines[part].start, length: within.length)
+                    fresh[part - span.lowerBound].append(CodeToken(kind: token.kind, range: range))
+                }
+                part += 1
+            }
+        }
+        return fresh
+    }
+
     /// Whether the line is to be colored again.
     private func set(_ tokens: [CodeToken], of line: Int) -> Bool {
         let isChanged = lines[line].isEdited || lines[line].tokens != tokens
-        if isChanged { lines[line].tokens = tokens }
+        if isChanged {
+            lines[line].tokens = tokens
+            lines[line].isDrawn = false
+        }
         lines[line].isEdited = false
         lines[line].isStale = false
         return isChanged
+    }
+
+    // MARK: Drawing
+
+    public func isDrawn(_ line: Int) -> Bool { lines[line].isDrawn }
+
+    /// The lines among these that were read and are not drawn as they are
+    /// now. They count as drawn from here on.
+    public func takeUndrawn(in span: ClosedRange<Int>) -> IndexSet {
+        var found = IndexSet()
+        for line in span.clamped(to: 0...(lines.count - 1)) where !lines[line].isDrawn && !lines[line].isStale {
+            lines[line].isDrawn = true
+            found.insert(line)
+        }
+        return found
+    }
+
+    /// For other colors: every line is to be drawn again.
+    public func drawAgain() {
+        for line in lines.indices { lines[line].isDrawn = false }
     }
 
     // MARK: Code or text
@@ -271,22 +384,51 @@ public final class CodeDocument {
     /// What `typed` would be if it were written at `location`, without
     /// writing it: the end of a token cannot say, and a `$` may only become
     /// code with the `(` after it. It has no line break. A syntax that reads
-    /// by line reads the one line, and one that reads the whole text reads
-    /// all of it once. What starts a name in quotes there, as `[` does in T-SQL, is code: only the rest of the name is text.
+    /// by line or by part reads the one it is in, and one that reads the
+    /// whole text reads all of it once. What starts a name in quotes there, as
+    /// `[` does in T-SQL, is code: only the rest of the name is text.
     public func place(of typed: String, at location: Int) -> CodePlace {
         switch syntax {
         case .byLine(let syntax): return place(of: typed, at: location, by: syntax)
+        case .byPart(let syntax): return place(of: typed, at: location, by: syntax)
         case .byText(let syntax):
             var all = units
             all.insert(contentsOf: typed.utf16, at: location)
             let text = all.withUnsafeBufferPointer { part in
                 part.baseAddress.map { String(utf16CodeUnits: $0, count: part.count) } ?? ""
             }
-            let tokens = syntax.read(text)
-            if tokens.contains(where: { $0.kind == .quotedName && $0.range.location == location }) { return .code }
-            return Self.place(tokens, at: location)
+            return Self.place(ofTyped: syntax.read(text), at: location)
         case nil: return .code
         }
+    }
+
+    private static func place(ofTyped tokens: [CodeToken], at location: Int) -> CodePlace {
+        if tokens.contains(where: { $0.kind == .quotedName && $0.range.location == location }) { return .code }
+        return place(tokens, at: location)
+    }
+
+    /// What is typed may change what an earlier part is, as one that splits the
+    /// `$$` at a body's end does. That is not looked into.
+    private func place<Syntax: PartSyntax>(of typed: String, at location: Int, by syntax: Syntax) -> CodePlace {
+        let first = startOfPart(line(at: location))
+        var before: Syntax.State?
+        if first > 0 {
+            // The part itself may be stale: only what it starts with counts.
+            guard isRead(through: first - 1), let state = lines[first - 1].end as? Syntax.State else { return .unknown }
+            before = state
+        }
+        let last = endOfPart(first)
+        let start = lines[first].start
+        let next = last + 1 < lines.count ? lines[last + 1].start : units.count
+        func tokens(with typed: String) -> [CodeToken] {
+            var all = units
+            all.insert(contentsOf: typed.utf16, at: location)
+            return syntax.read(start..<(next + typed.utf16.count), of: all, after: before).tokens
+        }
+        let place = Self.place(ofTyped: tokens(with: typed), at: location)
+        // The rest of a name in quotes from the part before starts here too.
+        guard place == .code, location == start, before != nil else { return place }
+        return Self.place(tokens(with: " "), at: location)
     }
 
     private func place<Syntax: LineSyntax>(of typed: String, at location: Int, by syntax: Syntax) -> CodePlace {
