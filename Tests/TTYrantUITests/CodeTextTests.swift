@@ -49,21 +49,109 @@ import TTYrantKit
         window.layoutIfNeeded()
         func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
         let scroll = try #require(window.contentView.flatMap(find))
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
-        func height(_ text: String) -> CGFloat {
-            NSAttributedString(string: text, attributes: [.font: font]).boundingRect(
-                with: NSSize(width: scroll.contentSize.width - 20, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
-        }
-        /// For the width there is now: scroll bars that stay in sight take some of it after the first layout.
-        var bottom: CGFloat { 10 + height(before) }
+        var bottom: CGFloat { 10 + Self.height(before, in: scroll) }
         func isShown() -> Bool {
             window.layoutIfNeeded()
             let visible = scroll.documentVisibleRect
-            return review.failure != nil && visible.minY <= bottom - height("x") && visible.maxY >= bottom
+            return review.failure != nil && visible.minY <= bottom - Self.height("x", in: scroll) && visible.maxY >= bottom
         }
         review.run()
         await waitUntil(isShown)
         #expect(isShown(), "\(scroll.documentVisibleRect), and the mark ends at \(bottom)")
+    }
+
+    /// How high the dialog's text is at the width it is laid out at. The scroll view can be narrower than that:
+    /// when a scroll bar appears late, SwiftUI may leave the text as it was.
+    private static func height(_ text: String, in scroll: NSScrollView) -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        let width = (scroll.documentView?.frame.width ?? 0) - 20
+        return NSAttributedString(string: text, attributes: [.font: font]).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
+    }
+
+    /// A scroll bar that appears after the first scroll takes some of the width, and the lines before the mark wrap again.
+    @Test func theMarkStaysInSightWhenTheTextGetsNarrower() async throws {
+        let (window, scroll, refusal) = try await refused()
+        defer { window.close() }
+        try await narrow(window, scroll)
+        await waitUntil { refusal.isShown(in: scroll) }
+        #expect(refusal.isShown(in: scroll), "\(scroll.documentVisibleRect), and the mark ends at \(refusal.bottom(in: scroll))")
+    }
+
+    @Test func aDialogDoesNotScrollBackAfterTheUserScrolled() async throws {
+        let (window, scroll, refusal) = try await refused()
+        defer { window.close() }
+        let first = scroll.documentVisibleRect.minY
+        // A wheel turns on until it scrolls, as one event can be lost on a busy machine.
+        for _ in 0..<20 where scroll.documentVisibleRect.minY >= first {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 40, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+            for _ in 0..<20 where scroll.documentVisibleRect.minY >= first { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let chosen = scroll.documentVisibleRect.minY
+        #expect(chosen < first)
+        try await narrow(window, scroll)
+        // Time to scroll back, which it must not do.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(scroll.documentVisibleRect.minY == chosen)
+        // The next refusal is scrolled to again.
+        refusal.mark = nil
+        window.layoutIfNeeded()
+        refusal.mark = refusal.nope
+        await waitUntil { refusal.isShown(in: scroll) }
+        #expect(refusal.isShown(in: scroll))
+    }
+
+    /// Makes the text wrap anew, once the first scroll is done.
+    private func narrow(_ window: NSWindow, _ scroll: NSScrollView) async throws {
+        let before = try #require(scroll.documentView).frame.height
+        window.setContentSize(NSSize(width: 400, height: 260))
+        await waitUntil {
+            window.layoutIfNeeded()
+            return scroll.documentView.map { $0.frame.height > before } ?? false
+        }
+        #expect(try #require(scroll.documentView).frame.height > before)
+    }
+
+    @MainActor @Observable final class Refusal {
+        let sql = Array(repeating: "select " + String(repeating: "something, ", count: 30) + "x", count: 10).joined(separator: "\n")
+            + "\nnope\n" + Array(repeating: "select 1", count: 30).joined(separator: "\n")
+        var nope: NSRange { (sql as NSString).range(of: "nope") }
+        var mark: NSRange?
+
+        /// Where the mark ends as the text is laid out now.
+        func bottom(in scroll: NSScrollView) -> CGFloat {
+            10 + CodeTextTests.height((sql as NSString).substring(to: NSMaxRange(nope)), in: scroll)
+        }
+
+        func isShown(in scroll: NSScrollView) -> Bool {
+            scroll.window?.layoutIfNeeded()
+            let visible = scroll.documentVisibleRect
+            return visible.minY <= bottom(in: scroll) - 14 && visible.maxY >= bottom(in: scroll)
+        }
+    }
+
+    private struct Refused: View {
+        let refusal: Refusal
+        var body: some View { DialogSQL(sql: refusal.sql, dialect: nil, mark: refusal.mark) }
+    }
+
+    /// The SQL of a dialog that was refused and has scrolled to the mark, in a window that can change its width.
+    private func refused() async throws -> (NSWindow, NSScrollView, Refusal) {
+        let refusal = Refusal()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 260), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Refused(refusal: refusal))
+        window.layoutIfNeeded()
+        func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+        let scroll = try #require(window.contentView.flatMap(find))
+        refusal.mark = refusal.nope
+        await waitUntil { refusal.isShown(in: scroll) }
+        #expect(refusal.isShown(in: scroll))
+        // A width that changes right after the scroll is still part of it: SwiftUI scrolls to where the mark is then.
+        try await Task.sleep(for: .milliseconds(200))
+        return (window, scroll, refusal)
     }
 
     @Test func aRefusedScriptIsMarkedUntilItRunsAgain() async {

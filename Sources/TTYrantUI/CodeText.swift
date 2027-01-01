@@ -72,6 +72,8 @@ struct DialogSQL: View {
     var height: CGFloat = 260
     /// Where the database says it is wrong. It is scrolled to.
     var mark: NSRange?
+    /// From a refusal until the user scrolls, the mark is kept in sight.
+    @State private var isFollowing = false
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -84,13 +86,25 @@ struct DialogSQL: View {
                     .padding(10)
             }
             .onChange(of: mark) { _, mark in
-                guard mark != nil else { return }
-                // Once it is laid out where the mark is now.
-                Task { scroll.scrollTo(Self.end, anchor: .center) }
+                isFollowing = mark != nil
+                follow(scroll)
+            }
+            // A scroll bar that appears makes the text narrower, so lines before the mark wrap again and move it.
+            .onScrollGeometryChange(for: CGSize.self) { $0.contentSize } action: { _, _ in follow(scroll) }
+            .onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting { isFollowing = false }
             }
         }
         .frame(height: height)
         .background(Color.part(.card), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func follow(_ scroll: ScrollViewProxy) {
+        guard isFollowing else { return }
+        // Once it is laid out where the mark is now.
+        Task {
+            if isFollowing { scroll.scrollTo(Self.end, anchor: .center) }
+        }
     }
 
     private static let end = "end of the mark"
