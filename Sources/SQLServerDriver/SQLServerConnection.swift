@@ -141,6 +141,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private var hasFailedUnsaid = false
     /// Whether the server has said anything of the batch that runs now: then it has begun.
     private var hasBegun = false
+    /// Whether what runs now is not to be stopped. The connection is given up all the same when the server does not answer.
+    private var isUnstoppable = false
     /// How long a stop waits for that.
     private var grace = shortGrace
     /// Whether a mode is on in which the signal would show, or would not come. Read and set on `queue`.
@@ -298,8 +300,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// But the sending can hang as well, so the wait for the server begins at once.
     private func requestStop() {
         guard let connection else { return }
-        let early = hasBegun ? .zero : sentAt.map { max(.zero, grace - (ContinuousClock.now - $0)) } ?? .zero
-        if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
+        let early = hasBegun || isUnstoppable ? .zero : sentAt.map { max(.zero, grace - (ContinuousClock.now - $0)) } ?? .zero
+        if isUnstoppable {} else if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
         guard stoppedNumber != batchNumber else { return }
         stoppedNumber = batchNumber
         // The read or the write then ends, and the connection counts as lost.
@@ -432,7 +434,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         lock.withLock { holdsState = leftSomething || session.transactions > 0 }
         said.forget()
         // An error ends only its statement, and each of the next ones would wait for the lock as long again.
-        let text = "set nocount on; set lock_timeout \(Self.lockTimeout);\nbegin try\n\(sql)\nend try begin catch throw; end catch"
+        // With XACT_ABORT on, one would end the user's transaction.
+        let text = "set nocount on; set xact_abort off; set rowcount 0; set lock_timeout \(Self.lockTimeout);\nbegin try\n\(sql)\nend try begin catch throw; end catch"
         let batch = SQLServerBatch(text: "exec sys.sp_executesql \(SQLServerDriver.quoted(text, prefix: "N"))", offset: 0, count: 1, words: [])
         var gathered = Gathered()
         let outcome = send(batch, connection, rowLimit: .max, readsToEnd: true, into: &gathered)
@@ -481,7 +484,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     // MARK: On the queue
 
-    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { continuation.resume(with: Result { try self.said.hears(body) }) }
         }
@@ -822,6 +825,9 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             let readsToEnd = readsToEnd || (batch.mayReturnWhatItChanges && (isPastFirst || !batch.startsWithQuery))
             isPastFirst = true
             var result = QueryResult(columns: Self.columns(connection))
+            // Which columns they are is asked only when rows are to be edited: `editability`.
+            result.source = .init(sql: batch.text, columns: Array(repeating: nil, count: result.columns.count))
+            result.source?.session = whereNamesLand
             var status: STATUS
             if Self.isDocument(result.columns) {
                 (result.rows, status) = Self.document(connection)
@@ -1000,6 +1006,78 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
             return rows
         }
     }
+
+    // MARK: Saving rows
+
+    /// The database and the schema that names without one are looked for in. On the queue.
+    var whereNamesLand: [String] { [connection.flatMap { dbname($0) }.map { String(cString: $0) } ?? "", session.schema ?? ""] }
+
+    /// Runs several batches of the driver's own, on the queue and as one run, which a stop ends wherever it is.
+    func inOneRun<T: Sendable>(_ body: @escaping @Sendable (StopRequest) throws -> T) async throws -> T {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue {
+                let connection = try self.open()
+                self.startSaving(stop)
+                defer {
+                    self.finish(connection)
+                    if dbdead(connection) == 0 { self.readSession(connection) }
+                }
+                return try body(stop)
+            }
+        } onCancel: {
+            stop.make()
+            self.cancel()
+        }
+    }
+
+    private func startSaving(_ stop: StopRequest) {
+        start(stop)
+        lock.withLock { holdsState = leftSomething || session.transactions > 0 }
+    }
+
+    /// Only these rows and this statement count, whatever the session has set. What is set here ends with the batch. With XACT_ABORT on,
+    /// an error would end the transaction the user has open, where going back to a savepoint is enough.
+    private static let setupForRows = """
+        set ansi_nulls, ansi_padding, ansi_warnings, arithabort, concat_null_yields_null, quoted_identifier, nocount on;
+        set numeric_roundabort, xact_abort off; set rowcount 0; set textsize 2147483647;
+
+        """
+
+    /// Runs one batch in `inOneRun`, and gives its results that have columns. Throws for any error, also one after which it went on.
+    func runForRows(_ sql: String) throws -> [QueryResult] {
+        let connection = try open()
+        said.forget()
+        let batch = SQLServerBatch(
+            text: "exec sys.sp_executesql \(SQLServerDriver.quoted(Self.setupForRows + sql, prefix: "N"))", offset: 0, count: 1,
+            words: [.init(text: "exec", isNested: false)])
+        var gathered = Gathered()
+        if var error = send(batch, connection, rowLimit: .max, readsToEnd: true, into: &gathered).error {
+            // They are about the text above.
+            (error.position, error.place) = (nil, nil)
+            throw error
+        }
+        return gathered.results.filter { !$0.columns.isEmpty }
+    }
+
+    /// Runs what a stop must not reach, in `inOneRun`: a stop that came before it, or comes meanwhile, ends what is run next.
+    /// Only where the network has gone silent does one end this, with the connection.
+    func runUnstopped(_ sql: String, _ stop: StopRequest) throws -> [[String?]] {
+        let connection = try open()
+        finish(connection)
+        startSaving(stop)
+        lock.withLock {
+            isUnstoppable = true
+            if userCanceled { requestStop() }
+        }
+        defer {
+            lock.withLock { (isRunning, isUnstoppable) = (false, false) }
+            startSaving(stop)
+        }
+        return try Self.ask(sql, connection, said)
+    }
+
+    func checkCanceled() throws { if isCanceled { throw canceled([]) } }
 
     // MARK: Fetching
 

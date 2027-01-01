@@ -67,7 +67,8 @@ public struct SQLServerDriver: DatabaseDriver {
             // It refuses a value too, but for a session that asks to give one.
             hasIdentityAlways: false, canDisableTriggers: true, hasTriggerComments: true, canEditRoutines: true, duplicateParts: [.foreignKeys, .triggers],
             maintenance: Self.maintenance,
-            databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false)
+            databaseOptions: [.init(id: "collation", label: "Collation", isLongList: true)], canSetSchema: false,
+            editabilityClearsWarnings: true)
     }
 
     private static let maintenance: [TableMaintenance] = [

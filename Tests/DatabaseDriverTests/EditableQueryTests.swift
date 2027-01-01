@@ -35,6 +35,37 @@ import Testing
         #expect(table(sql) == ["users"])
     }
 
+    private let transact = SQLDialect(
+        keywords: ["select"], identifierQuotes: [.init("[", "]"), .init("\"", "\"")], batchSeparator: "go", nameMarks: ["@", "#"])
+
+    @Test(arguments: [
+        "select * from users", "select top (5) with ties * from users u with (nolock, index (a)) where a is distinct from b order by id",
+        "select id from users order by id offset 5 rows fetch next 5 rows only", "select a# from users as u option (recompile);",
+        "select id, (select max(x) from other) as [update] from users where users.[select] = 1",
+    ])
+    func aPlainQueryOfSQLServerIsRead(_ sql: String) {
+        #expect(table(sql, transact) == ["users"])
+    }
+
+    /// It takes a statement after another with nothing between them: the rows would be taken for those of the first.
+    @Test(arguments: [
+        "select id from a where x = 1 select id from b", "select id from a select id from b", "select id from a commit", "select 1 select id from a",
+        "select id from a where x = 1 exec p", "select id from a where x = 1 fetch next from c", "select id from a order by id fetch c",
+        "select id from a where x = 1 disable trigger t on a", "select id from a where x = 1 update b set y = 1",
+    ])
+    func twoStatementsOfSQLServerAreRefused(_ sql: String) {
+        #expect(reason(sql, transact) == "the query is not a plain SELECT from one table")
+    }
+
+    @Test func whatOnlySQLServerReadsFromIsRefused() {
+        #expect(table("select * from sales..[or]]ders]", transact) == ["sales", "", "or]ders"])
+        #expect(reason("select * from #t", transact) == "“#t” is a temporary table")
+        #expect(reason("select * from @t", transact) == "“@t” is a variable")
+        #expect(reason("select * from t for system_time all", transact) == "the query reads the table's history")
+        #expect(reason("select * from t outer apply f(t.id)", transact) == "the query joins tables")
+        #expect(reason("select count_big(*) from t", transact) == "the query combines rows")
+    }
+
     @Test func namesAreReadWithoutTheirQuotes() {
         #expect(table("select * from public.\"Odd \"\"name\" t") == ["public", "Odd \"name"])
         #expect(table("select * from \"join\"") == ["join"])
