@@ -557,12 +557,16 @@ final class ConnectionStore {
 
     /// Makes a database, then lists the server's again. Returns its name as
     /// the server lists it, which may be in another case, or nil when the
-    /// connection is not on. `willSend` is as for `change`.
+    /// connection is not on. `willSend` is as for `change`, and `confirm` as for `rename`.
     func createDatabase(
-        _ id: String, named name: String, options: [String: String] = [:], willSend: @MainActor () -> Void = {}
+        _ id: String, named name: String, options: [String: String] = [:],
+        confirm: @MainActor (String) async -> Bool, willSend: @MainActor () -> Void = {}
     ) async throws -> String? {
         let sql = try savedDriver(id).statement(creatingDatabase: name, options: options)
-        try await changeDatabases(id, sql: sql, created: name, willSend: willSend)
+        try await changeDatabases(id, sql: sql, created: name, willSend: willSend) { opened in
+            guard let warning = try await opened.warning(creatingDatabase: name) else { return }
+            guard await confirm(warning) else { throw CancellationError() }
+        }
         guard case .connected(_, let databases?, _) = state(id) else { return nil }
         return databases.first { $0 == name } ?? databases.first { $0.lowercased() == name.lowercased() }
     }
@@ -574,7 +578,7 @@ final class ConnectionStore {
         let sql = try savedDriver(id).statement(droppingDatabase: name)
         var hasLetGo = false
         do {
-            try await changeDatabases(id, sql: sql, dropped: name, willSend: willSend) {
+            try await changeDatabases(id, sql: sql, dropped: name, willSend: willSend) { _ in
                 let closing = dropUsers(id, database: name)
                 hasLetGo = !closing.isEmpty
                 for task in closing { await task.value }
@@ -605,15 +609,15 @@ final class ConnectionStore {
         return driver
     }
 
-    /// `prepare` is waited for once the server is reached, before anything is sent.
+    /// `prepare` is waited for once the server is reached: nothing is sent when it throws.
     private func changeDatabases(
         _ id: String, sql: String, created: String? = nil, dropped: String? = nil, willSend: @MainActor () -> Void,
-        prepare: @MainActor () async -> Void = {}
+        prepare: @MainActor (any DatabaseConnection) async throws -> Void
     ) async throws {
         let opened = try await openServer(id, awayFrom: dropped)
         let databases: [String]?
         do {
-            await prepare()
+            try await prepare(opened)
             try Task.checkCancellation()
             willSend()
             try await Self.runStoppably(sql, on: opened)

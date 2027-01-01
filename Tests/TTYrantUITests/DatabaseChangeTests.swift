@@ -25,6 +25,8 @@ private struct ServerDriver: DatabaseDriver {
         var connects = 0
         var cannotList = false
         var refusesDrops = false
+        /// What the connection says of a new database.
+        var warning: String?
         /// Holds what a list read on `app` found until it is false.
         var holdsList = false
     }
@@ -83,6 +85,9 @@ private struct ServerDriver: DatabaseDriver {
             return found.databases
         }
         func catalog() async throws -> [CatalogNode] { [] }
+        func warning(creatingDatabase name: String) async throws -> String? {
+            state.withLock { $0.warning.map { "\(name): \($0)" } }
+        }
         func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]] {
             [
                 "charset": [.init("latin1", sets: ["collation": "latin1_ci"]), .init("utf8"), .init("binary")],
@@ -148,7 +153,7 @@ private final class Tab: SavedConnectionUser {
     @Test func aNewDatabaseIsListedAndSelected() async throws {
         let driver = ServerDriver()
         let store = await store(driver)
-        let name = try await store.createDatabase("s", named: "new")
+        let name = try await store.createDatabase("s", named: "new", confirm: { _ in false })
         #expect(name == "new")
         #expect(listed(store) == ["app", "new", "other", "postgres"])
         let panel = ConnectionsPanelModel(store: store)
@@ -163,7 +168,7 @@ private final class Tab: SavedConnectionUser {
         let store = await store(driver, saved: "gone", connects: false)
         store.connect("s")
         await waitFor { if case .failed = store.state("s") { true } else { false } }
-        #expect(try await store.createDatabase("s", named: "gone") == nil)
+        #expect(try await store.createDatabase("s", named: "gone", confirm: { _ in false }) == nil)
         ConnectionsPanelModel(store: store).showDatabase(nil, on: "s")
         await waitFor { listed(store)?.contains("gone") == true }
     }
@@ -216,7 +221,7 @@ private final class Tab: SavedConnectionUser {
         let driver = ServerDriver()
         let store = await store(driver)
         driver.state.withLock { $0.cannotList = true }
-        #expect(try await store.createDatabase("s", named: "new") == "new")
+        #expect(try await store.createDatabase("s", named: "new", confirm: { _ in false }) == "new")
         #expect(listed(store) == ["app", "new", "other", "postgres"])
         try await store.dropDatabase("s", named: "app")
         #expect(listed(store) == ["new", "other", "postgres"])
@@ -228,7 +233,7 @@ private final class Tab: SavedConnectionUser {
         driver.state.withLock { $0.holdsList = true }
         store.connect("s")
         await waitFor { driver.state.withLock { $0.sessions } == ["app"] }
-        #expect(try await store.createDatabase("s", named: "new") == nil)
+        #expect(try await store.createDatabase("s", named: "new", confirm: { _ in false }) == nil)
         driver.state.withLock { $0.holdsList = false }
         await waitFor { listed(store) == ["app", "new", "other", "postgres"] }
     }
@@ -237,13 +242,13 @@ private final class Tab: SavedConnectionUser {
         let driver = ServerDriver()
         let store = await store(driver)
         driver.state.withLock { $0.databases = ["app", "other"] }
-        #expect(try await store.createDatabase("s", named: "new") == "new")
+        #expect(try await store.createDatabase("s", named: "new", confirm: { _ in false }) == "new")
         #expect(driver.state.withLock { $0.ran } == ["app: CREATE DATABASE new"])
         driver.state.withLock {
             $0.refusal = DatabaseError(kind: .connection, message: "wrong password")
             $0.connects = 0
         }
-        await #expect(throws: DatabaseError.self) { try await store.createDatabase("s", named: "newer") }
+        await #expect(throws: DatabaseError.self) { try await store.createDatabase("s", named: "newer", confirm: { _ in false }) }
         #expect(driver.state.withLock { $0.connects } == 1)
     }
 
@@ -306,12 +311,40 @@ private final class Tab: SavedConnectionUser {
         #expect(failing.hasNoChoices && failing.canRun)
     }
 
+    @Test func aWarningIsAskedAboutBeforeTheDatabaseIsMade() async {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        driver.state.withLock { $0.warning = "reader@% reads it." }
+        var (asked, closed) = ([String](), 0)
+        let model = DatabaseChangeModel(change: .create, place: "", driver: driver)
+        model.confirm = {
+            asked.append("\($0) \($1)")
+            // No, then yes.
+            return asked.count > 1
+        }
+        model.perform = { [unowned model] name, options, willSend in
+            _ = try await store.createDatabase(
+                "s", named: name, options: options, confirm: { await model.goesOn(despite: $0) }, willSend: willSend)
+        }
+        model.onClose = { closed += 1 }
+        model.typedName = "new"
+        model.run()
+        await waitFor { asked.count == 1 && model.phase == .asking }
+        #expect(asked == ["Create “new”? new: reader@% reads it."])
+        // It stays, to choose another name.
+        #expect(closed == 0 && model.failure == nil)
+        #expect(driver.state.withLock { $0.ran.isEmpty && $0.sessions.isEmpty })
+        model.run()
+        await waitFor { closed == 1 }
+        #expect(asked.count == 2 && listed(store) == ["app", "new", "other", "postgres"])
+    }
+
     @Test func aFailureStaysOnTheSheetAndCancelStopsIt() async {
         let driver = ServerDriver()
         let store = await store(driver)
         let model = DatabaseChangeModel(change: .create, place: "", driver: driver)
         var closed = 0
-        model.perform = { _ = try await store.createDatabase("s", named: $0, options: $1, willSend: $2) }
+        model.perform = { _ = try await store.createDatabase("s", named: $0, options: $1, confirm: { _ in false }, willSend: $2) }
         model.onClose = { closed += 1 }
         model.typedName = "app"
         model.run()
