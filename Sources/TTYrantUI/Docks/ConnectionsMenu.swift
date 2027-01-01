@@ -60,7 +60,7 @@ extension ConnectionsPanelModel {
             case .schema(let node):
                 [
                     [newQuery(row)],
-                    creatable(inSchema: node.name, on: row.connection)
+                    creatable(inSchema: node.name, database: row.database, on: row.connection)
                         .filter { [.table, .view, .function, .procedure].contains($0) }.map { new($0, row) },
                     [copyName(row)],
                     [refresh(row)],
@@ -187,10 +187,7 @@ extension ConnectionsPanelModel {
         if canEdit(object, database: database, on: id) {
             first.append(.init("Edit \(object.kind.rawValue.capitalized)…", .edit) { self.edit(object, database: database, on: id) })
         }
-        let creatable = CatalogFolder.allCases.flatMap {
-            self.creatable(in: $0, database: database, schema: row.schema, on: id)
-        }
-        if creatable.contains(kind) { first.append(new(kind, row)) }
+        if creatable(inSchema: row.schema, database: database, on: id).contains(kind) { first.append(new(kind, row)) }
         if let call = call(node, schema: row.schema, on: id) {
             first.append(.init("Execute…") { self.onExecute(id, database, row.schema, call) })
         }

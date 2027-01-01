@@ -437,7 +437,7 @@ private func waitFor(_ condition: () -> Bool) async {
             "\(place).\"order\"", "\(place).\"order\".id", "\(place).\"order\".\"Total\"", "\(place).orders",
             "\(place).sum", "\(place).sum",
         ])
-        #expect(model.creatable(inSchema: "shop", on: "a") == [.table, .view, .function])
+        #expect(model.creatable(inSchema: "shop", database: "app", on: "a") == [.table, .view, .function])
     }
 
     // MARK: Refresh
@@ -517,6 +517,40 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu(place + "/Functions/function sum(a integer)", in: model)[0]
             == "Edit Function… ⌘E, New Function…, Execute…, New Query")
         #expect(try menu("a/app//Queries", in: model) == ["New Query", "Refresh ⌘R"])
+    }
+
+    /// Every menu that has a New item has none in a database that is the server's own.
+    @Test(arguments: [
+        ("sqlserver", "dbo", ["master", "model", "msdb", "tempdb"]),
+        ("mysql", nil, ["mysql", "sys", "INFORMATION_SCHEMA", "performance_schema"]),
+    ] as [(String, String?, [String])])
+    func nothingNewIsOfferedInASystemDatabase(driver: String, schema: String?, system: [String]) {
+        let store = ConnectionStore(secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: driver, values: [:]))
+        let model = ConnectionsPanelModel(store: store)
+        func offered(_ content: ConnectionsRow.Content, in database: String) -> [String] {
+            let row = ConnectionsRow(id: "", depth: 0, connection: "s", database: database, schema: schema, content: content)
+            return model.menu(for: row).joined().map(\.title).filter { $0.hasPrefix("New ") && $0 != "New Query" }
+        }
+        let place: ConnectionsRow.Content = schema.map { .schema(CatalogNode(name: $0, kind: "schema")) } ?? .database("app")
+        let menus: [(ConnectionsRow.Content, [String])] = [
+            (place, schema == nil ? ["New Table…"] : ["New Table…", "New View…", "New Function…", "New Procedure…"]),
+            (.folder(.tables, []), ["New Table…"]),
+            (.folder(.views, []), ["New View…"]),
+            (.folder(.functions, []), ["New Function…", "New Procedure…"]),
+            (.object(CatalogNode(name: "orders", kind: "table")), ["New Table…"]),
+            (.object(CatalogNode(name: "late", kind: "view")), ["New View…"]),
+            (.object(CatalogNode(name: "sum", kind: "function", signature: "")), ["New Function…"]),
+            (.object(CatalogNode(name: "pay", kind: "procedure", signature: "")), ["New Procedure…"]),
+        ]
+        for (content, expected) in menus {
+            #expect(offered(content, in: "app") == expected)
+            for database in system {
+                // A database's menu goes by the name in its row.
+                let content = if case .database = content { ConnectionsRow.Content.database(database) } else { content }
+                #expect(offered(content, in: database).isEmpty, "\(database)")
+            }
+        }
     }
 
     @Test func aTableIsMaintainedFromItsMenu() async throws {
