@@ -1121,6 +1121,53 @@ import TTYrantKit
         #expect(turn.parts.first?.files?.map(\.path) == ["made.txt"])
     }
 
+    /// As with every `claude -p`, and when Claude is quit or its pane closed while it works.
+    @Test(arguments: ["Stop", "SessionEnd", "forget"])
+    func theLastTurnIsSavedWhenClaudeIsGoneAtOnce(after end: String) async throws {
+        let repo = try await repository("gone")
+        let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: archive)
+        }
+        let pane = PaneID()
+        func send(_ name: String, _ reason: String? = nil, message: String? = nil, at date: Date = Date(), to store: AgentStore) {
+            var event = AgentEvent(paneID: pane.rawValue.uuidString, name: name)
+            (event.directory, event.sessionID, event.reason, event.lastMessage) = (repo.path, "s1", reason, message)
+            if name == "UserPromptSubmit" { event.prompt = "go" }
+            store.apply(event, at: date)
+        }
+        func saved() -> Agent.Turn? { TurnArchive.load(sessionID: "s1", from: archive)?.turns.first }
+
+        let store = AgentStore(archive: archive)
+        // Saved turns are told apart by the second they began in.
+        let began = Date(timeIntervalSinceNow: -60)
+        send("SessionStart", "startup", at: began, to: store)
+        send("UserPromptSubmit", at: began, to: store)
+        try await wait { store.roster[pane.rawValue.uuidString]?.turns.last?.looked == true }
+        store.saveNow(synchronously: true)
+        #expect(saved()?.isRunning == true)
+        try "made\n".write(to: repo.appendingPathComponent("made.txt"), atomically: true, encoding: .utf8)
+        if end == "Stop" { send("Stop", message: "Done.", to: store) }
+        if end == "forget" { store.forget(pane: pane) } else { send("SessionEnd", "other", to: store) }
+        #expect(store.roster.agents.isEmpty)
+        // Resumed at once, before git has looked.
+        send("SessionStart", "resume", to: store)
+        send("UserPromptSubmit", to: store)
+
+        try await wait { saved()?.parts.first?.files?.map(\.path) == ["made.txt"] }
+        let turn = try #require(saved())
+        #expect(turn.end == (end == "Stop" ? .finished : .interrupted) && turn.message == (end == "Stop" ? "Done." : nil))
+        #expect(turn.ended != nil)
+        // The agent there now has them too, and its next save keeps them.
+        try await wait {
+            store.roster[pane.rawValue.uuidString]?.turns.first { $0.ended != nil }?.parts.first?.files?.map(\.path) == ["made.txt"]
+        }
+        store.saveNow(synchronously: true)
+        let turns = try #require(TurnArchive.load(sessionID: "s1", from: archive)).turns
+        #expect(turns.count == 2 && turns.first?.parts.first?.files?.map(\.path) == ["made.txt"])
+    }
+
     @Test func aRemovedTurnLeavesItsSavedFile() async throws {
         let repo = try await repository("removed")
         let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")

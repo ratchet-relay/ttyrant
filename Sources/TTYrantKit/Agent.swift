@@ -601,6 +601,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
         public var isRunning: Bool { ended == nil }
 
+        /// Takes what git said of the same turn, held elsewhere, and leaves what the user made of it.
+        public mutating func takeChanges(from other: Turn) {
+            (snapshots, touched) = (other.snapshots, other.touched)
+            (looked, worktrees) = (other.looked, other.worktrees)
+        }
+
         /// Set when the user has looked the turn's changes over.
         public var reviewed = false
         /// What the user wrote on its lines in the review, sent or not. Nil
@@ -1541,6 +1547,20 @@ public struct AgentRoster: Equatable, Sendable {
             guard let part = turn.snapshots.firstIndex(where: { $0.root == root }) else { return }
             turn.snapshots[part].after = after
             turn.snapshots[part].files = files
+        }
+    }
+
+    /// What git said of a turn once its agent was gone, for one that has come back to its session since. Matched to
+    /// the second, as a saved turn is.
+    public mutating func note(changesOf turn: Agent.Turn) {
+        func second(_ date: Date) -> Double { date.timeIntervalSince1970.rounded(.down) }
+        for agent in agents.indices {
+            for index in agents[agent].turns.indices
+            where agents[agent].turns[index].sessionID == turn.sessionID
+                && second(agents[agent].turns[index].started) == second(turn.started)
+            {
+                agents[agent].turns[index].takeChanges(from: turn)
+            }
         }
     }
 
