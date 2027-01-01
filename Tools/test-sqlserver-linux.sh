@@ -56,5 +56,5 @@ libraries+=(-Xlinker -lssl -Xlinker -lcrypto)
 
 cd "$root"
 swift build --build-tests "${libraries[@]}"
-# They take some 15 seconds. One that hangs should not take the job's whole time.
-timeout 300 swift test --skip-build "${libraries[@]}"
+# They take two to four minutes in CI. One that hangs should not take the job's whole time.
+timeout 600 swift test --skip-build "${libraries[@]}"
