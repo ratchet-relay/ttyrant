@@ -749,31 +749,40 @@ final class QueryPane: NSObject, Pane {
             return NSSound.beep()
         }
         if viewTab != nil { return runView(explains: true) }
-        // The driver of what the connection line says now, without making
-        // the tab follow it: that would close a session Explain does not need.
-        guard let driver = lineDriver() else { return }
+        followConnectionLine()
+        guard let driver else { return }
         read(all: all, on: driver, unclear: "Nothing to explain") { await $0.explain($1.sql, after: $1.before, on: driver) }
     }
 
-    /// On a connection of its own that can change nothing, as the store's
-    /// `look` does: the tab's session is left as it is, and is not seen.
+    /// Connects the tab as a run does. The plan is made on a connection of
+    /// its own that can change nothing, as the store's `look` does: the tab's
+    /// session is left as it is for the next run, and is not seen.
     private func explain(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
-        isPlanning = true
         idleClose?.cancel()
+        var mayBeGone = false
         defer {
             running = nil
             isPlanning = false
             showRunning(false)
             scheduleIdleClose()
+            if mayBeGone { checkPlace() }
         }
+        let connection: any DatabaseConnection
+        do {
+            connection = try await connected(driver)
+        } catch {
+            mayBeGone = showNotConnected(error, sql: sql, after: before)
+            return
+        }
+        // Only from here on: until then, Cancel stops the connecting.
+        isPlanning = true
         wait(for: "Planning…")
         let target = target
         // Every schema the session looks in, not only the first, unless the
-        // tab was pointed at another schema or server since. Not asked for
-        // long: a session that is gone does not answer.
+        // tab was pointed at another schema since. Not asked for long: a
+        // session that is gone does not answer.
         var schemas = target.schema.map { [$0] } ?? []
-        if driver.hasSchemas, let connection, let key = try? connectionKey(driver, target), connectedTo == key,
-            let path = await answer(within: .seconds(2), { await connection.schemaPath() }) ?? nil,
+        if driver.hasSchemas, let path = await answer(within: .seconds(2), { await connection.schemaPath() }) ?? nil,
             target.schema == nil || target.schema == sessionSchema {
             schemas = path
         }
@@ -957,6 +966,16 @@ final class QueryPane: NSObject, Pane {
         relayoutBottom()
     }
 
+    /// Says why the tab could not connect to run or explain something. Returns
+    /// whether its database or schema may be gone, to look once it is free.
+    private func showNotConnected(_ error: any Error, sql: String, after before: String) -> Bool {
+        show(error, sql: sql, after: before)
+        guard let error = error as? DatabaseError, !Task.isCancelled, error.refusesOnlyDatabase || error.kind == .query else { return false }
+        // It signed in, so looking again does no harm.
+        lookedWith = nil
+        return true
+    }
+
     private func run(_ chosen: QueryReading.Chosen, on driver: any DatabaseDriver) async {
         let (sql, before) = (chosen.sql, chosen.before)
         idleClose?.cancel()
@@ -973,12 +992,7 @@ final class QueryPane: NSObject, Pane {
         do {
             connection = try await connected(driver)
         } catch {
-            show(error, sql: sql, after: before)
-            if let error = error as? DatabaseError, !Task.isCancelled, error.refusesOnlyDatabase || error.kind == .query {
-                // It signed in, so looking again does no harm.
-                lookedWith = nil
-                mayBeGone = true
-            }
+            mayBeGone = showNotConnected(error, sql: sql, after: before)
             return
         }
         guard !Task.isCancelled else { return }

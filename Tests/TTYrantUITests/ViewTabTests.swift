@@ -428,9 +428,11 @@ private struct ViewServer: DatabaseDriver {
         let shown = try #require(pane.viewRunTab)
         await waitFor { server.state.withLock(\.explained) == ["-- why\nselect 1"] && !shown.isBusy }
         #expect(ran.isEmpty)
+        #expect(shown.status.isConnected && !pane.status.isConnected && store.live["s"] == ["app": 1])
         pane.run()
         #expect(pane.viewRunTab === shown)
         await waitFor { ran == ["-- why\nselect 1"] && !shown.isBusy }
+        #expect(store.live["s"] == ["app": 1])
     }
 
     @Test func whatIsNoQueryOpensNoTab() throws {
