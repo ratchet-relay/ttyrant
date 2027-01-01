@@ -1,0 +1,71 @@
+name: Bug hunt
+
+# Has Claude look for bugs in one area of `main` each night, and opens an issue for each one
+# it finds (Tools/bug-hunt.py). Every area gets its turn in about two weeks.
+#
+# Everything here is public: the log, the summary and the issues. So nothing prints what was
+# found, and nothing is uploaded. When Claude finds a security problem the run fails and says
+# only that: hunt in that area on your own machine, then follow SECURITY.md.
+#
+# It costs money: the API key belongs to the Console organization that gets the monthly
+# credit of our Claude plan. A run stops at BUDGET dollars, so a month of them is at most
+# $124. When the credit is used up, runs fail until the next one.
+#
+# Only the step that runs Claude has the key. Claude can only read files, and the script does
+# not hand it the token that writes issues. It is not a required check. GitHub mails a failed
+# scheduled run to whoever last changed the schedule.
+on:
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+    inputs:
+      area:
+        description: An area of Tools/bug-hunt.py, such as postgres. Empty for tonight's.
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  BUDGET: 4
+  CLAUDE_VERSION: 2.1.358
+
+jobs:
+  hunt:
+    name: hunt
+    if: github.repository == 'ratchet-relay/ttyrant'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prove the checks on what Claude finds
+        run: Tools/bug-hunt.py prove
+
+      - name: Install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+
+      - name: Look for bugs
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          AREA: ${{ inputs.area }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::The secret ANTHROPIC_API_KEY is not set"
+            exit 1
+          fi
+          Tools/bug-hunt.py hunt ${AREA:+"$AREA"} --budget "$BUDGET" --out "$RUNNER_TEMP/found.json"
+
+      - name: File what was found
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: Tools/bug-hunt.py file "$RUNNER_TEMP/found.json"

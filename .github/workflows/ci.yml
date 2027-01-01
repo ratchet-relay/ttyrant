@@ -149,6 +149,10 @@ jobs:
       - name: Prove that the check for security releases of our libraries finds them
         run: python3 Tools/check-vendored.py --prove
 
+      # The hunt itself (bug-hunt.yml) is not run here: it costs money.
+      - name: Prove the checks on what the nightly bug hunt finds
+        run: python3 Tools/bug-hunt.py prove
+
       - name: Get the build of an earlier commit
         if: github.event_name != 'merge_group'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
