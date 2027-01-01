@@ -100,6 +100,10 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     /// `running` is waiting for a connection, which can take a minute or more.
     private var isConnecting = false
+    /// `running` is finding what to send in the tab's text. Nothing has been sent.
+    private var isReading = false
+    /// It stopped a look at the server, which is due again if nothing is sent.
+    private var stoppedLook = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
     /// What the server said in all of `results`.
@@ -258,7 +262,22 @@ final class QueryPane: NSObject, Pane {
     private let resultPicker = NSPopUpButton()
     let footer = StatusText()
     /// What a run is waiting on, `Connecting…` or `Running…`, and since when.
-    private var waiting: (label: String, since: ContinuousClock.Instant)? { didSet { onStatusChange?() } }
+    private var waiting: (label: String, since: ContinuousClock.Instant)? {
+        didSet {
+            onStatusChange?()
+            countWait(isNew: oldValue == nil)
+        }
+    }
+    /// Turns in the line under the grid, before what the tab waits on.
+    let spinner = LineSpinner()
+    /// Since when the tab has waited, on one thing after another.
+    private var waitStart = ContinuousClock.now
+    private var waitCount: Task<Void, Never>?
+    private var saidWait: String?
+    /// A shorter wait is not shown in the line.
+    private static let quietWait = Duration.milliseconds(200)
+    /// What the line under the grid says.
+    private var line: (parts: [QueryText.Part], leadsToMessages: Bool) = ([], false)
     /// Shows the rows of a run or its messages, when it has both.
     let viewSwitch = NSSegmentedControl(labels: ["Results", "Messages"], trackingMode: .selectOne, target: nil, action: nil)
     private let exportButton = ToolbarButton(icon: .export, help: "Export Results…")
@@ -517,7 +536,9 @@ final class QueryPane: NSObject, Pane {
     }
 
     func terminate() {
+        if isReading { stopReading(isClosing: true) }
         running?.cancel()
+        waitCount?.cancel()
         readingView?.cancel()
         readingNames?.task.cancel()
         checkingPlace?.cancel()
@@ -601,13 +622,8 @@ final class QueryPane: NSObject, Pane {
         }
         if viewTab != nil { return runView(explains: false) }
         followConnectionLine()
-        guard let driver, let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing ran"), mayDiscardRows()
-        else { return }
-        makeWayForRun()
-        running = Task { [weak self] in
-            await self?.run(sql, after: before, on: driver)
-        }
-        showRunning(true)
+        guard let driver else { return }
+        read(all: all, on: driver, unclear: "Nothing ran") { await $0.run($1, on: driver) }
     }
 
     /// Hands the view's query on, as it is in the editor, to be run in a tab of its own.
@@ -646,42 +662,76 @@ final class QueryPane: NSObject, Pane {
         if explains { explainStatement(all: true) } else { runAll() }
     }
 
-    /// The selection, or the statement at the cursor when there is none, and
-    /// what the editor has before it. Nil, with a beep, when there is none.
-    private func chosenStatement(
-        all: Bool, on driver: any DatabaseDriver, unclear: String
-    ) -> (sql: String, before: String)? {
-        let (text, selection) = (editor.string, editor.selectedRange())
-        let sql: String
-        let offset: Int
-        var flashed: NSRange?
-        if all || selection.length > 0 {
-            guard let found = QueryText.toRun(text, selection: all ? NSRange() : selection) else {
-                NSSound.beep()
-                return nil
-            }
-            (sql, offset) = found
-        } else {
-            switch QueryText.atCursor(selection.location, in: text, dialect: driver.dialect) {
-            case .statement(let found, let start, let range): (sql, offset, flashed) = (found, start, range)
-            case .unclear:
-                refuse("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
-                NSSound.beep()
-                return nil
-            case .partOfBatch:
-                refuse("\(unclear). Please highlight the query to run.")
-                NSSound.beep()
-                return nil
-            case nil:
-                NSSound.beep()
-                return nil
-            }
+    /// Finds what to send in the text as it is now, and goes on with it. The tab is busy from here on.
+    private func read(
+        all: Bool, on driver: any DatabaseDriver, unclear: String,
+        then goOn: @escaping @MainActor (QueryPane, QueryReading.Chosen) async -> Void
+    ) {
+        // Here and not once the text is read: from a task, the dialog would hold up all else on the main queue, and it
+        // would come while the user types. The grid is held meanwhile, so there are no later changes to ask about.
+        guard mayDiscardRows() else { return }
+        let reading = QueryReading(
+            text: textToSave, version: editor.version, selection: editor.selectedRange(), isAll: all, dialect: driver.dialect,
+            rowLimit: rowLimit, maxRows: maxRows)
+        let before = line
+        idleClose?.cancel()
+        isReading = true
+        stoppedLook = checkingPlace != nil
+        makeWayForRun()
+        running = Task { [weak self] in
+            let found = await reading.find()
+            // Canceled, the tab is free already, and may be at another run.
+            guard !Task.isCancelled, let self else { return }
+            guard let chosen = take(found, of: reading, unclear: unclear, lineBefore: before) else { return endReading() }
+            isReading = false
+            await goOn(self, chosen)
         }
-        // The last run's error says nothing about this one.
-        clearErrorMark()
-        if let flashed { editor.flash(flashed) }
-        ranVersion = editor.version
-        return (sql, (text as NSString).substring(to: offset))
+        // The line keeps what it says until the wait is worth showing: there may be nothing to run.
+        waiting = ("Reading the script…", ContinuousClock.now)
+        showRunning(true)
+    }
+
+    /// What was found, once it may run. Nil, with the line as it was or with why not, when it may not.
+    private func take(
+        _ found: QueryReading.Found, of reading: QueryReading, unclear: String,
+        lineBefore: (parts: [QueryText.Part], leadsToMessages: Bool)
+    ) -> QueryReading.Chosen? {
+        func stop(_ why: String? = nil) -> QueryReading.Chosen? {
+            waiting = nil
+            if let why { refuse(why) } else { show(lineBefore.parts, leadsToMessages: lineBefore.leadsToMessages) }
+            NSSound.beep()
+            return nil
+        }
+        switch found {
+        case .nothing: return stop()
+        case .unclear: return stop("\(unclear): where the routine at or above the cursor ends is not clear. Select the statement.")
+        case .partOfBatch: return stop("\(unclear). Please highlight the query to run.")
+        case .chosen(let chosen):
+            // The last run's error says nothing about this one.
+            clearErrorMark()
+            if let flashed = chosen.flashed, editor.version == reading.version { editor.flash(flashed) }
+            ranVersion = reading.version
+            return chosen
+        }
+    }
+
+    /// At once: what is still being read is dropped when it comes.
+    private func stopReading(isClosing: Bool = false) {
+        running?.cancel()
+        endReading(isClosing: isClosing)
+        say("Canceled.")
+    }
+
+    /// Nothing is sent after all. What was put off meanwhile is done now, unless the connection is to close.
+    private func endReading(isClosing: Bool = false) {
+        isReading = false
+        endRowTask()
+        guard !isClosing else { return }
+        // Another result may have been picked. With `askFirst`, it is asked about once the user goes to change it.
+        if grid.askFirst == nil { askAboutPicked() }
+        guard stoppedLook else { return }
+        lookedWith = nil
+        checkPlace()
     }
 
     // MARK: Explaining
@@ -702,21 +752,14 @@ final class QueryPane: NSObject, Pane {
         if viewTab != nil { return runView(explains: true) }
         // The driver of what the connection line says now, without making
         // the tab follow it: that would close a session Explain does not need.
-        guard let driver = lineDriver(),
-            let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing to explain"),
-            mayDiscardRows()
-        else { return }
-        isPlanning = true
-        makeWayForRun()
-        running = Task { [weak self] in
-            await self?.explain(sql, after: before, on: driver)
-        }
-        showRunning(true)
+        guard let driver = lineDriver() else { return }
+        read(all: all, on: driver, unclear: "Nothing to explain") { await $0.explain($1.sql, after: $1.before, on: driver) }
     }
 
     /// On a connection of its own that can change nothing, as the store's
     /// `look` does: the tab's session is left as it is, and is not seen.
     private func explain(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
+        isPlanning = true
         idleClose?.cancel()
         defer {
             running = nil
@@ -903,8 +946,8 @@ final class QueryPane: NSObject, Pane {
         relayoutBottom()
     }
 
-    /// `before` is what the editor has before `sql`, for pointing at an error.
-    private func run(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
+    private func run(_ chosen: QueryReading.Chosen, on driver: any DatabaseDriver) async {
+        let (sql, before) = (chosen.sql, chosen.before)
         idleClose?.cancel()
         keptOpen = nil
         var mayBeGone = false
@@ -932,22 +975,22 @@ final class QueryPane: NSObject, Pane {
         wait(for: "Running…")
         let clock = ContinuousClock()
         let start = clock.now
-        let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
-        shownCap = cap
+        shownCap = chosen.cap
         var isDone = false
-        let changes = CatalogChanges(
-            sql: sql, database: driver.databaseField == nil ? ConnectionStore.onlyDatabase : sessionDatabase, driver: driver)
+        // Some of a script may have run before the statement that failed.
+        var mayHaveChanged = false
+        let traces = QueryTraces.read(
+            sql, database: driver.databaseField == nil ? ConnectionStore.onlyDatabase : sessionDatabase, driver: driver)
         do {
-            let results = try await connection.run(sql, rowLimit: cap.count)
+            let results = try await connection.run(sql, rowLimit: chosen.cap.count)
             isDone = true
-            uncommitted.merge(changes)
+            mayHaveChanged = true
             shownSQL = sql
             show(results, sql: sql, after: before, elapsed: clock.now - start)
         } catch {
             elapsed = clock.now - start
             shownSQL = sql
-            // Some of a script may have run before the statement that failed.
-            if (error as? DatabaseError)?.resultsBefore.isEmpty == false { uncommitted.merge(changes) }
+            mayHaveChanged = (error as? DatabaseError)?.resultsBefore.isEmpty == false
             show(error, sql: sql, after: before)
         }
         // Before anything else, as it looks at what the session is set to.
@@ -960,11 +1003,21 @@ final class QueryPane: NSObject, Pane {
         follow(database: await connection.currentDatabase(), schema: schema, driver)
         shownTarget = target
         rowsKey = connectedTo
+        let read = await traces.value
+        // A session that is gone took what it had not committed with it.
+        if mayHaveChanged, self.connection != nil {
+            uncommitted.merge(read.changes)
+        } else if mayHaveChanged, let savedConnectionID {
+            // What was committed is there, and to read once too often does no harm.
+            connections?.reread(savedConnectionID, read.changes)
+        }
         await tellOfChanges(connection, driver)
         if isDone, self.connection != nil, let key = connectedTo { readNames(driver, key: key) }
         if let savedConnectionID {
-            onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
+            onRan?(savedConnectionID, reportedDatabase ?? nil, read.qualifiers, schema)
         }
+        // The results are shown since long before this after a large script: another may have been picked.
+        if self.connection != nil, !Task.isCancelled { await seeWhetherEditable(connection) }
     }
 
     /// Has the panel read again what the session changed, once that is
@@ -1173,6 +1226,7 @@ final class QueryPane: NSObject, Pane {
     }
 
     func cancel() {
+        if isReading { return stopReading() }
         // A plan's connection takes a stop only while a statement runs on
         // it; its task takes one at any time.
         if isPlanning { return running?.cancel() ?? () }
@@ -1263,6 +1317,11 @@ final class QueryPane: NSObject, Pane {
         runLine = nil
         showPickedRows()
         sayResults()
+        askAboutPicked()
+    }
+
+    /// Whether the rows of the picked result can be changed, unless that is known or something runs.
+    private func askAboutPicked() {
         guard running == nil, rowStates[pickedIndex] == nil, pickedResult?.columns.isEmpty == false else { return }
         guard let connection, connectedTo == rowsKey else { return setRows(.readOnly(Self.isOld)) }
         idleClose?.cancel()
@@ -1675,6 +1734,7 @@ final class QueryPane: NSObject, Pane {
 
     /// `leadsToMessages` for a line about what they are of: a click on any other would only lose it.
     private func show(_ parts: [QueryText.Part], leadsToMessages: Bool) {
+        line = (parts, leadsToMessages)
         footer.show(parts)
         footer.onClick = leadsToMessages && hasBoth && viewSwitch.selectedSegment == 0 ? { [weak self] in self?.openMessages() } : nil
         relayoutBottom()
@@ -1706,11 +1766,38 @@ final class QueryPane: NSObject, Pane {
         if !isRunning { waiting = nil }
     }
 
-    /// Has the status bar say what the run waits on now, counted from now.
-    /// The line under the grid says nothing until there is a result.
+    /// Has the status bar and the line under the grid say what the run waits on now, counted from now.
     private func wait(for label: String) {
         waiting = (label, ContinuousClock.now)
-        say("")
+        if spinner.isHidden { say("") }
+    }
+
+    /// Shows the wait in the line once it has lasted, and takes it away when it is over.
+    private func countWait(isNew: Bool) {
+        waitCount?.cancel()
+        guard waiting != nil else {
+            spinner.isTurning = false
+            // Not what was said since, such as what it came to.
+            if let saidWait, line.parts.map(\.text) == [saidWait] { say("") }
+            saidWait = nil
+            return
+        }
+        if isNew { waitStart = .now }
+        waitCount = Task { [weak self, waitStart] in
+            try? await Task.sleep(until: waitStart + Self.quietWait, clock: .continuous)
+            while !Task.isCancelled, let next = self?.sayWait() { try? await Task.sleep(until: next, clock: .continuous) }
+        }
+    }
+
+    /// Returns when it has another second to show.
+    private func sayWait() -> ContinuousClock.Instant? {
+        guard let waiting else { return nil }
+        let elapsed = ContinuousClock.now - waiting.since
+        spinner.isTurning = true
+        let text = elapsed < .seconds(1) ? waiting.label : "\(waiting.label) \(QueryText.waited(elapsed))"
+        saidWait = text
+        say(text)
+        return waiting.since + .seconds(elapsed.components.seconds + 1)
     }
 
     // MARK: Where it runs
@@ -2561,7 +2648,7 @@ final class QueryPane: NSObject, Pane {
             rowHeight: exportButton.fittingSize.height)
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
-        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [], spacing: 10)
+        let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [], spacing: 10)
 
         planOutline.scrollView.isHidden = true
         messages.scrollView.isHidden = true
@@ -3871,6 +3958,7 @@ extension QueryPane: SavedConnectionUser {
     /// Turned off in the Connections panel: stop, and close.
     @discardableResult
     func letGoOfConnection() -> Task<Void, Never>? {
+        if isReading { stopReading(isClosing: true) }
         guard connection != nil else {
             if isConnecting { stopConnecting() }
             return nil

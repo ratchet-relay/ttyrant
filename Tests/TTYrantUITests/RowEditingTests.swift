@@ -170,6 +170,8 @@ private struct RowServer: DatabaseDriver {
         var holds = false
         var holdsRun = false
         var holdsAnswer = false
+        /// Holds what a tab asks once the results of a run are shown.
+        var holdsEnd = false
         var asked = 0
         var asksLate = false
         var runAgainFailure: DatabaseError?
@@ -263,7 +265,10 @@ private struct RowServer: DatabaseDriver {
             }
         }
         nonisolated func cancel() {}
-        func isInTransaction() async -> Bool { server.state.withLock { $0.isInTransaction } }
+        func isInTransaction() async -> Bool {
+            while server.state.withLock({ $0.holdsEnd }) { try? await Task.sleep(for: .milliseconds(2)) }
+            return server.state.withLock { $0.isInTransaction }
+        }
         func databases() async throws -> [String] { ["app", "other"] }
         func currentSchema() async -> String? { nil }
         func catalog() async throws -> [CatalogNode] { [] }
@@ -756,6 +761,37 @@ private struct RowServer: DatabaseDriver {
         #expect(review.note.hasPrefix("The tab has a transaction open."))
         review.save()
         await wait { pane.footer.stringValue.hasPrefix("Saved 1 row in the open transaction") && !pane.isBusy }
+        finish()
+    }
+
+    /// The results are there before the run is over, and so is the menu of them.
+    @Test func aResultPickedAsARunEndsIsAskedAboutToo() async throws {
+        server.state.withLock { $0.holdsEnd = true }
+        (pane.keyView as? NSTextView)?.string = "select 1 from people;select 2 from people"
+        pane.runAll()
+        await wait { pane.grid.edits != nil }
+        #expect(pane.isBusy)
+        try pick(0)
+        #expect(pane.grid.edits == nil)
+        server.state.withLock { $0.holdsEnd = false }
+        await wait { !pane.isBusy }
+        #expect(pane.grid.edits != nil && server.state.withLock { $0.asked } == 2)
+        finish()
+    }
+
+    @Test func aResultPickedWhileNothingIsFoundToRunIsAskedAboutToo() async throws {
+        let editor = try #require(pane.keyView as? NSTextView)
+        for stops in [false, true] {
+            await run("select 1 from people;select 2 from people")
+            editor.string = stops ? "select 1" : " "
+            pane.run()
+            try pick(0)
+            #expect(pane.grid.edits == nil)
+            if stops { pane.cancel() }
+            await wait { !pane.isBusy }
+            #expect(pane.grid.edits != nil)
+        }
+        #expect(server.state.withLock { $0.runs.count } == 2)
         finish()
     }
 
