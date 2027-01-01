@@ -2989,6 +2989,35 @@ struct PostgresPlanTests {
         ] { #expect(column(other) == nil, "\(other)") }
     }
 
+    /// The planner divides the rows of a parallel scan by 2.4 for two workers, and not those of a scan that each process makes whole.
+    @Test func aScansRowsAreCountedForAllProcesses() throws {
+        func kept(workers: Int, isParallel: Bool) throws -> Double? {
+            try steps("""
+                {"Node Type": "Gather", "Workers Planned": \(workers), "Plans": [
+                  {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Parallel Aware": \(isParallel), "Relation Name": "big",
+                   "Plan Rows": 3870, "Filter": "(big.low = 7)"}]}
+                """)[1].condition?.rowsKept
+        }
+        #expect(abs(try #require(try kept(workers: 2, isParallel: true)) - 9288) < 0.01)
+        #expect(try kept(workers: 4, isParallel: true) == 15480)
+        #expect(try kept(workers: 2, isParallel: false) == 3870)
+    }
+
+    @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
+        try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
+            create table big (id int, low int);
+            insert into big select n, n % 22 from generate_series(1, 200000) n;
+            analyze big;
+            alter database plan_parallel set min_parallel_table_scan_size = 0;
+            alter database plan_parallel set parallel_setup_cost = 0;
+            """) { (_, looker) async throws in
+            let plan = try await looker.plan("select count(*) from big where low = 7", values: [])
+            let scan = try #require(all(plan.steps).first { $0.table == "big" })
+            #expect(scan.isPerProcess && abs((scan.condition?.rowsKept ?? 0) - 9091) < 1000)
+            #expect(await looker.advice(on: plan).count == 1)
+        }
+    }
+
     @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
         // In a database of its own: an index made concurrently waits for what other tests do in theirs, and that can wait for it.
         try await looking(in: "plan_advice", ofDatabase: "plan_advice", """
@@ -3015,6 +3044,11 @@ struct PostgresPlanTests {
             #expect(try await advice(#"select * from "Big" where customer = $1"#).count == 1)
             #expect(try await advice(#"select * from "Big" where customer >= $1 and customer < $2"#).isEmpty)
             #expect(try await advice(#"select * from "Big" where name = 'n7' collate "C""#).isEmpty)
+            // The plan does not show a collation that is on the column.
+            _ = try await writer.run(#"create view renamed as select id, name collate "C" as name from "Big""#, rowLimit: 1)
+            for sql in [#"select * from "Big" where name collate "C" = 'n7'"#, "select * from renamed where name = 'n7'"] {
+                #expect(try await advice(sql).isEmpty, "\(sql)")
+            }
             _ = try await writer.run(#"alter table "Big" add fresh int default 1"#, rowLimit: 1)
             #expect(try await advice(#"select * from "Big" where fresh = 1"#).isEmpty)
             // What it says works, and then there is nothing left to say.

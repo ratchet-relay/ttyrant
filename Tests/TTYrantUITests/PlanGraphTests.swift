@@ -175,6 +175,24 @@ import Testing
         }
     }
 
+    /// A part of the tag is above the step's box.
+    @Test func aClickAnywhereOnTheAdviceTagPicksItsStep() throws {
+        let pane = pane(), window = window(pane), view = pane.graphView
+        #expect(view.adviceFrame(2) == nil)
+        pane.show(Self.plan, advice: [2: PlanAdvice(reason: "Why.", sql: "create index")])
+        pane.layoutSubtreeIfNeeded()
+        let tag = try #require(view.adviceFrame(2)), box = try #require(view.graph.frames[2])
+        #expect(tag.minY < box.minY)
+        for y in stride(from: tag.minY + 1, to: tag.maxY, by: 2) {
+            view.select(nil)
+            let point = view.convert(NSPoint(x: tag.midX, y: y), to: nil)
+            try #require(window.contentView?.hitTest(point) === view)
+            view.mouseDown(with: try event(.leftMouseDown, at: point))
+            view.mouseUp(with: try event(.leftMouseUp, at: point))
+            #expect(view.selected == 2, "\(y - tag.minY)")
+        }
+    }
+
     /// The first click must not move the graph, or the second one lands on another step.
     @Test(arguments: [1100, 1400, 1800] as [CGFloat]) func aDoubleClickOnAStepWithNothingInsideFoldsNoOther(width: CGFloat) async throws {
         let pane = pane(QueryPlan(steps: [.init(.sort, name: "Sort", ownCost: 1, steps: [.init(.aggregate, name: "Aggregate", ownCost: 1, steps: [

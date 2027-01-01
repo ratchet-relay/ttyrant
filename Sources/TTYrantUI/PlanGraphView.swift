@@ -171,7 +171,7 @@ final class PlanGraphView: NSView {
             bar.size.width = share > 0 ? max((track.width * share).rounded(), 2) : 0
             fill(bar, heat ?? textColor.withAlphaComponent(0.8))
         }
-        if node.advice != nil { drawAdviceMark(on: frame) }
+        if let mark = adviceFrame(id) { drawAdviceMark(in: mark) }
         if let fold = foldFrame(id) { drawFold(id, in: fold) }
     }
 
@@ -187,21 +187,26 @@ final class PlanGraphView: NSView {
             .draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
-    /// On the top edge of a step that there is advice on.
-    private func drawAdviceMark(on frame: NSRect) {
+    private static let adviceMark = "Advice" as NSString
+    private static let adviceFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+
+    /// On the top edge of a step that there is advice on, and partly above it.
+    func adviceFrame(_ id: Int) -> NSRect? {
+        guard let frame = graph.frames[id], graph.nodes[id].advice != nil else { return nil }
+        let width = Self.adviceMark.size(withAttributes: [.font: Self.adviceFont]).width + 14
+        return NSRect(x: frame.maxX - width - 12, y: frame.minY - 7, width: width, height: 16)
+    }
+
+    private func drawAdviceMark(in rect: NSRect) {
         let color = NSColor.part(.accent, on: .center)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: color,
-        ]
-        let text = "Advice" as NSString
-        let size = text.size(withAttributes: attributes)
-        let rect = NSRect(x: frame.maxX - size.width - 26, y: frame.minY - 7, width: size.width + 14, height: 16)
+        let attributes: [NSAttributedString.Key: Any] = [.font: Self.adviceFont, .foregroundColor: color]
+        let size = Self.adviceMark.size(withAttributes: attributes)
         let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
         background.withAlphaComponent(1).setFill()
         shape.fill()
         color.setStroke()
         shape.stroke()
-        text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attributes)
+        Self.adviceMark.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attributes)
     }
 
     /// On the edge that the rows come in by: folds what is inside a step, and
@@ -234,7 +239,7 @@ final class PlanGraphView: NSView {
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         if let id = graph.frames.keys.first(where: { foldFrame($0)?.insetBy(dx: -3, dy: -3).contains(point) == true }) { return toggle(id) }
-        guard let id = graph.node(at: point) else {
+        guard let id = graph.node(at: point) ?? graph.frames.keys.first(where: { adviceFrame($0)?.contains(point) == true }) else {
             dragStart = enclosingScrollView.map { (event.locationInWindow, $0.contentView.bounds.origin) }
             return
         }

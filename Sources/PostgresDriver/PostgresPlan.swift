@@ -241,7 +241,7 @@ extension PostgresConnection {
         if isMadeForNulls { _ = try runBlocking("begin read only" + limitSettings, rowLimit: 1, isCancelable: false) }
         var server = whatPlansLeaveOut
         server.parameters = parameters
-        let steps = try PostgresPlan.steps(fromJSON: text ?? "", asking: server)
+        let steps = PostgresPlan.leavingOutCollations(try PostgresPlan.steps(fromJSON: text ?? "", asking: server), in: sql)
         guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
     }
@@ -435,7 +435,7 @@ enum PostgresPlan {
         guard node.type == "Seq Scan", let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
             let column = column(in: filter)
         else { return nil }
-        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isPerProcess ? node.processes : 1),
+        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1),
             isRange: column.isRange)
     }
 
@@ -461,6 +461,22 @@ enum PostgresPlan {
         }
     }
 
+    /// The steps without the conditions that may be compared under another
+    /// collation than the column's, as no index in the column's serves those.
+    /// A plan does not show one that is on a `varchar` column, and the
+    /// statement does not where a view has it.
+    static func leavingOutCollations(_ steps: [QueryPlan.Step], in sql: String) -> [QueryPlan.Step] {
+        let sql = sql.lowercased(), hasCollation = sql.contains("collate")
+        func checked(_ step: QueryPlan.Step) -> QueryPlan.Step {
+            var step = step
+            let isNamed = step.table.map { sql.contains($0.lowercased()) } ?? false
+            if hasCollation || (step.condition?.comparison == .text && !isNamed) { step.condition = nil }
+            step.steps = step.steps.map(checked)
+            return step
+        }
+        return steps.map(checked)
+    }
+
     /// A step as the server has it, and what is worked out for it.
     private final class Node {
         let json: [String: Any]
@@ -479,11 +495,14 @@ enum PostgresPlan {
         var reads: Double { max(timesRead ?? runs, runs) }
         var timesRead: Double?
         var isPerProcess = false
-        /// How many processes run it, by the step that gathers their rows.
+        /// Whether the processes that run it divide its rows. Without that, each reads them all.
+        var isParallel: Bool { isPerProcess && (json["Parallel Aware"] as? Bool) == true }
+        /// What the planner divides the rows of a parallel step by. The
+        /// process that gathers them has less time for it the more the others give.
         var processes: Double {
             var above = parent
             while let node = above {
-                if let workers = node.number("Workers Planned") { return workers + 1 }
+                if let workers = node.number("Workers Planned") { return workers + max(0, 1 - 0.3 * workers) }
                 above = node.parent
             }
             return 1
