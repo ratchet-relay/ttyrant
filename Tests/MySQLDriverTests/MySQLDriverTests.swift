@@ -2509,6 +2509,40 @@ struct MySQLPlanTests {
         }
     }
 
+    @Test func aConditionOnOneColumnIsUnderstood() {
+        func column(_ condition: String) -> String? { MySQLPlan.column(in: condition).map { "\($0.name) \($0.as)" } }
+        #expect(column("(`shop`.`o`.`id` = 5)") == "id number")
+        #expect(column("(`o`.`a``b` = 'it\\'s')") == "a`b text")
+        #expect(column("((`o`.`at` >= TIMESTAMP'2026-01-01 00:00:00') and (`o`.`at` < TIMESTAMP'2026-02-01 00:00:00'))") == "at itself")
+        for other in ["(`o`.`a` = `o`.`b`)", "(lower(`o`.`a`) = 'x')", "((`o`.`a` = 1) and (`o`.`b` = 2))", "(`o`.`a` <> 1)"] {
+            #expect(column(other) == nil, "\(other)")
+        }
+    }
+
+    @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
+        try await looking(in: "plan_advice", [
+            "create table big (id int primary key, customer int, name varchar(20), note text) stats_sample_pages = 1000",
+            """
+            insert into big select n, n % 5000, concat('n', n), 'x' from
+                (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 + f.d * 10000 n from digits a, digits b, digits c, digits e, digits f where f.d < 4) m
+            """, "analyze table big",
+        ]) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            let found = try await advice("select * from big b where b.customer = 7")
+            #expect(found.map(\.sql) == ["CREATE INDEX `big_customer_idx` ON `big` (`customer`);"])
+            #expect(found.first?.reason.contains("only guesses") == true)
+            #expect(try await advice("select * from big where name = 'n7'").count == 1)
+            // A text compared with a number, a long text, and a range it guesses a third of the rows for.
+            for sql in ["name = 7", "note = 'x'", "customer > 7", "id = 7", "customer + 0 = 7"] {
+                #expect(try await advice("select * from big where \(sql)").isEmpty, "\(sql)")
+            }
+            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            #expect(try await advice("select * from big b where b.customer = 7").isEmpty)
+        }
+    }
+
     @Test func parametersTakeTheirSampleValues() async throws {
         try await looking(in: "plan_params") { (_, looker) async throws in
             let sql = "select * from orders where customer = ? and id > ? limit ?"

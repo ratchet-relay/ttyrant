@@ -25,6 +25,12 @@ final class PlanPane: NSView {
     private let strip: ToolbarStrip
     private let detailScroll = NSScrollView()
     let detailText = NSTextView()
+    /// What can be done with the SQL of the advice on the step picked.
+    let copyButton = NSButton(title: "Copy SQL", target: nil, action: nil)
+    let openButton = NSButton(title: "Open in Query Tab", target: nil, action: nil)
+    private let pasteboard: NSPasteboard
+    /// Opens the SQL of advice in a tab, where it does not run by itself.
+    var onOpenSQL: ((String) -> Void)?
     private let defaults: UserDefaults?
     /// Until the user zooms, scrolls, folds or picks a step, the graph is fitted to the pane.
     private var followsSize = true
@@ -35,7 +41,8 @@ final class PlanPane: NSView {
     private var textColor = NSColor.textColor
     private var background = NSColor.textBackgroundColor
 
-    init(defaults: UserDefaults? = .standard) {
+    init(defaults: UserDefaults? = .standard, pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
         self.defaults = defaults
         strip = ToolbarStrip(
             RowView(leading: [modeSwitch], flexible: costliest, trailing: [zoomOutButton, zoomInButton, fitButton], spacing: 6),
@@ -96,7 +103,13 @@ final class PlanPane: NSView {
         detailScroll.autohidesScrollers = true
         detailScroll.borderType = .noBorder
         detailScroll.isHidden = true
-        for view in [strip, graphScroll, detailScroll, outline.scrollView] { addSubview(view) }
+        for (button, action) in [(copyButton, #selector(copySQL)), (openButton, #selector(openSQL))] {
+            button.controlSize = .small
+            button.bezelStyle = .rounded
+            button.target = self
+            button.action = action
+        }
+        for view in [strip, graphScroll, detailScroll, copyButton, openButton, outline.scrollView] { addSubview(view) }
         placeMode()
     }
 
@@ -122,11 +135,11 @@ final class PlanPane: NSView {
         needsLayout = true
     }
 
-    func show(_ plan: QueryPlan?) {
+    func show(_ plan: QueryPlan?, advice: [Int: PlanAdvice] = [:]) {
         opening?.cancel()
         opening = nil
-        let graph = PlanGraph(plan ?? QueryPlan(steps: []))
-        outline.show(plan)
+        let graph = PlanGraph(plan ?? QueryPlan(steps: []), advice: advice)
+        outline.show(plan, advice: advice)
         graphView.show(graph)
         costliest.show(graph)
         describe(nil)
@@ -189,11 +202,24 @@ final class PlanPane: NSView {
     private func describe(_ id: Int?) {
         detailScroll.isHidden = id == nil || mode != .graph
         needsDisplay = true
+        needsLayout = true
         guard let id else { return detailText.string = "" }
         let node = graphView.graph.nodes[id]
         detailText.textStorage?.setAttributedString(
             PlanText.description(of: node, font: font, color: textColor))
         detailText.scroll(.zero)
+    }
+
+    private var pickedAdvice: PlanAdvice? { graphView.selected.flatMap { graphView.graph.nodes[$0].advice } }
+
+    @objc private func copySQL() {
+        guard let sql = pickedAdvice?.sql else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(sql, forType: .string)
+    }
+
+    @objc private func openSQL() {
+        if let sql = pickedAdvice?.sql { onOpenSQL?(sql) }
     }
 
     // MARK: Zoom
@@ -243,7 +269,14 @@ final class PlanPane: NSView {
         let detail = detailScroll.isHidden ? 0 : min(300, (bounds.width * 0.45).rounded())
         // A line between them.
         graphScroll.frame = NSRect(x: 0, y: top, width: max(rest.width - detail - (detail > 0 ? 1 : 0), 0), height: rest.height)
-        detailScroll.frame = NSRect(x: bounds.width - detail, y: top, width: detail, height: rest.height)
+        let hasAdvice = detail > 0 && pickedAdvice != nil
+        for button in [copyButton, openButton] { button.isHidden = !hasAdvice }
+        let copySize = copyButton.fittingSize, openSize = openButton.fittingSize
+        let actions = hasAdvice ? copySize.height + 16 : 0
+        let left = bounds.width - detail
+        detailScroll.frame = NSRect(x: left, y: top, width: detail, height: max(rest.height - actions, 0))
+        copyButton.frame = NSRect(origin: NSPoint(x: left + 12, y: bounds.height - actions + 8), size: copySize)
+        openButton.frame = NSRect(origin: NSPoint(x: copyButton.frame.maxX + 8, y: copyButton.frame.minY), size: openSize)
         if followsSize, graphScroll.frame.size != fittedSize { fit() }
     }
 
@@ -252,7 +285,7 @@ final class PlanPane: NSView {
         bounds.fill()
         guard !detailScroll.isHidden else { return }
         NSColor.separatorColor.setFill()
-        NSRect(x: detailScroll.frame.minX - 1, y: detailScroll.frame.minY, width: 1, height: detailScroll.frame.height).fill(using: .sourceOver)
+        NSRect(x: detailScroll.frame.minX - 1, y: detailScroll.frame.minY, width: 1, height: bounds.height - detailScroll.frame.minY).fill(using: .sourceOver)
     }
 }
 

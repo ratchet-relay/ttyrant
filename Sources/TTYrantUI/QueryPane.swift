@@ -812,10 +812,12 @@ final class QueryPane: NSObject, Pane {
             try Task.checkCancellation()
             let opened = try await driver.open(try await connectionSettings(driver, target))
             let plan: QueryPlan
+            let advice: [Int: PlanAdvice]
             do {
                 try await opened.restrict(to: ReadLimits())
                 if driver.hasSchemas, !schemas.isEmpty { try await opened.setSchemas(schemas) }
                 plan = try await opened.plan(sql, values: [])
+                advice = await opened.advice(on: plan)
             } catch {
                 await opened.close()
                 throw error
@@ -823,7 +825,7 @@ final class QueryPane: NSObject, Pane {
             await opened.close()
             try Task.checkCancellation()
             waiting = nil
-            show(plan)
+            show(plan, advice)
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
                 note(plan, unseen: unseen)
@@ -866,10 +868,10 @@ final class QueryPane: NSObject, Pane {
         return last
     }
 
-    private func show(_ plan: QueryPlan) {
+    private func show(_ plan: QueryPlan, _ advice: [Int: PlanAdvice]) {
         results = []
         rowStates = [:]
-        showPlan(plan)
+        showPlan(plan, advice)
         note(plan, unseen: nil)
         showPickedRows()
     }
@@ -883,8 +885,8 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// Puts a plan in the grid's place, or the results back for nil.
-    private func showPlan(_ plan: QueryPlan?) {
-        planPane.show(plan)
+    private func showPlan(_ plan: QueryPlan?, _ advice: [Int: PlanAdvice] = [:]) {
+        planPane.show(plan, advice: advice)
         hasPlan = plan != nil
         placeResults()
     }

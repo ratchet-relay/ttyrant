@@ -2975,6 +2975,46 @@ struct PostgresPlanTests {
         #expect(try plan(true) == [false, false, false, false, false])
     }
 
+    @Test func aConditionOnOneColumnIsUnderstood() {
+        func column(_ filter: String) -> String? { PostgresPlan.column(in: filter).map { "\($0.name) \($0.as)" } }
+        #expect(column("(o.customer_id = 31380)") == "customer_id itself")
+        #expect(column(#"("Order"."customer ""Id""" = $1)"#) == #"customer "Id" itself"#)
+        #expect(column("((o.status)::text = 'it''s) AND (x'::text)") == "status text")
+        #expect(column("((o.at >= '2026-01-01 00:00:00-06'::timestamp with time zone) AND (o.at < '2026-02-01'::date))") == "at itself")
+        for other in [
+            "(o.a = o.b)", "(lower(o.a) = 'x'::text)", "((o.a = 1) AND (o.b = 2))", "((o.a = 1) OR (o.a = 2))", "(o.a <> 1)",
+            "((o.a)::numeric = 1.5)", "(o.a ~~ 'x%'::text)", "(o.a = (InitPlan 1).col1)", "((o.a = 1) AND (o.a = o.b))", "(o.a IS NULL)",
+        ] { #expect(column(other) == nil, "\(other)") }
+    }
+
+    @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
+        try await looking(in: "plan_advice", """
+            create table "Big" (id int primary key, customer int, kind int, name varchar(20), place point);
+            insert into "Big" select n, n % 5000, n % 3, 'n' || n from generate_series(1, 60000) n;
+            create table parts (id int, customer int) partition by range (id);
+            create table parts_1 partition of parts for values from (0) to (100000);
+            insert into parts select n, n % 5000 from generate_series(1, 60000) n;
+            analyze "Big"; analyze parts;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            let found = try await advice(#"select * from "Big" b where b.customer = 7 order by id"#)
+            #expect(found.map(\.sql) == [#"CREATE INDEX ON plan_advice."Big" (customer);"#])
+            #expect(found.first?.reason.contains("60,000") == true)
+            #expect(try await advice(#"select * from "Big" where name = 'n7'"#).map(\.sql) == [#"CREATE INDEX ON plan_advice."Big" (name);"#])
+            for sql in [
+                #"select * from "Big" where kind = 1"#, #"select * from "Big" where customer + 0 = 7"#, "select * from parts where customer = 7",
+                #"select * from "Big" where id = 7"#, #"select * from "Big" where customer::text = '7'"#,
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What it says works, and then there is nothing left to say.
+            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])
+            #expect(all(plan.steps).contains { $0.index == "Big_customer_idx" })
+            #expect(await looker.advice(on: plan).isEmpty)
+        }
+    }
+
     @Test func theServersOwnCostsAddUp() async throws {
         try await looking(in: "plan_own", orders) { (_, looker) async throws in
             for sql in [

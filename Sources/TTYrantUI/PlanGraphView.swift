@@ -171,6 +171,7 @@ final class PlanGraphView: NSView {
             bar.size.width = share > 0 ? max((track.width * share).rounded(), 2) : 0
             fill(bar, heat ?? textColor.withAlphaComponent(0.8))
         }
+        if node.advice != nil { drawAdviceMark(on: frame) }
         if let fold = foldFrame(id) { drawFold(id, in: fold) }
     }
 
@@ -184,6 +185,23 @@ final class PlanGraphView: NSView {
         style.lineBreakMode = .byTruncatingTail
         NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
             .draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    /// On the top edge of a step that there is advice on.
+    private func drawAdviceMark(on frame: NSRect) {
+        let color = NSColor.part(.accent, on: .center)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: color,
+        ]
+        let text = "Advice" as NSString
+        let size = text.size(withAttributes: attributes)
+        let rect = NSRect(x: frame.maxX - size.width - 26, y: frame.minY - 7, width: size.width + 14, height: 16)
+        let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
+        background.withAlphaComponent(1).setFill()
+        shape.fill()
+        color.setStroke()
+        shape.stroke()
+        text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attributes)
     }
 
     /// On the edge that the rows come in by: folds what is inside a step, and
@@ -274,7 +292,8 @@ final class PlanGraphView: NSView {
             let element = PlanGraphElement(press: { [weak self] in self?.select(id) }, frame: { [weak self] in self?.screenFrame(id) ?? .zero })
             element.setAccessibilityParent(self)
             element.setAccessibilityRole(.button)
-            element.setAccessibilityLabel(PlanText.spoken(graph.nodes[id].step, share: graph.shownShare(id)))
+            element.setAccessibilityLabel(PlanText.spoken(
+                graph.nodes[id].step, share: graph.shownShare(id), hasAdvice: graph.nodes[id].advice != nil))
             element.setAccessibilitySelected(id == selected)
             return element
         }

@@ -86,6 +86,34 @@ extension MySQLConnection {
         }
     }
 
+    /// A text that is compared with a number is read as one, row by row, and
+    /// no index serves that. A long text can only have a part of it indexed.
+    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> String? {
+        try await reading {
+            try self.checkIsRestricted()
+            let numbers = "'tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'year'"
+            let times = "'date', 'datetime', 'timestamp', 'time'"
+            let types =
+                switch condition.comparison {
+                case .number: numbers
+                case .itself: times
+                case .text: "'char', 'varchar', 'enum', " + times
+                }
+            let found = try self.records(
+                """
+                SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME
+                FROM information_schema.COLUMNS c JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
+                WHERE c.TABLE_SCHEMA = \(table.schema.map(Self.literal) ?? "DATABASE()") AND c.TABLE_NAME = \(Self.literal(table.name))
+                  AND c.COLUMN_NAME = \(Self.literal(condition.column)) AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'
+                  AND c.TABLE_SCHEMA NOT IN ('mysql', 'sys') AND c.DATA_TYPE IN (\(types)) AND COALESCE(c.CHARACTER_OCTET_LENGTH, 0) <= 767
+                """)
+            guard let record = found.first, let column = record["NAME"] else { return nil }
+            let place = table.schema.map { Self.quoted($0) + "." } ?? ""
+            let name = String("\(table.name)_\(column)".prefix(60)) + "_idx"
+            return "CREATE INDEX \(Self.quoted(name)) ON \(place)\(Self.quoted(table.name)) (\(Self.quoted(column)));"
+        }
+    }
+
     // MARK: The list of tables
 
     /// The schema is the database here, so there is none to name.
@@ -237,6 +265,17 @@ enum MySQLPlan {
         var names = names
         names.keepOwnNames(in: tableNames(in: .object(block)))
         return Reader(names: names, selects: selects).parts(of: "query_block", .object(block), Reader.Around()).all
+    }
+
+    /// The column in "(`shop`.`o`.`id` = 5)", or in two such with `and` between them.
+    static func column(in condition: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison)? {
+        let pattern =
+            /\((?:`(?:[^`]|``)+`\.){0,2}`(?<name>(?:[^`]|``)+)` (?:=|<|>|<=|>=) (?:(?<number>-?[0-9.]+(?:e[+-]?[0-9]+)?)|(?<time>DATE|TIME|TIMESTAMP)?'(?:[^'\\]|\\.|'')*')\)/
+        return QueryPlan.Step.Condition.column(in: condition, and: " and ") { text in
+            guard let match = text.prefixMatch(of: pattern) else { return nil }
+            let kind: QueryPlan.Step.Condition.Comparison = match.number != nil ? .number : match.time != nil ? .itself : .text
+            return (match.name.replacingOccurrences(of: "``", with: "`"), kind, match.range.upperBound)
+        }
     }
 
     private static func tableNames(in value: PlanJSON) -> [String] {
@@ -476,7 +515,16 @@ enum MySQLPlan {
                 rowCount: examined.map { $0 * (node["filtered"]?.double ?? 100) / 100 },
                 timesRun: around.timesRun, ownCost: around.inAll(MySQLPlan.ownCost(of: node)),
                 totalRows: around.inAll(node["rows_produced_per_join"]?.double),
-                details: details, steps: children(of: node, around).all)
+                details: details, condition: access == "ALL" && table != nil ? condition(node, examined) : nil,
+                steps: children(of: node, around).all)
+        }
+
+        /// Without an index or a histogram the server takes a tenth of the rows to have any one value.
+        private func condition(_ node: PlanJSON.Object, _ examined: Double?) -> QueryPlan.Step.Condition? {
+            guard let text = node["attached_condition"]?.string, let examined, let filtered = node["filtered"]?.double,
+                let column = MySQLPlan.column(in: text)
+            else { return nil }
+            return .init(column: column.name, comparison: column.as, rowsKept: examined * filtered / 100, isGuess: filtered == 10)
         }
 
         /// What it says itself, and not what is said inside it.

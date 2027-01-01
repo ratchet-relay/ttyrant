@@ -46,6 +46,49 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// What a step that reads a table tests each row for, where that is
+        /// one column compared with fixed values and nothing else. It holds no such value.
+        public struct Condition: Codable, Equatable, Sendable {
+            /// What the column is compared as.
+            public enum Comparison: String, Codable, Equatable, Sendable {
+                case itself, text, number
+            }
+
+            public var column: String
+            public var comparison: Comparison
+            /// About how many of the table's rows pass each time it runs, for all processes.
+            public var rowsKept: Double
+            /// Whether the server knows nothing of the column's values, and `rowsKept` is a fixed part of the table.
+            public var isGuess: Bool
+
+            public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isGuess: Bool = false) {
+                self.column = column
+                self.comparison = comparison
+                self.rowsKept = rowsKept
+                self.isGuess = isGuess
+            }
+
+            /// The column that a condition compares, read by what matches one
+            /// comparison. Nil where any part of it is something else, or of another column.
+            public static func column(
+                in text: String, and: String, _ comparison: (Substring) -> (column: String, as: Comparison, end: String.Index)?
+            ) -> (name: String, as: Comparison)? {
+                if let only = comparison(text[...]), only.end == text.endIndex { return (only.column, only.as) }
+                guard text.hasPrefix("("), text.hasSuffix(")") else { return nil }
+                var rest = text.dropFirst().dropLast()
+                var found: (name: String, as: Comparison)?
+                while let next = comparison(rest) {
+                    guard found == nil || found! == (next.column, next.as) else { return nil }
+                    found = (next.column, next.as)
+                    rest = rest[next.end...]
+                    if rest.isEmpty { return found }
+                    guard rest.hasPrefix(and) else { return nil }
+                    rest = rest.dropFirst(and.count)
+                }
+                return nil
+            }
+        }
+
         public var role: Role
         /// What the server calls it, such as `Bitmap Heap Scan`.
         public var name: String
@@ -74,13 +117,16 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// those of one of them.
         public var isPerProcess: Bool
         public var details: [Detail]
+        /// Nil also where the driver does not understand the condition.
+        public var condition: Condition?
         /// The steps it takes its rows from.
         public var steps: [Step]
 
         public init(
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
-            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [], steps: [Step] = []
+            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
+            condition: Condition? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -94,6 +140,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.totalRows = totalRows
             self.isPerProcess = isPerProcess
             self.details = details
+            self.condition = condition
             self.steps = steps
         }
     }

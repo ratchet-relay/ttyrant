@@ -104,6 +104,31 @@ import Testing
         #expect(pane.graphView.graph.nodes.isEmpty)
     }
 
+    @Test func adviceIsWithItsStep() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let pane = PlanPane(defaults: nil, pasteboard: pasteboard)
+        pane.frame = NSRect(x: 0, y: 0, width: 1100, height: 400)
+        pane.apply(font: .systemFont(ofSize: 12), text: .white, background: .black, fill: .darkGray)
+        let sql = "CREATE INDEX ON public.orders (total);"
+        pane.show(Self.plan, advice: [2: PlanAdvice(reason: "An index may help.", sql: sql)])
+        pane.layoutSubtreeIfNeeded()
+        var opened: [String] = []
+        pane.onOpenSQL = { opened.append($0) }
+        #expect(pane.copyButton.isHidden)
+        pane.go(to: 2)
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.detailText.string.hasPrefix("Advice\nAn index may help.\n\(sql)\n"))
+        #expect(!pane.copyButton.isHidden && pane.bounds.contains(pane.openButton.frame))
+        for button in [pane.copyButton, pane.openButton] { _ = button.sendAction(button.action, to: button.target) }
+        #expect(pasteboard.string(forType: .string) == sql && opened == [sql])
+        pane.go(to: 1)
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.copyButton.isHidden && !pane.detailText.string.contains("Advice"))
+        let lines = PlanLine.lines(of: Self.plan, advice: [2: PlanAdvice(reason: "Why.", sql: sql)])
+        #expect(lines[0].lines[0].lines[1].lines.first?.content == .detail(.init("Advice", "Why. \(sql)")))
+    }
+
     @Test func aSmallPlanIsFittedAndALargeOneStaysReadable() throws {
         #expect(pane(width: 1000).graphScroll.magnification < 1)
         let many = QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: (0..<300).map {

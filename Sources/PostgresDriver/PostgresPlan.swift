@@ -246,6 +246,35 @@ extension PostgresConnection {
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
     }
 
+    /// For a plain table's own column of a type that has an order, as an
+    /// index needs. A `varchar` is compared as text, and its index serves
+    /// that; a number compared as text has no use for one.
+    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> String? {
+        try await reading {
+            try self.checkIsRestricted()
+            let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
+            let found = try self.withFullNames(find: {}) {
+                try self.rows(
+                    """
+                    select n.nspname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                        join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                        join pg_type t on t.oid = a.atttypid
+                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
+                      and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
+                      and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
+                            (t.typtype = 'e' or t.typname = 'varchar' or exists (
+                                select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
+                                where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
+                            """)
+                    """)
+            }
+            guard let schema = found.first?.first ?? nil else { return nil }
+            let name = { SQLDialect.postgres.identifier($0) }
+            // The server names it, as a name must be free in the whole schema.
+            return "CREATE INDEX ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));"
+        }
+    }
+
     /// Without an answer, a plan is read by what it says alone. One that the
     /// user stops ends the reading of the plan too.
     var whatPlansLeaveOut: PostgresPlan.Server {
@@ -390,7 +419,27 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            steps: node.children.map(step))
+            condition: condition(of: node), steps: node.children.map(step))
+    }
+
+    /// Not for a partition: an index belongs on the table it is a part of.
+    private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
+        guard node.type == "Seq Scan", let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
+            let column = column(in: filter)
+        else { return nil }
+        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isPerProcess ? node.processes : 1))
+    }
+
+    /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.
+    static func column(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison)? {
+        // A name, then `::text` where a `varchar` is compared as one, and a number, a text with its type, or a parameter.
+        let pattern =
+            /\((?<cast>\()?(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?<text>\)::text)? (?:=|<|>|<=|>=) (?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::[\p{L}\p{N}_ ."]+(?:\([0-9,]+\))?(?: with(?:out)? time zone)?|\$[0-9]+)\)/
+        return QueryPlan.Step.Condition.column(in: filter, and: " AND ") { text in
+            guard let match = text.prefixMatch(of: pattern), (match.cast == nil) == (match.text == nil) else { return nil }
+            let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
+            return name.map { ($0, match.text == nil ? .itself : .text, match.range.upperBound) }
+        }
     }
 
     /// A step as the server has it, and what is worked out for it.
@@ -411,6 +460,15 @@ enum PostgresPlan {
         var reads: Double { max(timesRead ?? runs, runs) }
         var timesRead: Double?
         var isPerProcess = false
+        /// How many processes run it, by the step that gathers their rows.
+        var processes: Double {
+            var above = parent
+            while let node = above {
+                if let workers = node.number("Workers Planned") { return workers + 1 }
+                above = node.parent
+            }
+            return 1
+        }
         /// A version before 14 lists two plans for one subquery, and this is the one that is not run.
         var isLeftOut = false
         /// Whether the step above it may read its rows again from the start, or from a mark, and told it so.

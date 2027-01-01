@@ -23,15 +23,16 @@ final class PlanLine {
     }
 
     /// The lines of a plan, outermost steps first.
-    static func lines(of plan: QueryPlan) -> [PlanLine] {
-        let graph = PlanGraph(plan)
+    static func lines(of plan: QueryPlan, advice: [Int: PlanAdvice] = [:]) -> [PlanLine] {
+        let graph = PlanGraph(plan, advice: advice)
         return graph.nodes.filter { $0.parent == nil }.map { line($0, in: graph) }
     }
 
     private static func line(_ node: PlanGraph.Node, in graph: PlanGraph) -> PlanLine {
         PlanLine(
             .step(node.step),
-            lines: node.step.details.map { PlanLine(.detail($0)) } + node.children.map { line(graph.nodes[$0], in: graph) },
+            lines: [PlanText.advice(node)].compactMap { $0 }.map { PlanLine(.detail($0)) }
+                + node.step.details.map { PlanLine(.detail($0)) } + node.children.map { line(graph.nodes[$0], in: graph) },
             share: node.share)
     }
 }
@@ -81,10 +82,15 @@ enum PlanText {
         return count + (count == "~1" ? " row" : " rows") + (runs.map { " × \($0) runs" } ?? "") + (step.isPerProcess ? " per process" : "")
     }
 
+    /// What the tree says of a step that there is advice on.
+    static func advice(_ node: PlanGraph.Node) -> QueryPlan.Step.Detail? {
+        node.advice.map { .init("Advice", "\($0.reason) \($0.sql)") }
+    }
+
     /// A step as VoiceOver says it.
-    static func spoken(_ step: QueryPlan.Step, share: Double?) -> String {
+    static func spoken(_ step: QueryPlan.Step, share: Double?, hasAdvice: Bool = false) -> String {
         let cost = self.share(share)
-        return [step.name, place(of: step), cost.isEmpty ? "" : "\(cost) of the cost", flow(step)].filter { !$0.isEmpty }.joined(separator: ", ")
+        return [step.name, place(of: step), cost.isEmpty ? "" : "\(cost) of the cost", flow(step), hasAdvice ? "has advice" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// All that is known of a step, for the side of the graph.
@@ -105,6 +111,11 @@ enum PlanText {
             add(value, font, color, space: 8)
         }
         let perProcess = step.isPerProcess ? " per process" : ""
+        if let advice = node.advice {
+            add("Advice", bold, color, space: 4)
+            add(advice.reason, font, color, space: 6)
+            add(advice.sql, NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular), color, space: 16)
+        }
         add(step.name, bold, color, space: 8)
         add("Reads", fullPlace(of: step))
         add("Cost by itself", share(node.share))
@@ -231,7 +242,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
 
     /// Shows a plan with every step open, or nothing for nil.
-    func show(_ plan: QueryPlan?) { show(plan.map(PlanLine.lines) ?? []) }
+    func show(_ plan: QueryPlan?, advice: [Int: PlanAdvice] = [:]) { show(plan.map { PlanLine.lines(of: $0, advice: advice) } ?? []) }
 
     private func show(_ lines: [PlanLine]) {
         self.lines = lines

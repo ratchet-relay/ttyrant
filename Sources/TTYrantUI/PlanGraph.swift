@@ -17,6 +17,7 @@ struct PlanGraph {
         fileprivate(set) var branchShare: Double?
         /// How many steps are inside it, at any depth.
         fileprivate(set) var stepsInside = 0
+        fileprivate(set) var advice: PlanAdvice?
     }
 
     struct Metrics: Equatable {
@@ -35,8 +36,10 @@ struct PlanGraph {
     var metrics = Metrics() { didSet { if metrics != oldValue { place() } } }
     private var mostRows = 0.0
 
-    init(_ plan: QueryPlan = QueryPlan(steps: [])) {
+    /// `advice` is by the places of the steps, each before those inside it.
+    init(_ plan: QueryPlan = QueryPlan(steps: []), advice: [Int: PlanAdvice] = [:]) {
         for step in plan.steps { add(step, parent: nil, depth: 0) }
+        for id in nodes.indices { nodes[id].advice = advice[id] }
         var costs = nodes.map(\.step.ownCost)
         let whole = costs.reduce(0) { $0 + ($1 ?? 0) }
         func share(_ cost: Double?) -> Double? { cost.map { whole > 0 ? min(max($0 / whole, 0), 1) : 0 } }
