@@ -86,13 +86,17 @@ final class ReviewModel {
         turn.parts.flatMap { part in (part.files ?? []).map { (part, $0) } }
     }
 
-    /// The pane that holds the turn and the turn as it is there: told by its
-    /// session and start, as a new Claude numbers its turns from one again.
+    /// Whether this is the turn shown: told by its session and start, as a
+    /// new Claude numbers its turns from one again.
+    func isReview(of other: Agent.Turn) -> Bool {
+        other.sessionID == turn.sessionID && Self.isSame(other.started, turn.started)
+    }
+
+    /// The pane that holds the turn and the turn as it is there.
     private var held: (pane: String, turn: Agent.Turn)? {
         guard let store else { return nil }
         func find(_ agent: Agent) -> (String, Agent.Turn)? {
-            agent.turns.first { $0.sessionID == turn.sessionID && Self.isSame($0.started, turn.started) }
-                .map { (agent.paneID, $0) }
+            agent.turns.first(where: isReview(of:)).map { (agent.paneID, $0) }
         }
         return store.roster[agentPane].flatMap(find)
             ?? (turn.sessionID == nil ? nil : store.roster.agents.lazy.compactMap(find).first)

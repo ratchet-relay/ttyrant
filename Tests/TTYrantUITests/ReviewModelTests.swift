@@ -4,6 +4,11 @@ import Testing
 @testable import TTYrantKit
 @testable import TTYrantUI
 
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
 // One at a time: each draws a review, and all the UI tests share the main thread.
 @MainActor @Suite(.serialized) struct ReviewModelTests {
     private func wait(until done: () -> Bool) async throws {
@@ -998,5 +1003,44 @@ import Testing
 
         apply("q", "SessionEnd", "s")
         #expect(model.canResume)
+    }
+    /// A new Claude in a pane numbers its turns from one again.
+    @Test func aTurnOfANewSessionOpensItsOwnReview() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AgentStore(archive: dir)
+        let app = AppDelegate(connections: ConnectionStore(secrets: NoSecrets(), fileURL: nil), agents: store)
+        let window = TerminalWindowController(app: app)
+        defer { window.window?.close() }
+        window.newTab(directory: nil)
+        func apply(_ name: String, _ session: String, prompt: String? = nil) {
+            var event = AgentEvent(paneID: "p", name: name)
+            event.sessionID = session
+            event.prompt = prompt
+            event.reason = name == "SessionStart" ? "startup" : nil
+            store.apply(event)
+        }
+        func reviews() -> [ReviewPane] { window.panes.values.compactMap { $0 as? ReviewPane } }
+        func shown() -> String? {
+            (window.layout.selected.flatMap { window.panes[$0.activePane] } as? ReviewPane)?.model.turn.prompt
+        }
+
+        apply("SessionStart", "old")
+        apply("UserPromptSubmit", "old", prompt: "first")
+        window.openReview(of: "p", turn: 1, file: nil)
+        #expect(shown() == "first")
+        apply("SessionEnd", "old")
+        // The turn is gone from the agents: its number is all there is to go by.
+        window.openReview(of: "p", turn: 1, file: nil)
+        #expect(shown() == "first" && reviews().count == 1)
+
+        apply("SessionStart", "new")
+        apply("UserPromptSubmit", "new", prompt: "second")
+        #expect(store.roster["p"]?.turns.map(\.id) == [1])
+        window.openReview(of: "p", turn: 1, file: nil)
+        #expect(shown() == "second" && reviews().count == 2)
+        // Each turn's review is still opened once.
+        window.openReview(of: "p", turn: 1, file: nil)
+        #expect(shown() == "second" && reviews().count == 2)
     }
 }
