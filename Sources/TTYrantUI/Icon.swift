@@ -90,6 +90,7 @@ enum Icon: String, CaseIterable {
     case server = "media/server/solid"
     case serverCog = "media/server-cog/solid"
     case settings = "essential/settings/solid"
+    case sitemap = "development/sitemap/line"
     case sparkle = "ai/sparkles/line"
     case sparkleFilled = "ai/sparkles/solid"
     case stack = "essential/layers-2/line"
@@ -154,6 +155,13 @@ enum Icon: String, CaseIterable {
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.18, green: 0.66, blue: 0.78, alpha: 1)
             : NSColor(srgbRed: 0, green: 0.46, blue: 0.56, alpha: 1)
+    }
+
+    /// A purple, lighter on dark: the system's own is nearly pink.
+    static let violet = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.65, green: 0.49, blue: 0.98, alpha: 1)
+            : NSColor(srgbRed: 0.43, green: 0.22, blue: 0.85, alpha: 1)
     }
 
     @MainActor private static var templates: [String: NSImage] = [:]

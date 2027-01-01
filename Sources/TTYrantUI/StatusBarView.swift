@@ -22,7 +22,11 @@ final class StatusBarView: NSView {
     /// Where the text starts: level with the left side of the dock's panel,
     /// past the strip of panel buttons.
     static let leadingInset = DockAreaView.stripWidth
-    private static let trailingInset: CGFloat = 10
+    /// How far from the window's edge the text at the right end stops: level
+    /// with the right side of the pane above it.
+    var trailingInset = DockAreaView.stripWidth {
+        didSet { if trailingInset != oldValue { needsLayout = true } }
+    }
     private static let spacing: CGFloat = 16
     private static var textColor: NSColor { .part(.text, on: .border) }
     private static var folderColor: NSColor { .part(.accent, on: .border) }
@@ -234,6 +238,8 @@ final class StatusBarView: NSView {
     /// Where the query on show is connected, for the tests.
     var shownQuery: QueryStatus? { placeLabel.isHidden ? nil : query }
     var queryFrames: (place: NSRect, transaction: NSRect) { (placeLabel.frame, transactionLabel.frame) }
+    /// The items at the right end, for the tests.
+    var endFrames: (command: NSRect, agent: NSRect) { (commandLabel.frame, agentLabel.frame) }
     /// Where the path starts, for the tests.
     var pathFrame: NSRect { pathButton.frame }
 
@@ -243,7 +249,7 @@ final class StatusBarView: NSView {
     override func layout() {
         super.layout()
         var x = Self.leadingInset
-        var end = bounds.width - Self.trailingInset
+        var end = bounds.width - trailingInset
         // The agent keeps the right end, up to a third of the bar.
         if agentLabel.superview != nil, !agentLabel.isHidden {
             agentLabel.font = font

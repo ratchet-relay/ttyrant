@@ -184,6 +184,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             layout.docks[edge]?.upperShare = share
             showDocks()
         }
+        area.onRightInset = { [weak self] in self?.statusBar.trailingInset = $0 }
         content.addSubview(area)
         content.addSubview(statusBar)
         content.addSubview(tabBar)
@@ -899,13 +900,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// or brings forward the one already open on it. With a file, the review
     /// scrolls to that file's change.
     func openReview(of agentPane: String, turn id: Int, file: String?) {
-        let existing = panes.first { ($0.value as? ReviewPane).map { $0.model.agentPane == agentPane && $0.model.turnID == id } == true }
+        let agent = app?.agents.roster[agentPane]
+        let turn = agent?.turns.first { $0.id == id }
+        let existing = panes.first {
+            guard let model = ($0.value as? ReviewPane)?.model, model.agentPane == agentPane else { return false }
+            // A turn that is gone from the agents has only its number to go by.
+            return turn.map(model.isReview(of:)) ?? (model.turnID == id)
+        }
         let pane: ReviewPane
         if let (paneID, found) = existing.map({ ($0.key, $0.value as! ReviewPane) }), let tab = layout.tab(containing: paneID) {
             pane = found
             jump { layout.select(tab.id) }
         } else {
-            guard let agent = app?.agents.roster[agentPane], let turn = agent.turns.first(where: { $0.id == id }) else { return }
+            guard let agent, let turn else { return }
             let paneID = PaneID()
             pane = ReviewPane(
                 model: ReviewModel(agentPane: agentPane, turn: turn, agentTitle: agent.title, store: app?.agents),
@@ -1239,24 +1246,30 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// The active pane's command or query in the status bar, and the clock that counts it up.
+    /// The active pane's command or query in the status bar, and the clock that counts it up. While nothing runs there, a
+    /// query that does beside it, in the same tab: its own pane does not say so.
     private func showCommandStatus() {
         let query = activePane as? QueryPane
         statusBar.show(query: query?.status)
         let pane = activePane as? TerminalPane
         // Claude's time counts from its conversation, which `/clear` starts again.
         let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
-        statusBar.show(
-            command: query?.runSummary
-                ?? pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
-        let running = if case .running = pane?.command.phase { true } else { query?.isWaiting == true }
-        if running, commandClock == nil {
-            commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let now = Date()
+        // Before the time is read to be shown: a second that passes in between is then shown early, not late.
+        let beside = layout.selected?.panes.lazy.compactMap { self.panes[$0] as? QueryPane }.first { $0 !== query && $0.isWaiting }
+        let next = [
+            query?.untilNextSummary, pane?.command.untilNextSecond(now: now, runningSince: conversation), beside?.untilNextSummary,
+        ].compactMap { $0 }.min()
+        let own = query?.runSummary ?? pane?.command.summary(now: now, program: pane?.busyWith, runningSince: conversation)
+        statusBar.show(command: own?.kind == .running ? own : beside?.runSummary ?? own)
+        commandClock?.invalidate()
+        commandClock = next.map { next in
+            let clock = Timer(timeInterval: next, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showCommandStatus() }
             }
-        } else if !running {
-            commandClock?.invalidate()
-            commandClock = nil
+            // It counts on while the user scrolls or has a menu open.
+            RunLoop.main.add(clock, forMode: .common)
+            return clock
         }
     }
 
@@ -2743,14 +2756,27 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// The window's panes that work in a working tree of the repository on
     /// show, in the order the workspaces and tabs have them.
-    private func panes(inWorktree path: String) -> [PaneID] { panes(inWorktree: path, by: workingDirectory) }
+    private func panes(inWorktree path: String) -> [PaneID] {
+        panes(inWorktree: path, among: git.status?.worktrees.map(\.path) ?? [path], by: workingDirectory)
+    }
 
-    private func panes(inWorktree path: String, by place: (PaneID) -> String?) -> [PaneID] {
-        let paths = git.status?.worktrees.map(\.path) ?? [path]
-        return layout.panes.filter { id in
+    /// `paths` are the working trees of the repository `path` is of: this
+    /// window may show another one.
+    private func panes(inWorktree path: String, among paths: [String], by place: (PaneID) -> String?) -> [PaneID] {
+        layout.panes.filter { id in
             guard let directory = place(id) else { return false }
             return GitWorktree.path(holding: directory, among: paths) == path
         }
+    }
+
+    /// How many panes have their program in a working tree of the repository
+    /// on show: in this window, and in the app's others.
+    func programs(inWorktree path: String) -> (here: Int, elsewhere: Int) {
+        let paths = git.status?.worktrees.map(\.path) ?? [path]
+        let counts = (app?.allWindows(first: self) ?? [self]).map { window in
+            window.panes(inWorktree: path, among: paths, by: window.programDirectory).count
+        }
+        return (counts[0], counts.dropFirst().reduce(0, +))
     }
 
     private func countWorktreePanes() {
@@ -3241,15 +3267,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// False, with the reason shown, while a pane of the window is in the
+    /// False, with the reason shown, while a pane of any window is in the
     /// working tree: its shell would be left in a directory that is gone.
     /// An agent that only worked there from elsewhere is not in it.
     private func worktreeIsEmpty(_ worktree: GitWorktree) -> Bool {
-        let inside = panes(inWorktree: worktree.path, by: programDirectory).count
+        let (here, elsewhere) = programs(inWorktree: worktree.path)
+        let inside = here + elsewhere
         guard inside > 0 else { return true }
-        Confirm.tell(
-            "\(worktree.name) is in use.",
-            detail: inside == 1 ? "Close the pane that is in it first." : "Close the \(inside) panes that are in it first.")
+        var detail = inside == 1 ? "Close the pane that is in it first." : "Close the \(inside) panes that are in it first."
+        // The Git panel counts only this window's.
+        if elsewhere > 0 { detail += " Look in your other windows too." }
+        Confirm.tell("\(worktree.name) is in use.", detail: detail)
         return false
     }
 

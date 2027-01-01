@@ -173,6 +173,48 @@ import TTYrantKit
         #expect(controller.statusBar.shownPath == PathDisplay.abbreviated(repo, home: NSHomeDirectory()))
     }
 
+    /// A working tree is not removed from under a pane, whichever window the
+    /// pane is in and whatever repository that window shows.
+    @Test func aPaneInAnotherWindowKeepsItsWorktree() async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-in-use-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("repo").path
+        let linked = base.appendingPathComponent("repo-b7").path
+        // A working tree inside the linked one is not the linked one.
+        let inner = linked + "/trees/inner"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo) != nil)
+        try #require(
+            await git(
+                ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "--quiet", "--allow-empty", "-m", "First"], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "side", linked], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "inner", inner], in: repo) != nil)
+
+        // Only a window the app opened is one of its others.
+        app.perform(.newWindow)
+        let controller = makeWindow()
+        let other = try #require(app.allWindows(first: controller).last)
+        defer { close(controller, other) }
+        try #require(other !== controller)
+        controller.newTab(directory: repo)
+        #expect(await waitUntil { controller.gitModel.status?.worktrees.count == 3 })
+        #expect(controller.programs(inWorktree: linked) == (0, 0))
+
+        other.newTab(directory: linked)
+        #expect(await waitUntil { controller.programs(inWorktree: linked) == (0, 1) })
+        #expect(controller.gitModel.paneCounts[linked] == nil)
+        other.newTab(directory: inner)
+        #expect(await waitUntil { controller.programs(inWorktree: inner) == (0, 1) })
+        // The other window shows no repository now, and still counts by this one's.
+        other.newTab(directory: base.path)
+        #expect(await waitUntil { other.gitModel.status == nil })
+        #expect(controller.programs(inWorktree: linked) == (0, 1))
+
+        controller.newTab(directory: linked)
+        #expect(await waitUntil { controller.programs(inWorktree: linked) == (1, 1) })
+    }
+
     /// The folder and the branch in the status bar are of the same place: the
     /// agent's while it runs, the shell's before and after.
     @Test func theStatusBarShowsTheFolderAndBranchOfOnePlace() async throws {
@@ -452,6 +494,19 @@ import TTYrantKit
         #expect(controller.windowShouldClose(window))
         controller.closeActivePane()
         #expect(controller.pane(tab.activePane) == nil)
+    }
+
+    @Test func theStatusBarEndsWhereThePaneAboveItDoes() throws {
+        let controller = makeWindow()
+        defer { close(controller) }
+        let pane = try #require(controller.activePane)
+        func paneEnd() -> CGFloat { 900 - pane.view.convert(pane.view.bounds, to: nil).maxX }
+        #expect(controller.statusBar.trailingInset == DockAreaView.stripWidth && paneEnd() == DockAreaView.stripWidth)
+        // With no panel there, the strip goes and the pane is wider.
+        for id in controller.layout.docks[.right].map({ dock in DockSlot.allCases.flatMap { dock[$0].panels } }) ?? [] {
+            controller.movePanel(id, to: DockPlace(.left), at: 0)
+        }
+        #expect(controller.statusBar.trailingInset == DockAreaView.gap && paneEnd() == DockAreaView.gap)
     }
 
     @Test func theLeftDockTakesItsWidthFromTheCenter() throws {
@@ -817,6 +872,20 @@ import TTYrantKit
 
         bar.show(branch: nil)
         #expect(bar.shownBranch == nil)
+    }
+
+    @Test func theRightEndStopsAtItsInset() {
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 600, height: StatusBarView.height))
+        bar.show(command: .init(kind: .running, text: "Running · 5s"))
+        for inset in [DockAreaView.stripWidth, DockAreaView.gap] {
+            bar.trailingInset = inset
+            bar.show(agent: nil)
+            bar.layoutSubtreeIfNeeded()
+            #expect(bar.endFrames.command.maxX == 600 - inset)
+            bar.show(agent: "Opus · 12%")
+            bar.layoutSubtreeIfNeeded()
+            #expect(bar.endFrames.agent.maxX == 600 - inset && bar.endFrames.command.maxX < bar.endFrames.agent.minX)
+        }
     }
 
     @Test func anOpenTransactionKeepsItsRoomInANarrowBar() {

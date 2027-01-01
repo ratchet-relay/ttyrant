@@ -77,4 +77,19 @@ import Testing
     @Test func aFailureOutranksASuccess() {
         #expect([CommandOutcome.succeeded, .failed].max() == .failed)
     }
+
+    @Test func theNextSecondIsCountedFromWhatTheTimeIs() throws {
+        var status = CommandStatus()
+        let start = Date(timeIntervalSinceReferenceDate: 1000)
+        #expect(status.untilNextSecond(now: start) == nil)
+        status.commandStarted(at: start)
+        #expect(status.untilNextSecond(now: start) == 1)
+        #expect(status.untilNextSecond(now: start + 2.75) == 0.25)
+        // Until it shows at all, what counts is the command's own start.
+        let conversation = start - 10.5
+        #expect(status.untilNextSecond(now: start + 0.25, runningSince: conversation) == 0.75)
+        #expect(status.untilNextSecond(now: start + 2.75, runningSince: conversation) == 0.75)
+        status.commandFinished(exitCode: 0, at: start + 3)
+        #expect(status.untilNextSecond(now: start + 3) == nil)
+    }
 }
