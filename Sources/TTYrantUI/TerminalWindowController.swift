@@ -184,6 +184,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             layout.docks[edge]?.upperShare = share
             showDocks()
         }
+        area.onRightInset = { [weak self] in self?.statusBar.trailingInset = $0 }
         content.addSubview(area)
         content.addSubview(statusBar)
         content.addSubview(tabBar)
@@ -1239,24 +1240,30 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// The active pane's command or query in the status bar, and the clock that counts it up.
+    /// The active pane's command or query in the status bar, and the clock that counts it up. While nothing runs there, a
+    /// query that does beside it, in the same tab: its own pane does not say so.
     private func showCommandStatus() {
         let query = activePane as? QueryPane
         statusBar.show(query: query?.status)
         let pane = activePane as? TerminalPane
         // Claude's time counts from its conversation, which `/clear` starts again.
         let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
-        statusBar.show(
-            command: query?.runSummary
-                ?? pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
-        let running = if case .running = pane?.command.phase { true } else { query?.isWaiting == true }
-        if running, commandClock == nil {
-            commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let now = Date()
+        // Before the time is read to be shown: a second that passes in between is then shown early, not late.
+        let beside = layout.selected?.panes.lazy.compactMap { self.panes[$0] as? QueryPane }.first { $0 !== query && $0.isWaiting }
+        let next = [
+            query?.untilNextSummary, pane?.command.untilNextSecond(now: now, runningSince: conversation), beside?.untilNextSummary,
+        ].compactMap { $0 }.min()
+        let own = query?.runSummary ?? pane?.command.summary(now: now, program: pane?.busyWith, runningSince: conversation)
+        statusBar.show(command: own?.kind == .running ? own : beside?.runSummary ?? own)
+        commandClock?.invalidate()
+        commandClock = next.map { next in
+            let clock = Timer(timeInterval: next, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showCommandStatus() }
             }
-        } else if !running {
-            commandClock?.invalidate()
-            commandClock = nil
+            // It counts on while the user scrolls or has a menu open.
+            RunLoop.main.add(clock, forMode: .common)
+            return clock
         }
     }
 

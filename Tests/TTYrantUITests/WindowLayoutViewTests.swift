@@ -496,6 +496,19 @@ import TTYrantKit
         #expect(controller.pane(tab.activePane) == nil)
     }
 
+    @Test func theStatusBarEndsWhereThePaneAboveItDoes() throws {
+        let controller = makeWindow()
+        defer { close(controller) }
+        let pane = try #require(controller.activePane)
+        func paneEnd() -> CGFloat { 900 - pane.view.convert(pane.view.bounds, to: nil).maxX }
+        #expect(controller.statusBar.trailingInset == DockAreaView.stripWidth && paneEnd() == DockAreaView.stripWidth)
+        // With no panel there, the strip goes and the pane is wider.
+        for id in controller.layout.docks[.right].map({ dock in DockSlot.allCases.flatMap { dock[$0].panels } }) ?? [] {
+            controller.movePanel(id, to: DockPlace(.left), at: 0)
+        }
+        #expect(controller.statusBar.trailingInset == DockAreaView.gap && paneEnd() == DockAreaView.gap)
+    }
+
     @Test func theLeftDockTakesItsWidthFromTheCenter() throws {
         var dock = try #require(TerminalWindowController.defaultDocks[.left])
         dock.length = 240
@@ -859,6 +872,20 @@ import TTYrantKit
 
         bar.show(branch: nil)
         #expect(bar.shownBranch == nil)
+    }
+
+    @Test func theRightEndStopsAtItsInset() {
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 600, height: StatusBarView.height))
+        bar.show(command: .init(kind: .running, text: "Running · 5s"))
+        for inset in [DockAreaView.stripWidth, DockAreaView.gap] {
+            bar.trailingInset = inset
+            bar.show(agent: nil)
+            bar.layoutSubtreeIfNeeded()
+            #expect(bar.endFrames.command.maxX == 600 - inset)
+            bar.show(agent: "Opus · 12%")
+            bar.layoutSubtreeIfNeeded()
+            #expect(bar.endFrames.agent.maxX == 600 - inset && bar.endFrames.command.maxX < bar.endFrames.agent.minX)
+        }
     }
 
     @Test func anOpenTransactionKeepsItsRoomInANarrowBar() {

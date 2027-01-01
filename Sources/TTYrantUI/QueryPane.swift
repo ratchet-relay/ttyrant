@@ -259,22 +259,18 @@ final class QueryPane: NSObject, Pane {
     /// A plan is being made: Cancel stops its task, not the tab's session.
     private var isPlanning = false
     private var resultsTable: StackedView?
-    private let resultPicker = NSPopUpButton()
+    let resultPicker = NSPopUpButton()
     let footer = StatusText()
     /// What a run is waiting on, `Connecting…` or `Running…`, and since when.
     private var waiting: (label: String, since: ContinuousClock.Instant)? {
         didSet {
+            if oldValue == nil { waitStart = .now }
             onStatusChange?()
-            countWait(isNew: oldValue == nil)
         }
     }
-    /// Turns in the line under the grid, before what the tab waits on.
-    let spinner = LineSpinner()
     /// Since when the tab has waited, on one thing after another.
     private var waitStart = ContinuousClock.now
-    private var waitCount: Task<Void, Never>?
-    private var saidWait: String?
-    /// A shorter wait is not shown in the line.
+    /// A shorter wait is not shown in the status bar, and while a script is read leaves the line under the grid as it is.
     private static let quietWait = Duration.milliseconds(200)
     /// What the line under the grid says.
     private var line: (parts: [QueryText.Part], leadsToMessages: Bool) = ([], false)
@@ -327,12 +323,27 @@ final class QueryPane: NSObject, Pane {
     }
     /// Whether it waits on a server, which the status bar counts the seconds of.
     var isWaiting: Bool { waiting != nil }
-    /// What it waits on and for how long, as a terminal's command says it.
+    /// How long until `runSummary` has something else to show; nil when it waits on nothing.
+    var untilNextSummary: TimeInterval? {
+        guard let waiting else { return nil }
+        let now = ContinuousClock.now
+        let quiet = Self.quietWait - (now - waitStart)
+        if quiet > .zero { return quiet / .seconds(1) }
+        return CommandStatus.untilNextSecond(after: (now - waiting.since) / .seconds(1))
+    }
+    /// What it waits on, and for how long from the first second on. Sooner than a terminal's command, and not later when
+    /// what it waits on changes.
     var runSummary: CommandStatus.Summary? {
         guard let waiting else { return nil }
-        let seconds = TimeInterval((ContinuousClock.now - waiting.since).components.seconds)
-        guard seconds >= CommandStatus.quietStart else { return nil }
-        let label = waiting.label.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+        let now = ContinuousClock.now
+        return Self.summary(of: waiting.label, after: now - waiting.since, waited: now - waitStart)
+    }
+    /// `elapsed` is how long it has waited on this, `waited` how long in all.
+    static func summary(of label: String, after elapsed: Duration, waited: Duration) -> CommandStatus.Summary? {
+        guard waited >= quietWait else { return nil }
+        let seconds = TimeInterval(elapsed.components.seconds)
+        let label = label.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+        guard seconds >= 1 else { return .init(kind: .running, text: label) }
         return .init(kind: .running, text: "\(label) · \(CommandStatus.duration(seconds))")
     }
     var isBusy: Bool { running != nil }
@@ -538,7 +549,6 @@ final class QueryPane: NSObject, Pane {
     func terminate() {
         if isReading { stopReading(isClosing: true) }
         running?.cancel()
-        waitCount?.cancel()
         readingView?.cancel()
         readingNames?.task.cancel()
         checkingPlace?.cancel()
@@ -686,9 +696,15 @@ final class QueryPane: NSObject, Pane {
             isReading = false
             await goOn(self, chosen)
         }
-        // The line keeps what it says until the wait is worth showing: there may be nothing to run.
-        waiting = ("Reading the script…", ContinuousClock.now)
+        let start = ContinuousClock.now
+        waiting = ("Reading the script…", start)
         showRunning(true)
+        // Not emptied at once: there may be nothing to run, and the line would flash.
+        Task { [weak self] in
+            try? await Task.sleep(until: start + Self.quietWait, clock: .continuous)
+            guard let self, waiting?.since == start else { return }
+            say("")
+        }
     }
 
     /// What was found, once it may run. Nil, with the line as it was or with why not, when it may not.
@@ -1327,7 +1343,8 @@ final class QueryPane: NSObject, Pane {
         grid.commitTyping()
         runLine = nil
         showPickedRows()
-        sayResults()
+        // While something runs, the line is about that.
+        if waiting == nil { sayResults() }
         askAboutPicked()
     }
 
@@ -1777,38 +1794,10 @@ final class QueryPane: NSObject, Pane {
         if !isRunning { waiting = nil }
     }
 
-    /// Has the status bar and the line under the grid say what the run waits on now, counted from now.
+    /// Has the status bar say what the run waits on now, counted from now. The line under the grid is empty meanwhile.
     private func wait(for label: String) {
         waiting = (label, ContinuousClock.now)
-        if spinner.isHidden { say("") }
-    }
-
-    /// Shows the wait in the line once it has lasted, and takes it away when it is over.
-    private func countWait(isNew: Bool) {
-        waitCount?.cancel()
-        guard waiting != nil else {
-            spinner.isTurning = false
-            // Not what was said since, such as what it came to.
-            if let saidWait, line.parts.map(\.text) == [saidWait] { say("") }
-            saidWait = nil
-            return
-        }
-        if isNew { waitStart = .now }
-        waitCount = Task { [weak self, waitStart] in
-            try? await Task.sleep(until: waitStart + Self.quietWait, clock: .continuous)
-            while !Task.isCancelled, let next = self?.sayWait() { try? await Task.sleep(until: next, clock: .continuous) }
-        }
-    }
-
-    /// Returns when it has another second to show.
-    private func sayWait() -> ContinuousClock.Instant? {
-        guard let waiting else { return nil }
-        let elapsed = ContinuousClock.now - waiting.since
-        spinner.isTurning = true
-        let text = elapsed < .seconds(1) ? waiting.label : "\(waiting.label) \(QueryText.waited(elapsed))"
-        saidWait = text
-        say(text)
-        return waiting.since + .seconds(elapsed.components.seconds + 1)
+        say("")
     }
 
     // MARK: Where it runs
@@ -2688,7 +2677,7 @@ final class QueryPane: NSObject, Pane {
             rowHeight: exportButton.fittingSize.height)
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
-        let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [], spacing: 10)
+        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [], spacing: 10)
 
         planOutline.scrollView.isHidden = true
         messages.scrollView.isHidden = true
