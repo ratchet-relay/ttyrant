@@ -275,6 +275,71 @@ import TTYrantKit
         #expect(turn.parts.last?.files == [GitSnapshot.File(path: "a.txt", added: 1, deleted: 0)])
     }
 
+    /// The turn comes to a repository that was there before it, with work of
+    /// the user's that is not committed.
+    @Test func aTurnThatWritesInAnotherRepositoryLeavesTheUsersWorkThereAlone() async throws {
+        let repo = try await repository("a")
+        let other = try await repository("b")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: other)
+        }
+        func write(_ text: String, _ name: String) throws {
+            try text.write(to: other.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        for name in ["notes.md", "config.json", "later.json"] { try write("start\n", name) }
+        try #require(await git(["add", "."], in: other.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: other.path) != nil)
+        try write("start\nmine\n", "notes.md")
+        try write("mine\n", "todo.txt")
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        // The first write lands before the app hears of it, the second after.
+        try write("start\nturn\n", "config.json")
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: other.appendingPathComponent("config.json").path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.count == 2 }
+        try write("start\nturn\n", "later.json")
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true }
+
+        let part = try #require(store.roster["pane-1"]?.turns.last?.parts.last)
+        #expect(part.files?.map(\.path) == ["config.json", "later.json"])
+        #expect(TurnRevert.states(of: part, running: false, later: []) == ["config.json": .locked(.unsure), "later.json": .ready])
+    }
+
+    /// Git cannot snapshot a repository while a file there cannot be read or
+    /// goes away: the turn's later looks try again, with no event from there.
+    @Test func aRepositoryThatCouldNotBeSnapshottedIsLookedAtAgain() async throws {
+        let repo = try await repository("a")
+        let other = try await repository("b")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: other)
+        }
+        let locked = other.appendingPathComponent("locked.txt")
+        try "mine\n".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        let file = other.appendingPathComponent("made.txt")
+        try "turn\n".write(to: file, atomically: true, encoding: .utf8)
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Write", detail: file.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.touched.count == 2 }
+        #expect(store.roster["pane-1"]?.turns.last?.parts.count == 1)
+
+        try FileManager.default.removeItem(at: locked)
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.first?.files != nil }
+        let parts = try #require(store.roster["pane-1"]?.turns.last?.parts)
+        #expect(parts.count == 2)
+        #expect(parts.last?.files?.map(\.path) == ["made.txt"])
+        #expect(parts.last?.unsure == ["made.txt"])
+    }
+
     /// What Claude did in the user's session: never leaving the main
     /// checkout, it made a worktree and changed it through shell commands.
     @Test func aWorktreeMadeAndChangedByShellCommandsIsFound() async throws {

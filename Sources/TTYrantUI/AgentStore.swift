@@ -493,8 +493,6 @@ final class AgentStore {
     /// The tools that can change files, after which a running turn's
     /// changes are looked at again.
     private static let changingTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"]
-    /// The tools whose detail is the path of the file they write.
-    private static let fileTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 
     /// Takes the git snapshots a turn's changes are told from: when it
     /// begins, when it comes to another repository, now and then while it
@@ -513,7 +511,7 @@ final class AgentStore {
         guard turn.isRunning || turn.ended == date else { return }
         // Where the work goes: the session's folder, and the file a tool writes.
         var folders = [event.directory].compactMap { $0 }
-        if let tool = event.toolName, Self.fileTools.contains(tool), let path = event.toolDetail, path.hasPrefix("/") {
+        if let tool = event.toolName, Agent.ToolCall.fileTools.contains(tool), let path = event.toolDetail, path.hasPrefix("/") {
             folders.append((path as NSString).deletingLastPathComponent)
         }
         for folder in folders where seenFolders[pane, default: []].insert(folder).inserted {
@@ -521,11 +519,15 @@ final class AgentStore {
                 guard let root = GitSnapshot.root(of: folder),
                     let known = await agent()?.turns.first(where: { $0.id == turn.id })
                 else { return nil }
-                // A tree first come to now is measured from its commit: the
-                // write that brought the turn here may have landed already.
-                let before = known.snapshots.contains { $0.root == root } ? nil : GitSnapshot.head(in: root)
+                // The write that brought the turn here may have landed already.
+                let isKnown = known.snapshots.contains { $0.root == root }
+                // When git fails, `enqueueChanges` tries again.
+                let arrival = isKnown ? nil : GitSnapshot.arrival(in: root, since: known.started)
                 return { roster in
-                    if let before { roster.note(root: root, before: before, turn: turn.id, paneID: pane) }
+                    if let arrival {
+                        let unsure = arrival.unsure.isEmpty ? nil : arrival.unsure
+                        roster.note(root: root, before: arrival.before, unsure: unsure, turn: turn.id, paneID: pane)
+                    }
                     roster.touch(root: root, turn: turn.id, paneID: pane)
                     roster.work(in: root, turn: turn.id, paneID: pane)
                 }
@@ -602,7 +604,7 @@ final class AgentStore {
             }
             lastDirectory[pane] = directory
         }
-        if let tool = event.toolName, Self.fileTools.contains(tool), let path = event.toolDetail, path.hasPrefix("/") {
+        if let tool = event.toolName, Agent.ToolCall.fileTools.contains(tool), let path = event.toolDetail, path.hasPrefix("/") {
             let folder = (path as NSString).deletingLastPathComponent
             if lastWritten[pane] != folder || !folders.isEmpty { folders.append(folder) }
             lastWritten[pane] = folder
@@ -701,8 +703,17 @@ final class AgentStore {
             }) else { return nil }
             var parts = started.parts
             var made: [Agent.Turn.Part] = []
+            var listed = Set(started.snapshots.map(\.root))
+            // Git fails when a file goes away under it, such as the temporary
+            // one of a save: those it could not snapshot when the turn came.
+            let missed = started.touched.subtracting(listed).sorted().compactMap { root in
+                GitSnapshot.arrival(in: root, since: started.started).map {
+                    Agent.Turn.Part(root: root, before: $0.before, unsure: $0.unsure.isEmpty ? nil : $0.unsure)
+                }
+            }
+            listed.formUnion(missed.map(\.root))
+            parts += missed
             if started.looked {
-                var listed = Set(started.snapshots.map(\.root))
                 for part in started.snapshots {
                     for tree in GitSnapshot.worktrees(of: part.root)
                     where !started.worktrees.contains(tree) && !listed.contains(tree) {
@@ -746,6 +757,9 @@ final class AgentStore {
                 commands.contains { GitSnapshot.publishes(from: root, in: $0, commands: publishing) }
             }
             return { roster in
+                for part in missed {
+                    roster.note(root: part.root, before: part.before, unsure: part.unsure, turn: turn, paneID: pane)
+                }
                 for part in added {
                     roster.note(root: part.root, before: part.before, turn: turn, paneID: pane)
                     roster.touch(root: part.root, turn: turn, paneID: pane)

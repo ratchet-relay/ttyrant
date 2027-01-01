@@ -20,12 +20,118 @@ public enum GitSnapshot {
     }
 
     /// The tree of the commit checked out, or the empty tree when there is
-    /// none: what a turn is measured from in a repository it comes to only
-    /// partway through. By then its first edit there may already have
-    /// landed, and a fresh worktree has no work of its own to tell apart.
+    /// none.
     public static func head(in root: String) -> String? {
         Git.run(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], in: root).flatMap(line)
             ?? Git.run(["mktree"], in: root).flatMap(line)
+    }
+
+    /// What a turn is measured from in a working tree it comes to only
+    /// partway through.
+    public struct Arrival: Equatable, Sendable {
+        public var before: String
+        /// The files changed between the turn's start and the look at them,
+        /// by path: `before` has them as committed, and work of the user's
+        /// in them that was not is lost to it.
+        public var unsure: [String]
+    }
+
+    /// The working tree under `root` as it was when a turn began at
+    /// `started`, as far as can be told now. The turn's first edit there may
+    /// already have landed, so a file that is not as committed is the user's
+    /// work only if it was last changed before the turn. Nil when git could
+    /// not. Blocking, as `take` is.
+    public static func arrival(in root: String, since started: Date) -> Arrival? {
+        guard let head = head(in: root) else { return nil }
+        // In a folder made during the turn, such as a new worktree, nothing is older.
+        if let made = try? FileManager.default.attributesOfItem(atPath: root)[.creationDate] as? Date, made >= started {
+            return Arrival(before: head, unsure: [])
+        }
+        guard let now = take(in: root), let files = changes(from: head, to: now, in: root) else { return nil }
+        var doubted = Set(files.map(\.path).filter {
+            changed($0, in: root) >= started || isMoved($0, in: root, since: started)
+        })
+        if !doubted.isEmpty {
+            // A folder moved and then written in does not show that it was moved.
+            guard let renames = renames(from: head, to: now, in: root) else { return nil }
+            doubted.formUnion(renames.filter { doubted.contains($0.from) }.map(\.to))
+        }
+        // A committed file put back where a folder is now takes the place of all in it.
+        let unsure = files.map(\.path).filter { path in
+            var place = path
+            while !place.isEmpty {
+                if doubted.contains(place) { return true }
+                place = (place as NSString).deletingLastPathComponent
+            }
+            return false
+        }
+        guard !unsure.isEmpty else { return Arrival(before: now, unsure: []) }
+        return replacing(unsure, in: now, from: head, root: root).map { Arrival(before: $0, unsure: unsure) }
+    }
+
+    /// The files git takes for renamed between two snapshots.
+    private static func renames(from before: String, to after: String, in root: String) -> [(from: String, to: String)]? {
+        guard let output = Git.run(
+            ["diff", "--name-status", "-z", "--find-renames", "--diff-filter=R", before, after], in: root)
+        else { return nil }
+        // Each is `R<similarity>`, the old path and the new, each ended by a NUL.
+        let fields = output.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        return stride(from: 0, to: fields.count - 2, by: 3).map { (fields[$0 + 1], fields[$0 + 2]) }
+    }
+
+    /// When a file was last written, moved or replaced. That of a file that
+    /// is gone is when its folder last changed, which is no earlier. Not the
+    /// modification date, which a move or a copy can carry along.
+    private static func changed(_ path: String, in root: String) -> Date {
+        var place = (root as NSString).appendingPathComponent(path)
+        var status = stat()
+        while lstat(place, &status) != 0 {
+            let parent = (place as NSString).deletingLastPathComponent
+            guard parent != place, !parent.isEmpty else { return .distantFuture }
+            place = parent
+        }
+        return date(status.st_ctimespec)
+    }
+
+    /// Whether a folder `path` is in, under `root`, was moved since
+    /// `started`: that leaves the files in it as old as they were. It changes
+    /// the folder's status alone, where a file saved in it changes both dates.
+    private static func isMoved(_ path: String, in root: String, since started: Date) -> Bool {
+        var folder = (path as NSString).deletingLastPathComponent
+        while !folder.isEmpty {
+            var status = stat()
+            if lstat((root as NSString).appendingPathComponent(folder), &status) == 0,
+                date(status.st_ctimespec) >= started, date(status.st_mtimespec) < started
+            {
+                return true
+            }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
+    private static func date(_ time: timespec) -> Date {
+        Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+    }
+
+    /// `tree` with `paths` as they are in `other`, gone if it lacks them.
+    private static func replacing(_ paths: [String], in tree: String, from other: String, root: String) -> String? {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-arrival-\(UUID().uuidString).index")
+        let list = scratch.appendingPathExtension("paths")
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            try? FileManager.default.removeItem(at: list)
+        }
+        let environment = ["GIT_INDEX_FILE": scratch.path, "GIT_LITERAL_PATHSPECS": "1"]
+        guard (try? Data(paths.joined(separator: "\0").utf8).write(to: list)) != nil,
+            Git.run(["read-tree", tree], in: root, environment: environment) != nil,
+            // Without a refresh, which would read every file there is.
+            Git.run(
+                ["reset", "--quiet", "--no-refresh", "--pathspec-from-file=\(list.path)", "--pathspec-file-nul", other], in: root,
+                environment: environment) != nil
+        else { return nil }
+        return Git.run(["write-tree"], in: root, environment: environment).flatMap(line)
     }
 
     /// Every working tree of the repository `root` is in, the main one

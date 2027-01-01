@@ -93,6 +93,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
                     }
                 }
             },
+            // 11 to 12: a turn's part may hold `unsure`. Nothing else changes.
+            { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.

@@ -167,14 +167,17 @@ public struct AgentEvent: Equatable, Sendable {
         for key in detailKeys {
             if let value = input[key] as? String, !value.isEmpty {
                 let line = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first
-                return line.map { String($0.prefix(200)) }
+                return line.map { String($0.prefix(detailLimit)) }
             }
         }
         return nil
     }
 
+    /// The most characters of a tool's input that are kept to know it by.
+    static let detailLimit = 200
+
     /// What a tool's input is known by, the likeliest first.
-    private static let detailKeys = ["command", "file_path", "pattern", "url", "query", "description", "prompt", "skill"]
+    private static let detailKeys = ["command", "file_path", "notebook_path", "pattern", "url", "query", "description", "prompt", "skill"]
 
     /// The whole of what `detail` gives a line of, to copy: the command with
     /// every line, the path, the pattern. Input known by nothing is given
@@ -220,6 +223,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var failed = false
 
         public var line: String { detail.map { "\(name): \($0)" } ?? name }
+
+        /// The tools whose detail is the path of the file they write.
+        public static let fileTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
     }
 
     /// A tool call Claude asks to make, whose hook waits for the user's
@@ -590,6 +596,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
             public var root: String
             /// The working tree as a git tree when the turn came to it.
             public var before: String
+            /// The files that had changed by then, maybe by the turn: in
+            /// `before` as committed, so they cannot be reverted. Nil when
+            /// there are none, and in turns saved before they were kept.
+            public var unsure: [String]?
             /// The working tree as last looked at: when the turn ended, or
             /// now and then while it ran.
             public var after: String?
@@ -599,9 +609,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
             /// Nil when none are, and in turns saved before they could be.
             public var reverted: [String]?
 
-            public init(root: String, before: String) {
+            public init(root: String, before: String, unsure: [String]? = nil) {
                 self.root = root
                 self.before = before
+                self.unsure = unsure
             }
         }
 
@@ -640,6 +651,19 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var totals: (files: Int, added: Int, deleted: Int) {
             let files = parts.flatMap { $0.files ?? [] }
             return (files.count, files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.deleted ?? 0) })
+        }
+
+        /// Whether one of its tools wrote the file at `path`, or may have:
+        /// only the latest calls are kept. What a command wrote is not known.
+        func mayHaveWritten(_ path: String) -> Bool {
+            func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+            if toolCount > tools.count { return true }
+            return tools.contains { call in
+                guard !call.failed, ToolCall.fileTools.contains(call.name), let detail = call.detail else { return false }
+                // A long path was cut.
+                if detail.count >= AgentEvent.detailLimit { return path.hasPrefix(detail) }
+                return detail == path || resolved(detail) == resolved(path)
+            }
         }
 
         /// The commands it ran that failed.
@@ -1467,11 +1491,11 @@ public struct AgentRoster: Equatable, Sendable {
 
     /// A working tree as it stood when a turn began, or when the turn came
     /// to it. Nothing changes when the turn already has it.
-    public mutating func note(root: String, before: String, turn: Int, paneID: String) {
+    public mutating func note(root: String, before: String, unsure: [String]? = nil, turn: Int, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         _ = change(turn: turn, of: agent) { turn in
             guard !turn.snapshots.contains(where: { $0.root == root }) else { return }
-            turn.snapshots.append(Agent.Turn.Part(root: root, before: before))
+            turn.snapshots.append(Agent.Turn.Part(root: root, before: before, unsure: unsure))
         }
     }
 
