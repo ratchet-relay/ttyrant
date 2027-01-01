@@ -2730,14 +2730,27 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// The window's panes that work in a working tree of the repository on
     /// show, in the order the workspaces and tabs have them.
-    private func panes(inWorktree path: String) -> [PaneID] { panes(inWorktree: path, by: workingDirectory) }
+    private func panes(inWorktree path: String) -> [PaneID] {
+        panes(inWorktree: path, among: git.status?.worktrees.map(\.path) ?? [path], by: workingDirectory)
+    }
 
-    private func panes(inWorktree path: String, by place: (PaneID) -> String?) -> [PaneID] {
-        let paths = git.status?.worktrees.map(\.path) ?? [path]
-        return layout.panes.filter { id in
+    /// `paths` are the working trees of the repository `path` is of: this
+    /// window may show another one.
+    private func panes(inWorktree path: String, among paths: [String], by place: (PaneID) -> String?) -> [PaneID] {
+        layout.panes.filter { id in
             guard let directory = place(id) else { return false }
             return GitWorktree.path(holding: directory, among: paths) == path
         }
+    }
+
+    /// How many panes have their program in a working tree of the repository
+    /// on show: in this window, and in the app's others.
+    func programs(inWorktree path: String) -> (here: Int, elsewhere: Int) {
+        let paths = git.status?.worktrees.map(\.path) ?? [path]
+        let counts = (app?.allWindows(first: self) ?? [self]).map { window in
+            window.panes(inWorktree: path, among: paths, by: window.programDirectory).count
+        }
+        return (counts[0], counts.dropFirst().reduce(0, +))
     }
 
     private func countWorktreePanes() {
@@ -3228,15 +3241,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// False, with the reason shown, while a pane of the window is in the
+    /// False, with the reason shown, while a pane of any window is in the
     /// working tree: its shell would be left in a directory that is gone.
     /// An agent that only worked there from elsewhere is not in it.
     private func worktreeIsEmpty(_ worktree: GitWorktree) -> Bool {
-        let inside = panes(inWorktree: worktree.path, by: programDirectory).count
+        let (here, elsewhere) = programs(inWorktree: worktree.path)
+        let inside = here + elsewhere
         guard inside > 0 else { return true }
-        Confirm.tell(
-            "\(worktree.name) is in use.",
-            detail: inside == 1 ? "Close the pane that is in it first." : "Close the \(inside) panes that are in it first.")
+        var detail = inside == 1 ? "Close the pane that is in it first." : "Close the \(inside) panes that are in it first."
+        // The Git panel counts only this window's.
+        if elsewhere > 0 { detail += " Look in your other windows too." }
+        Confirm.tell("\(worktree.name) is in use.", detail: detail)
         return false
     }
 
