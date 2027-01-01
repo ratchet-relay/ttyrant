@@ -184,6 +184,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             layout.docks[edge]?.upperShare = share
             showDocks()
         }
+        area.onRightInset = { [weak self] in self?.statusBar.trailingInset = $0 }
         content.addSubview(area)
         content.addSubview(statusBar)
         content.addSubview(tabBar)
@@ -1233,17 +1234,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = activePane as? TerminalPane
         // Claude's time counts from its conversation, which `/clear` starts again.
         let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
+        let now = Date()
+        // Before the time is read to be shown: a second that passes in between is then shown early, not late.
+        let next = query?.untilNextSummary ?? pane?.command.untilNextSecond(now: now, runningSince: conversation)
         statusBar.show(
             command: query?.runSummary
-                ?? pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
-        let running = if case .running = pane?.command.phase { true } else { query?.isWaiting == true }
-        if running, commandClock == nil {
-            commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                ?? pane?.command.summary(now: now, program: pane?.busyWith, runningSince: conversation))
+        commandClock?.invalidate()
+        commandClock = next.map { next in
+            let clock = Timer(timeInterval: next, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showCommandStatus() }
             }
-        } else if !running {
-            commandClock?.invalidate()
-            commandClock = nil
+            // It counts on while the user scrolls or has a menu open.
+            RunLoop.main.add(clock, forMode: .common)
+            return clock
         }
     }
 

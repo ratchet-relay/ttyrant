@@ -69,6 +69,20 @@ public struct CommandStatus: Equatable, Sendable {
         }
     }
 
+    /// How long after `now` a running command's `summary` has another second to show; nil when none runs.
+    public func untilNextSecond(now: Date, runningSince: Date? = nil) -> TimeInterval? {
+        guard case .running(let since) = phase else { return nil }
+        let ran = now.timeIntervalSince(since)
+        // It shows once the command itself has run long enough, whatever its time counts from.
+        return Self.untilNextSecond(after: ran < Self.quietStart ? ran : now.timeIntervalSince(runningSince ?? since))
+    }
+
+    /// From `elapsed` to the next whole second.
+    public static func untilNextSecond(after elapsed: TimeInterval) -> TimeInterval {
+        let elapsed = max(0, elapsed)
+        return elapsed.rounded(.down) + 1 - elapsed
+    }
+
     public struct Summary: Equatable, Sendable {
         public enum Kind: Sendable {
             case running

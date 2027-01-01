@@ -75,26 +75,3 @@ final class StatusText: NSTextField {
         return onClick != nil
     }
 }
-
-/// Turns before a `StatusText` while something is waited on, and takes no room otherwise. No higher than its line.
-final class LineSpinner: NSProgressIndicator {
-    var isTurning = false {
-        didSet {
-            guard isTurning != oldValue else { return }
-            isHidden = !isTurning
-            if isTurning { startAnimation(nil) } else { stopAnimation(nil) }
-        }
-    }
-
-    init() {
-        super.init(frame: .zero)
-        style = .spinning
-        controlSize = .small
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var fittingSize: NSSize { NSSize(width: 14, height: 14) }
-}

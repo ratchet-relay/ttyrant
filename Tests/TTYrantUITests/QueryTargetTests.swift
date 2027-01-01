@@ -345,8 +345,8 @@ private struct FakeServer: DatabaseDriver {
             log.isHeld = true
             (pane.keyView as? NSTextView)?.string = "hold"
             pane.run()
-            await wait { pane.footer.stringValue.hasPrefix("Running") }
-            #expect(pane.isBusy && pane.messages.text.isEmpty)
+            await wait { pane.runSummary?.text.hasPrefix("Running") == true }
+            #expect(pane.isBusy && pane.messages.text.isEmpty && pane.footer.stringValue.isEmpty)
         }
         func letGo() async {
             log.isHeld = false
@@ -995,39 +995,43 @@ private struct FakeServer: DatabaseDriver {
         #expect(!pane.isInTransaction)
     }
 
-    /// The status bar and the line under the grid both count a run, and the line then has what it came to.
-    @Test func aRunIsCountedUnderTheGridAndInTheStatusBar() async {
+    /// The line under the grid is empty while a run waits, and then has what it came to.
+    @Test func onlyTheStatusBarCountsARun() async {
         let pane = pane(["connection": "t"])
         await run("rows", in: pane)
         let (said, height) = (pane.footer.stringValue, pane.footer.fittingSize.height)
-        #expect(pane.runSummary == nil && !said.isEmpty && pane.spinner.isHidden)
-        #expect(pane.spinner.fittingSize.height <= height)
+        #expect(pane.runSummary == nil && pane.untilNextSummary == nil && !said.isEmpty)
         log.isHeld = true
         (pane.keyView as? NSTextView)?.string = "hold"
         pane.run()
-        // Not at once, or every quick query would flash it.
-        #expect(pane.footer.stringValue == said && pane.spinner.isHidden)
-        await wait { !pane.spinner.isHidden }
-        #expect(pane.footer.onClick == nil)
-        await wait { pane.runSummary?.text.hasPrefix("Running") == true && pane.footer.stringValue.hasPrefix("Running… ") }
+        // Not at once: there may be nothing to run.
+        #expect(pane.footer.stringValue == said)
+        await wait { pane.footer.stringValue.isEmpty }
+        #expect(pane.footer.onClick == nil && pane.footer.fittingSize.height == height)
+        // At first without a time, and not only once there is one.
+        await wait { pane.runSummary?.text == "Running" }
+        #expect(pane.runSummary == .init(kind: .running, text: "Running"))
+        await wait { pane.runSummary?.text != "Running" }
         #expect(pane.runSummary?.kind == .running && pane.runSummary?.text.wholeMatch(of: /Running · [1-9].*s/) != nil)
-        #expect(pane.footer.stringValue.wholeMatch(of: /Running… [1-9].*s/) != nil && pane.footer.fittingSize.height == height)
+        #expect(pane.untilNextSummary.map { $0 > 0 && $0 <= 1 } == true)
+        #expect(pane.isWaiting && pane.footer.stringValue.isEmpty)
         log.isHeld = false
         await settle(pane)
-        #expect(pane.runSummary == nil && !pane.isWaiting && pane.spinner.isHidden)
+        #expect(pane.runSummary == nil && !pane.isWaiting)
         #expect(pane.footer.stringValue.hasPrefix("Nothing came back"))
         pane.terminate()
     }
 
-    @Test func theSpinnerGoesWithAnErrorToo() async {
+    @Test func theLineSaysTheErrorAfterAWait() async {
         let pane = pane(["connection": "t", "schema": "sales"])
+        await run("rows", in: pane)
         log.isHeld = true
         (pane.keyView as? NSTextView)?.string = "orders"
         pane.run()
-        await wait { !pane.spinner.isHidden }
+        await wait { pane.footer.stringValue.isEmpty }
         log.isHeld = false
         await settle(pane)
-        #expect(pane.spinner.isHidden && pane.footer.stringValue.hasPrefix("no orders"))
+        #expect(pane.footer.stringValue.hasPrefix("no orders"))
         pane.terminate()
     }
 
@@ -1056,9 +1060,11 @@ private struct FakeServer: DatabaseDriver {
             pane.cancel()
             #expect(!pane.isBusy && !pane.isWaiting && pane.footer.stringValue == "Canceled.")
         }
+        #expect(log.connections == 0)
         // The next run is its own: what was canceled does not end it or send anything.
         await run("b", in: pane)
-        #expect(log.runs == ["b @ app.public"] && log.connections == 1)
+        // Its connection, and maybe by now the one that reads the names to complete from.
+        #expect(log.runs == ["b @ app.public"] && (1...2).contains(log.connections))
         // Turned off in the Connections panel.
         pane.run()
         pane.letGoOfConnection()
@@ -1083,7 +1089,7 @@ private struct FakeServer: DatabaseDriver {
         await run("rows", in: pane)
         let said = pane.footer.stringValue
         await run("  ", in: pane)
-        #expect(pane.footer.stringValue == said && pane.spinner.isHidden)
+        #expect(pane.footer.stringValue == said)
         pane.terminate()
     }
 
@@ -1138,6 +1144,9 @@ private struct FakeServer: DatabaseDriver {
         await wait { first.runSummary?.text.hasPrefix("Running") == true }
         #expect(bar.shownCommand == nil)
         controller.show(firstID)
+        #expect(bar.shownCommand?.hasPrefix("Running") == true)
+        // The bar's own clock adds the time.
+        await wait { bar.shownCommand?.hasPrefix("Running · ") == true }
         #expect(bar.shownCommand?.hasPrefix("Running · ") == true)
         log.isHeld = false
         await settle(first)

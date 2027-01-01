@@ -82,6 +82,8 @@ final class DockAreaView: NSView {
     /// Called with an edge's new width, or height for the bottom, as the
     /// user drags it.
     var onResize: ((DockEdge, Double) -> Void)?
+    /// Told how far from the window's edge the islands end on the right, as the strip there comes and goes.
+    var onRightInset: ((CGFloat) -> Void)?
     /// Called with a side's new upper share as the user drags between its slots.
     var onResizeShare: ((DockEdge, Double) -> Void)?
 
@@ -324,7 +326,10 @@ final class DockAreaView: NSView {
     }
 
     /// Where the right dock's island ends: at the strip, or a gap from the window's edge.
-    private var rightOuterEdge: CGFloat { bounds.width - (showsRightStrip ? Self.stripWidth : Self.gap) }
+    private var rightOuterEdge: CGFloat { bounds.width - rightInset }
+
+    /// From there to the window's edge.
+    private var rightInset: CGFloat { showsRightStrip ? Self.stripWidth : Self.gap }
 
     /// The left dock's width on screen: what the model asks for, as far as
     /// the window has room for it.
@@ -375,6 +380,7 @@ final class DockAreaView: NSView {
         leftStrip.isHidden = !showsLeftStrip
         leftStrip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         rightStrip.isHidden = !showsRightStrip
+        onRightInset?(rightInset)
         rightStrip.frame = NSRect(x: bounds.width - Self.stripWidth, y: 0, width: Self.stripWidth, height: height)
         groups = []
         arrangeStrip(leftStrip, isRight: false, edge: .left, foot: dock(.bottom).panels)
