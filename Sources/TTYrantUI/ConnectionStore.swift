@@ -751,13 +751,17 @@ final class ConnectionStore {
     /// Makes a copy of a table beside it. The tree has it at once, before the
     /// catalog is read again. All or nothing: a copy that could not be
     /// finished, or was stopped, is taken away again. `willSend` is as for
-    /// `change`.
+    /// `change`, and `confirm` as for `rename`.
     func duplicate(
         _ id: String, database: String?, table: CatalogObject, as copy: TableDuplicate,
-        willSend: @MainActor () -> Void = {}
+        confirm: @MainActor (String) async -> Bool, willSend: @MainActor () -> Void = {}
     ) async throws {
         let opened = try await open(id, database: database)
         do {
+            let made = CatalogObject(kind: .table, schema: table.schema, name: copy.name)
+            if let warning = try await opened.warning(creating: made) {
+                guard await confirm(warning) else { throw CancellationError() }
+            }
             let script = try await opened.script(duplicating: table, as: copy)
             if !script.setup.isEmpty { _ = try await opened.run(script.setup, rowLimit: 1) }
             try Task.checkCancellation()

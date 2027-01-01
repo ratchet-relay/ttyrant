@@ -33,6 +33,8 @@ final class TableDuplicateModel {
 
     /// Makes the copy, calling back right before the first statement is sent.
     @ObservationIgnored var perform: (_ copy: TableDuplicate, _ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _, _ in }
+    /// The question, and who gets to the copy.
+    @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Duplicate") }
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -66,6 +68,12 @@ final class TableDuplicateModel {
             set: { if $0 { self.chosen.insert(part) } else { self.chosen.remove(part) } })
     }
 
+    /// Asks about a warning, unless the sheet was closed meanwhile.
+    func goesOn(despite warning: String) async -> Bool {
+        let question = "Duplicate “\(table.name)” as “\(copy.name)”?"
+        return await Confirm.fromTask { self.task?.isCancelled == false && self.confirm(question, warning) }
+    }
+
     func run() {
         guard canRun else { return }
         showsProblems = true
@@ -83,7 +91,8 @@ final class TableDuplicateModel {
                 if phase == .stopping, error is CancellationError || (error as? DatabaseError)?.kind == .canceled {
                     return onClose()
                 }
-                failure = ConnectionStore.describe(error)
+                // The user said no to a warning, and may choose another name.
+                failure = phase == .connecting && error is CancellationError ? nil : ConnectionStore.describe(error)
                 phase = .asking
             }
         }

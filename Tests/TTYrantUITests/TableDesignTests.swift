@@ -29,6 +29,8 @@ private struct ServerDriver: DatabaseDriver {
         var failure: DatabaseError?
         /// What the table is once statements ran, when not the usual.
         var next: TableDescription?
+        /// What the connection says of a new table.
+        var warning: String?
         /// Statements wait until they are canceled.
         var waits = false
     }
@@ -92,6 +94,7 @@ private struct ServerDriver: DatabaseDriver {
                     .init(id: "collation", label: "Collation", values: [.init("utf8mb4_bin", sets: ["charset": "utf8mb4"])]),
                 ])
         }
+        func warning(creating table: CatalogObject) async throws -> String? { state.withLock { $0.warning.map { "\(table): \($0)" } } }
         func close() async { state.withLock { $0.open -= 1 } }
     }
 }
@@ -236,6 +239,46 @@ private struct ServerDriver: DatabaseDriver {
         restored.viewDidAttach()
         await waitFor { restored.model.phase == .ready }
         #expect(TableDesignPane(settings: [:], connections: store, appearance: Appearance()) == nil)
+    }
+
+    @Test func aNewTableAsksAboutAWarningAndAChangedOneDoesNot() async throws {
+        let driver = ServerDriver()
+        driver.state.withLock { $0.warning = "reader@% reads it." }
+        let store = store(driver)
+        let (changed, change) = try await review(driver, store)
+        change.confirm = { _, _ in
+            Issue.record("asked")
+            return false
+        }
+        change.run()
+        await waitFor { changed.phase == .ready && !changed.isEdited }
+        driver.state.withLock { $0.ran = [] }
+
+        let model = TableDesignModel(place: TablePlace(connection: "s", database: "app", schema: "shop"), store: store)
+        model.loadIfNeeded()
+        model.edit { $0.table.name = "fresh" }
+        model.addColumn()
+        let id = try #require(model.selected)
+        model.edit { $0[id] = .init(name: "a", type: "int") }
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        let review = try #require(shown)
+        var (asked, closed) = ([String](), 0)
+        review.onClose = { closed += 1 }
+        review.confirm = {
+            asked.append("\($0) \($1)")
+            // No, then yes.
+            return asked.count > 1
+        }
+        review.run()
+        await waitFor { asked.count == 1 && review.phase == .asking }
+        let table = CatalogObject(kind: .table, schema: "shop", name: "fresh")
+        #expect(asked == ["Create “fresh”? \(table): reader@% reads it."])
+        #expect(driver.state.withLock { $0.ran }.isEmpty && closed == 0 && review.failure == nil && model.isNew)
+        review.run()
+        await waitFor { model.phase == .ready && !model.isNew }
+        #expect(asked.count == 2 && closed == 1 && driver.state.withLock { $0.ran }.count == 1)
     }
 
     @Test func aTableThatIsGoneSaysSo() async {

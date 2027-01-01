@@ -126,15 +126,31 @@ extension MySQLConnection {
                 let lost = try self.users(withRightsOn: object.name, in: object.schema).map {
                     "Permissions given on this table alone stay with the name \(object.name), and apply to the next table that gets it: \($0)."
                 }
-                let gained = try self.users(withRightsOn: name, in: object.schema).map {
-                    "There are permissions left on the name \(name), which will apply to this table: \($0)."
-                }
+                let gained = try self.warning(ofRightsLeftOn: name, in: object.schema, for: .table)
                 let warnings = [lost, gained].compactMap { $0 }
                 return warnings.isEmpty ? nil : warnings.joined(separator: "\n\n")
             } catch let error as DatabaseError where error.kind == .query {
                 return "Permissions given on a table alone stay with its name. This user may not see whether there are any on "
                     + "\(object.name), which would be lost, or on \(name), which would apply to this table."
             }
+        }
+    }
+
+    /// The rights given on a dropped table or view alone wait for the next of either that has its name.
+    func warning(creating object: CatalogObject) async throws -> String? {
+        try await reading {
+            do {
+                return try self.warning(ofRightsLeftOn: object.name, in: object.schema, for: object.kind)
+            } catch let error as DatabaseError where error.kind == .query {
+                return "Permissions given on a table or a view alone stay with its name when it is dropped. This user may not see whether "
+                    + "there are any on \(object.name), which would apply to this \(object.kind.rawValue)."
+            }
+        }
+    }
+
+    private func warning(ofRightsLeftOn name: String, in schema: String?, for kind: CatalogObject.Kind) throws -> String? {
+        try users(withRightsOn: name, in: schema).map {
+            "There are permissions left on the name \(name), which will apply to this \(kind.rawValue): \($0)."
         }
     }
 

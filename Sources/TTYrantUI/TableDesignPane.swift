@@ -1052,11 +1052,16 @@ final class TableDesignModel {
         let review = TableDesignReview(
             name: name, place: whereItIs, isNew: isNew, script: script, warnings: design.warnings + script.warnings,
             dialect: driver.dialect)
-        review.perform = { willSend in
+        review.perform = { [unowned review] willSend in
             try await store.change(
                 place.connection, database: place.database, sql: script.sql, willSend: willSend,
                 check: { connection in
-                    guard let original else { return }
+                    guard let original else {
+                        let table = CatalogObject(kind: .table, schema: place.schema, name: made.name)
+                        guard let warning = try await connection.warning(creating: table) else { return }
+                        guard await review.goesOn(despite: warning) else { throw CancellationError() }
+                        return
+                    }
                     guard try await connection.describe(place.object) == original else { throw TableDesignReview.Outdated() }
                 })
         }
