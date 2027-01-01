@@ -264,6 +264,68 @@ import Testing
         #expect(try #require(match(SessionRecord(try agent()), "KEY-1")).score > worksOn.score)
     }
 
+    /// The pane still holds the turns from before the `/clear`, but the work is another now.
+    @Test func whatAPaneHasMovedOnFromDoesNotComeFirst() throws {
+        func apply(_ name: String, _ session: String, _ rest: String, to roster: inout AgentRoster) throws {
+            let json = #"{"hook_event_name":"\#(name)","session_id":"\#(session)",\#(rest)}"#
+            roster.apply(try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))))
+        }
+        let ticket = AgentTicket(
+            plugin: "p", ticket: "1", key: "KEY-1", title: "T", url: "https://example.com/1", status: "Open",
+            progress: .toDo, reason: .branch)
+        var saved = TurnArchive(
+            sessionID: "past", transcriptPath: nil, turns: [], pullRequests: [pull.url], openedPullRequests: [pull.url: true])
+        saved.tickets = [ticket]
+        let past = SessionRecord(saved)
+
+        var roster = AgentRoster()
+        try apply("SessionStart", "a", #""source":"startup""#, to: &roster)
+        try apply("UserPromptSubmit", "a", #""prompt":"go""#, to: &roster)
+        roster.note(pullRequests: [pull.url], paneID: "p")
+        roster.change(ticketsOf: "a", paneID: "p") { $0.add(ticket) }
+        func score(_ text: String, branchPull: String? = nil) throws -> SearchScore {
+            let agent = try #require(roster["p"])
+            return try #require(SessionRecord(agent, branchPull: branchPull).matchNames(SearchQuery(text))).score
+        }
+        func pastScore(_ text: String) throws -> SearchScore { try #require(past.matchNames(SearchQuery(text))).score }
+        #expect(try score("166") > pastScore("166") && score("KEY-1") > pastScore("KEY-1"))
+
+        try apply("SessionStart", "b", #""source":"clear""#, to: &roster)
+        #expect(try score("166") < pastScore("166"))
+        #expect(try score("KEY-1") == pastScore("KEY-1"))
+        // Still on its branch, it goes on with it.
+        #expect(try score("166", branchPull: pull.url) > pastScore("166"))
+
+        // The same number elsewhere: the one it is at work on now is the one shown.
+        roster.note(opened: [pull.url], session: "a", turn: nil, paneID: "p")
+        roster.note(pullRequests: ["https://github.com/o/x/pull/166"], paneID: "p")
+        let match = SessionRecord(try #require(roster["p"])).matchNames(SearchQuery("166"))
+        #expect(match?.detail == "Worked on PR 166 in x")
+    }
+
+    @Test func aRemovedPullRequestStaysAwayAfterAClear() throws {
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"a"}"#))
+        roster.note(pullRequests: [pull.url], paneID: "p")
+        roster.remove(pullRequest: pull.url, earlier: false, paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"b"}"#))
+        #expect(SessionRecord(try #require(roster["p"]), branchPull: pull.url).matchNames(SearchQuery("166")) == nil)
+    }
+
+    /// A number can name either: neither kind goes before the other.
+    @Test func aTicketWorkedOnIsAsCloseAsAnOpenedPullRequest() throws {
+        let opener = SessionRecord(title: "a", pulls: [.init(url: pull.url, title: nil, opened: true)])
+        var worker = SessionRecord(title: "b")
+        worker.tickets = [
+            AgentTicket(
+                plugin: "p", ticket: "166", key: "KEY-166", title: "T", url: "https://example.com/166", status: "Open",
+                progress: .toDo, reason: .branch)
+        ]
+        let query = SearchQuery("166")
+        #expect(try #require(opener.matchNames(query)).score == #require(worker.matchNames(query)).score)
+    }
+
     @Test func aSessionKnowsWhichPullRequestsItOpened() throws {
         func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
         let start = try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#)

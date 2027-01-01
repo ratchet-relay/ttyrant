@@ -238,6 +238,9 @@ public struct SessionRecord: Equatable, Sendable {
         /// Whether it is only that of the branch the session is on, which it
         /// has not been seen to change.
         var isBranchOnly = false
+        /// Whether a running session is at work on it now: not only one from
+        /// before a `/clear`.
+        var isCurrent = false
 
         public init(url: String, title: String?, opened: Bool? = nil) {
             self.url = url
@@ -264,7 +267,9 @@ public struct SessionRecord: Equatable, Sendable {
             return role + (repository.map { " in \($0)" } ?? "") + (title.map { " · \($0)" } ?? "")
         }
         /// The session that opened it comes first, one that only is on its branch last.
-        var closeness: Int { isBranchOnly ? 0 : opened.map { $0 ? 3 : 1 } ?? 2 }
+        var closeness: Int {
+            (isBranchOnly ? 0 : opened.map { $0 ? 3 : 1 } ?? 2) + (isCurrent ? SessionRecord.currentCloseness : 0)
+        }
     }
 
     /// Something said or done in the session.
@@ -294,14 +299,12 @@ public struct SessionRecord: Equatable, Sendable {
         }
     }
 
-    /// Added to the closeness of what a running session works on: it comes
-    /// before every past one, also the one that opened the pull request. The
-    /// work went on in it, as after a `/clear`.
-    private static let runningCloseness = 4
+    /// Added to the closeness of what a running session is at work on: it
+    /// comes before every past one, also the one that opened the pull
+    /// request. The work went on in it, as after a `/clear`.
+    private static let currentCloseness = 4
 
     public var title: String
-    /// Whether a pane has it, and it is not a past one.
-    private var isRunning = false
     /// The turn whose prompt the title is, for a session with no name of its own.
     private var titleTurn: Int?
     /// The turn each pull request was opened in, by URL, where that is known.
@@ -312,6 +315,8 @@ public struct SessionRecord: Equatable, Sendable {
     public var pulls: [Pull]
     /// Those it works on and those only mentioned in it.
     public var tickets: [AgentTicket] = []
+    /// Those a running session works on now, as `Pull.isCurrent`.
+    private var currentTickets: Set<AgentTicket.ID> = []
     /// The newest first.
     public private(set) var texts: [Text]
     /// The turn each of `texts` is from.
@@ -371,13 +376,14 @@ public struct SessionRecord: Equatable, Sendable {
         }
         // The same number in two repositories: the one it opened, else the latest.
         if let pull = asked.reversed().max(by: { $0.closeness < $1.closeness }) {
-            let closeness = pull.closeness + (isRunning ? Self.runningCloseness : 0)
-            return Match(score: SearchScore(.pullRequest, closeness: closeness), detail: pull.line, turn: pullTurns[pull.url])
+            return Match(score: SearchScore(.pullRequest, closeness: pull.closeness), detail: pull.line, turn: pullTurns[pull.url])
         }
         // One it works on says more than one that was only mentioned.
         let named = tickets.filter(query.names)
-        if let ticket = named.last(where: \.isLinked) ?? named.last {
-            let closeness = ticket.isLinked ? 2 + (isRunning ? Self.runningCloseness : 0) : 0
+        let current = named.last { currentTickets.contains($0.id) }
+        if let ticket = current ?? named.last(where: \.isLinked) ?? named.last {
+            // As close as a pull request it opened: a number can name either.
+            let closeness = ticket.isLinked ? 3 + (current != nil ? Self.currentCloseness : 0) : 0
             return Match(score: SearchScore(.pullRequest, closeness: closeness), detail: Self.line(ticket))
         }
         guard let score = query.score(names: [title] + otherNames.map(\.searched)) else { return nil }
@@ -468,19 +474,25 @@ extension SessionRecord {
                 }
             }
         }
-        if let url = branchPull, !pulls.contains(where: { $0.url == url }),
-            agent.sessionDetails[agent.sessionID ?? ""]?.removedPullRequests.contains(url) != true
-        {
+        // One the user has removed stays away after a `/clear` too.
+        let removed = agent.sessionDetails.values.reduce(into: Set<String>()) { $0.formUnion($1.removedPullRequests) }
+        let branchPull = branchPull.flatMap { removed.contains($0) ? nil : $0 }
+        if let url = branchPull, !pulls.contains(where: { $0.url == url }) {
             var pull = Pull(url: url, title: titles[url], opened: false)
             pull.isBranchOnly = true
             pulls.append(pull)
+        }
+        let listed = agent.listedPullRequests
+        for index in pulls.indices {
+            pulls[index].isCurrent = pulls[index].url == branchPull || listed.contains(pulls[index].url)
         }
         var branches = [branch].compactMap { $0 }
         for name in sessions.reversed().flatMap({ agent.sessionDetails[$0]?.branches ?? [] }) where !branches.contains(name) {
             branches.append(name)
         }
         self.init(title: agent.title, branches: branches, directory: agent.directory, pulls: pulls, turns: agent.turns)
-        isRunning = true
+        let held = agent.sessionTickets[agent.sessionID ?? ""]?.all ?? []
+        currentTickets = Set(held.filter { $0.isLinked && !$0.isRemoved }.map(\.id))
         for ticket in sessions.flatMap({ agent.sessionTickets[$0]?.all ?? [] }) where !ticket.isRemoved {
             if let index = tickets.firstIndex(where: { $0.id == ticket.id }) {
                 if ticket.isLinked { tickets[index] = ticket }
