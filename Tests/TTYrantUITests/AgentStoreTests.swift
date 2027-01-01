@@ -310,7 +310,7 @@ import TTYrantKit
     }
 
     /// Git cannot snapshot a repository while a file there cannot be read or
-    /// goes away: the turn's next event there looks again.
+    /// goes away: the turn's later looks try again, with no event from there.
     @Test func aRepositoryThatCouldNotBeSnapshottedIsLookedAtAgain() async throws {
         let repo = try await repository("a")
         let other = try await repository("b")
@@ -332,11 +332,12 @@ import TTYrantKit
         #expect(store.roster["pane-1"]?.turns.last?.parts.count == 1)
 
         try FileManager.default.removeItem(at: locked)
-        store.apply(event("PostToolUse", cwd: repo.path, tool: "Write", detail: file.path))
         store.apply(event("Stop", cwd: repo.path))
-        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true
-            && store.roster["pane-1"]?.turns.last?.parts.count == 2 }
-        #expect(store.roster["pane-1"]?.turns.last?.parts.last?.files?.map(\.path) == ["made.txt"])
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.first?.files != nil }
+        let parts = try #require(store.roster["pane-1"]?.turns.last?.parts)
+        #expect(parts.count == 2)
+        #expect(parts.last?.files?.map(\.path) == ["made.txt"])
+        #expect(parts.last?.unsure == ["made.txt"])
     }
 
     /// What Claude did in the user's session: never leaving the main

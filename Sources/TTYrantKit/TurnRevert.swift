@@ -18,6 +18,9 @@ public enum TurnRevert {
         /// A later turn changed the file and still holds that change; named
         /// as the user would find it, such as "turn 5".
         case laterTurn(String)
+        /// A later turn wrote it too, but is `unsure` of it and so cannot
+        /// revert it; named as in `laterTurn`.
+        case laterTurnUnsure(String)
         /// It differs from how the turn left it, or from how it was reverted.
         case changedSince
         case unknown
@@ -30,6 +33,7 @@ public enum TurnRevert {
             case .treeGone: "Its working tree is gone"
             case .unsure: "Changed before the turn's first snapshot here: reverting could lose work that was not committed"
             case .laterTurn(let turn): "Changed again in \(turn): revert it there first"
+            case .laterTurnUnsure(let turn): "Also changed in \(turn), which cannot revert it: that change would be lost"
             case .changedSince:
                 reverted
                     ? "Changed since it was reverted: putting the turn's version back would lose that"
@@ -86,18 +90,21 @@ public enum TurnRevert {
         var states: [String: State] = [:]
         for file in files {
             let path = file.path
-            // Not one that is unsure of it: it may never have touched the
-            // file, and cannot revert it. What it did change is seen below.
-            let holder = newestFirst.first { other in
+            func holds(_ other: Later, unsure: Bool) -> Bool {
                 other.turn.parts.contains { theirs in
                     theirs.root == part.root && theirs.files?.contains { $0.path == path } == true
-                        && theirs.reverted?.contains(path) != true && theirs.unsure?.contains(path) != true
+                        && theirs.reverted?.contains(path) != true && (theirs.unsure?.contains(path) == true) == unsure
                 }
             }
+            let holder = newestFirst.first { holds($0, unsure: false) }
+            // One that is unsure of it may never have touched it, and cannot
+            // revert it. If it did write it, this turn's end may have that too.
+            let writer = newestFirst.first { holds($0, unsure: true) && $0.turn.mayHaveWritten("\(part.root)/\(path)") }
             let lock: Lock? =
                 if file.isTooLarge == true { .tooLarge }
                 else if unsure.contains(path) { .unsure }
                 else if let holder { .laterTurn(holder.name) }
+                else if let writer { .laterTurnUnsure(writer.name) }
                 else if movedFromAfter.contains(path) || movedFromBefore.contains(path) { .changedSince }
                 else { nil }
             if reverted.contains(path) {

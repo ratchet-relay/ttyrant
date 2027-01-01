@@ -151,6 +151,30 @@ import Testing
         #expect(GitSnapshot.changes(from: arrival.before, to: now, in: root)?.map(\.path) == ["new/a.txt", "old/a.txt"])
     }
 
+    /// The files of a folder the turn moved in are as old as they were, and
+    /// git pairs them with none that is gone.
+    @Test func filesMovedInWithTheirFolderAreListed() throws {
+        let root = try repository()
+        let other = try repository()
+        defer {
+            try? FileManager.default.removeItem(atPath: root)
+            try? FileManager.default.removeItem(atPath: other)
+        }
+        try write("theirs\n", "shared/deep/s.txt", in: other)
+        try write("one\n", "lib/x.txt", in: root)
+        try write("something else altogether\n", "lib2/x.txt", in: root)
+        try write("start\n", "src/a.txt", in: root)
+        let started = try commitAndBegin(in: root) { try write("mine\n", "src/mine.txt", in: root) }
+        func move(_ from: String, _ to: String) throws { try FileManager.default.moveItem(atPath: from, toPath: to) }
+        try move(other + "/shared", root + "/shared")
+        try FileManager.default.removeItem(atPath: root + "/lib")
+        try move(root + "/lib2", root + "/lib")
+        // Saved as editors do, which changes the folder too: the user's file beside it stays theirs.
+        try Data("turn\n".utf8).write(to: URL(fileURLWithPath: root + "/src/a.txt"), options: .atomic)
+        let arrival = try #require(GitSnapshot.arrival(in: root, since: started))
+        #expect(arrival.unsure.sorted() == ["lib/x.txt", "lib2/x.txt", "shared/deep/s.txt", "src/a.txt"])
+    }
+
     /// A tree cannot hold a file and a folder of one name, so with the
     /// committed file back in it the user's files in the folder are not.
     @Test func filesInAFolderThatReplacedACommittedFileAreNotRevertable() throws {
@@ -205,6 +229,35 @@ import Testing
         // What that turn did change since is still not lost.
         try write("theirs\n", "f.txt", in: root)
         #expect(TurnRevert.states(of: part, running: false, later: others) == ["f.txt": .locked(.changedSince)])
+    }
+
+    /// Two turns at once: this one's end already has what the other wrote.
+    @Test(arguments: ["f.txt", String(repeating: "long/", count: 50) + "f.txt"])
+    func aFileALaterTurnWroteIsLockedThoughThatTurnCannotRevertIt(name: String) throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let started = Date()
+        let part = try turn(in: root) { try write("turn\ntheirs\n", name, in: root) }
+        var theirs = Agent.Turn.Part(root: root, before: part.before, unsure: [name])
+        theirs.after = part.after
+        theirs.files = part.files
+        var other = later("turn 1 of B", theirs, started: started)
+        let input = try JSONSerialization.data(withJSONObject: [
+            "hook_event_name": "PreToolUse", "tool_name": "NotebookEdit", "tool_input": ["notebook_path": "\(root)/\(name)"],
+        ])
+        let event = try #require(AgentEvent(paneID: "p", payload: input))
+        func states() -> [String: TurnRevert.State] { TurnRevert.states(of: part, running: false, later: [other]) }
+
+        other.turn.toolCount = 1
+        other.turn.tools = [.init(id: 1, name: "NotebookEdit", detail: event.toolDetail, date: started, isSubagent: false)]
+        #expect(states() == [name: .locked(.laterTurnUnsure("turn 1 of B"))])
+        other.turn.tools[0].failed = true
+        #expect(states() == [name: .ready])
+        other.turn.tools[0] = .init(id: 1, name: "Read", detail: event.toolDetail, date: started, isSubagent: false)
+        #expect(states() == [name: .ready])
+        // More calls than are kept: one of those may have.
+        other.turn.toolCount = 2
+        #expect(states() == [name: .locked(.laterTurnUnsure("turn 1 of B"))])
     }
 
     /// Nothing in a folder made during the turn is older than the turn.

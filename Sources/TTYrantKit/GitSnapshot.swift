@@ -48,9 +48,11 @@ public enum GitSnapshot {
             return Arrival(before: head, unsure: [])
         }
         guard let now = take(in: root), let files = changes(from: head, to: now, in: root) else { return nil }
-        var doubted = Set(files.map(\.path).filter { changed($0, in: root) >= started })
+        var doubted = Set(files.map(\.path).filter {
+            changed($0, in: root) >= started || isMoved($0, in: root, since: started)
+        })
         if !doubted.isEmpty {
-            // Renaming a folder leaves the files in it as old as they were.
+            // A folder moved and then written in does not show that it was moved.
             guard let renames = renames(from: head, to: now, in: root) else { return nil }
             doubted.formUnion(renames.filter { doubted.contains($0.from) }.map(\.to))
         }
@@ -88,8 +90,28 @@ public enum GitSnapshot {
             guard parent != place, !parent.isEmpty else { return .distantFuture }
             place = parent
         }
-        let time = status.st_ctimespec
-        return Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+        return date(status.st_ctimespec)
+    }
+
+    /// Whether a folder `path` is in, under `root`, was moved since
+    /// `started`: that leaves the files in it as old as they were. It changes
+    /// the folder's status alone, where a file saved in it changes both dates.
+    private static func isMoved(_ path: String, in root: String, since started: Date) -> Bool {
+        var folder = (path as NSString).deletingLastPathComponent
+        while !folder.isEmpty {
+            var status = stat()
+            if lstat((root as NSString).appendingPathComponent(folder), &status) == 0,
+                date(status.st_ctimespec) >= started, date(status.st_mtimespec) < started
+            {
+                return true
+            }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
+    private static func date(_ time: timespec) -> Date {
+        Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
     }
 
     /// `tree` with `paths` as they are in `other`, gone if it lacks them.
