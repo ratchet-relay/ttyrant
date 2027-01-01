@@ -173,6 +173,48 @@ import TTYrantKit
         #expect(controller.statusBar.shownPath == PathDisplay.abbreviated(repo, home: NSHomeDirectory()))
     }
 
+    /// A working tree is not removed from under a pane, whichever window the
+    /// pane is in and whatever repository that window shows.
+    @Test func aPaneInAnotherWindowKeepsItsWorktree() async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-in-use-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("repo").path
+        let linked = base.appendingPathComponent("repo-b7").path
+        // A working tree inside the linked one is not the linked one.
+        let inner = linked + "/trees/inner"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo) != nil)
+        try #require(
+            await git(
+                ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "--quiet", "--allow-empty", "-m", "First"], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "side", linked], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "inner", inner], in: repo) != nil)
+
+        // Only a window the app opened is one of its others.
+        app.perform(.newWindow)
+        let controller = makeWindow()
+        let other = try #require(app.allWindows(first: controller).last)
+        defer { close(controller, other) }
+        try #require(other !== controller)
+        controller.newTab(directory: repo)
+        #expect(await waitUntil { controller.gitModel.status?.worktrees.count == 3 })
+        #expect(controller.programs(inWorktree: linked) == (0, 0))
+
+        other.newTab(directory: linked)
+        #expect(await waitUntil { controller.programs(inWorktree: linked) == (0, 1) })
+        #expect(controller.gitModel.paneCounts[linked] == nil)
+        other.newTab(directory: inner)
+        #expect(await waitUntil { controller.programs(inWorktree: inner) == (0, 1) })
+        // The other window shows no repository now, and still counts by this one's.
+        other.newTab(directory: base.path)
+        #expect(await waitUntil { other.gitModel.status == nil })
+        #expect(controller.programs(inWorktree: linked) == (0, 1))
+
+        controller.newTab(directory: linked)
+        #expect(await waitUntil { controller.programs(inWorktree: linked) == (1, 1) })
+    }
+
     /// The folder and the branch in the status bar are of the same place: the
     /// agent's while it runs, the shell's before and after.
     @Test func theStatusBarShowsTheFolderAndBranchOfOnePlace() async throws {
