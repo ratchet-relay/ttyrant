@@ -115,6 +115,10 @@ private final class TableServer: Sendable {
         var reads: [String: Int] = [:]
         /// Reading a catalog waits while this is so.
         var isHeld = false
+        /// How many of those that wait go on all the same.
+        var letsThrough = 0
+        /// Reads that hang, each by its database and which of its reads it is. The list's are under "".
+        var hung: Set<String> = []
         /// What a tab asks once a run is done waits while this is so.
         var holdsEnd = false
         var isDown = false
@@ -184,15 +188,31 @@ private struct TableDriver: DatabaseDriver {
             return isOpen
         }
         func currentSchema() async -> String? { driver.hasSchemas ? "public" : nil }
-        func databases() async throws -> [String] { driver.server.state.withLock { $0.databases.keys.sorted() } }
+        func databases() async throws -> [String] {
+            let (names, turn) = driver.server.state.withLock { state in
+                state.reads["", default: 0] += 1
+                return (state.databases.keys.sorted(), state.reads[""] ?? 0)
+            }
+            await hang("", turn)
+            return names
+        }
+        private func hang(_ name: String, _ turn: Int) async {
+            while driver.server.state.withLock({ $0.hung.contains("\(name) \(turn)") }) { try? await Task.sleep(for: .milliseconds(5)) }
+        }
         func catalog() async throws -> [CatalogNode] {
             let name = database ?? ""
-            let tables = driver.server.state.withLock { state in
+            let (tables, turn) = driver.server.state.withLock { state in
                 state.reads[name, default: 0] += 1
-                return state.databases[name]
+                return (state.databases[name], state.reads[name] ?? 0)
             }
             guard let tables else { throw DatabaseError(kind: .query, message: "no database \(name)") }
-            while driver.server.state.withLock({ $0.isHeld }) { try? await Task.sleep(for: .milliseconds(5)) }
+            while driver.server.state.withLock({ state in
+                guard state.isHeld else { return false }
+                guard state.letsThrough > 0 else { return true }
+                state.letsThrough -= 1
+                return false
+            }) { try? await Task.sleep(for: .milliseconds(5)) }
+            await hang(name, turn)
             let nodes = tables.map { CatalogNode(name: $0, kind: "table") }
             return driver.hasSchemas ? [CatalogNode(name: "public", kind: "schema", children: nodes)] : nodes
         }
@@ -387,5 +407,116 @@ private struct TableDriver: DatabaseDriver {
         server.state.withLock { $0.isDown = true }
         store.refresh("s")
         await waitFor { store.state("s") == .failed("down") }
+    }
+
+    /// However often it is asked for, one read runs at a time. What it finds
+    /// shows when it is done, and one more finds what changed meanwhile.
+    @Test func refreshingAgainKeepsTheReadUnderWay() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["first"], true) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        #expect(store.isRereading("s", database: "app") && !store.isRereading("s", database: "other"))
+        server.state.withLock { $0.databases["app"] = ["second"] }
+        for _ in 0..<5 { store.reread("s", database: "app") }
+        await pause()
+        #expect(reads("app") == 2 && tables(store, "app") == ["orders"])
+
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["second"] && !store.isRereading("s", database: "app") }
+        await pause()
+        #expect(reads("app") == 3)
+    }
+
+    /// The one under way is shown even while the next is being read.
+    @Test func aSlowReadIsShownBeforeTheNextIsDone() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["first"], true) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        store.reread("s", database: "app")
+        server.state.withLock { ($0.databases["app"], $0.letsThrough) = (["second"], 1) }
+        await waitFor { reads("app") == 3 }
+        #expect(tables(store, "app") == ["first"] && store.isRereading("s", database: "app"))
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["second"] }
+    }
+
+    /// A read from before a rename does not put the old name back.
+    @Test func aReadFromBeforeARenameIsNotShown() async throws {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { $0.isHeld = true }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        try await store.rename(
+            "s", database: "app", table: CatalogObject(kind: .table, schema: "public", name: "orders"), to: "sales")
+        #expect(tables(store, "app") == ["sales"])
+        server.state.withLock { ($0.databases["app"], $0.letsThrough) = (["sales", "more"], 1) }
+        await waitFor { reads("app") == 3 }
+        #expect(tables(store, "app") == ["sales"])
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["sales", "more"] }
+    }
+
+    /// The tree has no such change yet, so what is found meanwhile is news.
+    @Test func aReadFromBeforeAnotherChangeIsShown() async throws {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["first"], true) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        try await store.change("s", database: "app", sql: "create table lines")
+        server.state.withLock { $0.letsThrough = 1 }
+        await waitFor { reads("app") == 3 }
+        #expect(tables(store, "app") == ["first"])
+        server.state.withLock { $0.isHeld = false }
+        await waitFor { tables(store, "app") == ["first", "lines"] }
+    }
+
+    /// One that has taken too long is replaced by the next, and what it finds is dropped.
+    @Test func aReadThatHangsIsReplaced() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { ($0.databases["app"], $0.hung) = (["old"], ["app 2"]) }
+        store.reread("s", database: "app")
+        await waitFor { reads("app") == 2 }
+        store.rereadPatience = .zero
+        server.state.withLock { $0.databases["app"] = ["new"] }
+        store.reread("s", database: "app")
+        await waitFor { tables(store, "app") == ["new"] && !store.isRereading("s", database: "app") }
+        server.state.withLock { $0.hung = [] }
+        await pause()
+        #expect(reads("app") == 3 && tables(store, "app") == ["new"])
+    }
+
+    @Test func aListThatHangsIsReplaced() async {
+        let store = await store(hasSchemas: true)
+        let before = reads("")
+        server.state.withLock { $0.hung = [" \(before + 1)"] }
+        store.refresh("s")
+        await waitFor { reads("") == before + 1 }
+        store.rereadPatience = .zero
+        server.state.withLock { $0.databases["fresh"] = [] }
+        store.refresh("s")
+        await waitFor { databases(store)?.contains("fresh") == true && !store.isRereadingList("s") }
+        server.state.withLock { $0.hung = [] }
+        await pause()
+        #expect(reads("") == before + 2 && databases(store)?.contains("fresh") == true)
+    }
+
+    /// Turned off and on again, it does not wait for a read that hangs.
+    @Test func connectingAgainGivesUpOnARead() async {
+        let store = await store(hasSchemas: true)
+        server.state.withLock { $0.isHeld = true }
+        store.refresh("s")
+        await waitFor { reads("app") == 2 }
+        store.disconnect("s")
+        #expect(!store.isRereading("s", database: "app") && !store.isRereadingList("s"))
+        store.connect("s")
+        await waitFor { databases(store) != nil }
+        store.loadCatalog("s", database: "app")
+        await waitFor { reads("app") == 3 }
+        server.state.withLock { ($0.databases["app"], $0.isHeld) = (["new"], false) }
+        await waitFor { tables(store, "app") != nil }
+        store.reread("s", database: "app")
+        await waitFor { tables(store, "app") == ["new"] && !store.isRereading("s", database: "app") }
     }
 }
