@@ -40,6 +40,8 @@ final class TableDesignReview {
 
     /// Runs the statements, calling back right before they are sent.
     @ObservationIgnored var perform: (_ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _ in }
+    /// The question, and who gets to a new table.
+    @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Create") }
     @ObservationIgnored var onApplied: () -> Void = {}
     @ObservationIgnored var onHalfApplied: () -> Void = {}
     /// The sheet was closed on an error.
@@ -59,6 +61,11 @@ final class TableDesignReview {
 
     /// A table's is a script of statements; a routine is one thing that is saved.
     var action: String { noun == "table" ? "Run" : "Save" }
+
+    /// Asks about a warning, unless the sheet was closed meanwhile.
+    func goesOn(despite warning: String) async -> Bool {
+        await Confirm.fromTask { self.task?.isCancelled == false && self.confirm("Create “\(self.name)”?", warning) }
+    }
 
     func run() {
         guard phase == .asking else { return }
@@ -80,6 +87,11 @@ final class TableDesignReview {
     private func failed(_ error: any Error) {
         // Canceled before anything was sent: the sheet is gone already.
         if phase == .checking, Task.isCancelled { return }
+        // The user said no to a warning.
+        if phase == .checking, error is CancellationError {
+            phase = .asking
+            return
+        }
         if error is Outdated {
             failure = "The \(noun) was changed after this tab read it, so nothing was run. Cancel, then reload the tab to see it as it is now."
             phase = .asking

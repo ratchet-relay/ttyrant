@@ -806,14 +806,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             try await app.connections.rename(
                 connection, database: database, object, to: name,
                 confirm: { warning in
-                    await withCheckedContinuation { done in
-                        // Not from the main queue, which the dialog would hold up.
-                        RunLoop.main.perform {
-                            MainActor.assumeIsolated {
-                                done.resume(returning: self.queryPrompts.rename("Rename “\(object.name)” to “\(name)”?", warning))
-                            }
-                        }
-                    }
+                    await Confirm.fromTask { self.queryPrompts.rename("Rename “\(object.name)” to “\(name)”?", warning) }
                 }, check: checkTabs)
             for tab in tabs() { tab.objectWasRenamed(to: name) }
             return true
@@ -2918,8 +2911,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             table: table,
             place: container.isEmpty ? "On \(connection.name)" : "In \(container) on \(connection.name)",
             parts: driver.capabilities.duplicateParts ?? [], taken: taken)
-        model.perform = { [weak self] copy, willSend in
-            try await store.duplicate(id, database: database, table: table, as: copy, willSend: willSend)
+        model.perform = { [weak self, unowned model] copy, willSend in
+            try await store.duplicate(
+                id, database: database, table: table, as: copy, confirm: { await model.goesOn(despite: $0) }, willSend: willSend)
             self?.connectionsModel.showTable(copy.name, id, database: database, schema: table.schema)
         }
         guard let dialog = DialogSheet.show(TableDuplicateSheet(model: model), titled: "Duplicate Table", on: window)
@@ -3566,6 +3560,13 @@ enum Confirm {
         alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Asks in the middle of a task: not from the main queue, which the dialog would hold up.
+    static func fromTask(_ ask: @escaping @MainActor () -> Bool) async -> Bool {
+        await withCheckedContinuation { done in
+            RunLoop.main.perform { MainActor.assumeIsolated { done.resume(returning: ask()) } }
+        }
     }
 
     /// Puts ssh's question about a host key it does not know to the user.

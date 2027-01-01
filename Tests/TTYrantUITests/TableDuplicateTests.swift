@@ -16,6 +16,8 @@ private struct State {
     var failures: [String: DatabaseError] = [:]
     var waitsOn: String?
     var isStopped = false
+    /// What the connection says of a new table.
+    var warning: String?
     var open = 0
 }
 
@@ -56,6 +58,7 @@ private struct ServerDriver: DatabaseDriver {
         func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
             TableDuplicateScript(setup: "setup", create: "create", finish: "finish", undo: "undo")
         }
+        func warning(creating table: CatalogObject) async throws -> String? { state.withLock { $0.warning.map { "\(table.name): \($0)" } } }
         func close() async { state.withLock { $0.open -= 1 } }
     }
 }
@@ -90,14 +93,22 @@ private struct ServerDriver: DatabaseDriver {
 
     private func sheet(_ store: ConnectionStore, closed: @escaping () -> Void) -> TableDuplicateModel {
         let model = TableDuplicateModel(table: orders, place: "", parts: [.foreignKeys, .triggers])
-        model.perform = { try await store.duplicate("s", database: nil, table: orders, as: $0, willSend: $1) }
+        model.confirm = { _, _ in
+            Issue.record("asked")
+            return false
+        }
+        model.perform = { [unowned model] in
+            try await store.duplicate(
+                "s", database: nil, table: orders, as: $0, confirm: { await model.goesOn(despite: $0) }, willSend: $1)
+        }
         model.onClose = closed
         return model
     }
 
     @Test func theCopyIsInTheTreeAtOnce() async throws {
         let store = await store()
-        try await store.duplicate("s", database: nil, table: orders, as: .init(name: "orders_copy", includesRows: true))
+        try await store.duplicate(
+            "s", database: nil, table: orders, as: .init(name: "orders_copy", includesRows: true), confirm: { _ in false })
         #expect(tables(store) == ["orders", "orders_copy"])
         #expect(ran == ["setup", "create", "finish"])
         await waitFor { driver.state.withLock { $0.open } == 0 }
@@ -108,9 +119,31 @@ private struct ServerDriver: DatabaseDriver {
     @Test func theCopyIsSelected() async throws {
         let store = await store()
         let model = ConnectionsPanelModel(store: store)
-        try await store.duplicate("s", database: nil, table: orders, as: .init(name: "orders_copy", includesRows: true))
+        try await store.duplicate(
+            "s", database: nil, table: orders, as: .init(name: "orders_copy", includesRows: true), confirm: { _ in false })
         model.showTable("orders_copy", "s", database: nil, schema: "shop")
         #expect(model.selectedRow?.name == "orders_copy")
+    }
+
+    @Test func aWarningIsAskedAboutBeforeAnythingIsMade() async {
+        let store = await store()
+        driver.state.withLock { $0.warning = "reader@% reads it." }
+        var (asked, closed) = ([String](), 0)
+        let model = sheet(store) { closed += 1 }
+        model.confirm = {
+            asked.append("\($0) \($1)")
+            // No, then yes.
+            return asked.count > 1
+        }
+        model.run()
+        await waitFor { asked.count == 1 && model.phase == .asking }
+        #expect(asked == ["Duplicate “orders” as “orders_copy”? orders_copy: reader@% reads it."])
+        // It stays, to choose another name.
+        #expect(ran.isEmpty && closed == 0 && model.failure == nil)
+        await waitFor { driver.state.withLock { $0.open } == 0 }
+        model.run()
+        await waitFor { closed == 1 }
+        #expect(asked.count == 2 && ran == ["setup", "create", "finish"])
     }
 
     /// `create` that failed made nothing: a table of that name is another's.
@@ -131,7 +164,7 @@ private struct ServerDriver: DatabaseDriver {
             $0.failures["create"] = DatabaseError(kind: .canceled, message: "stopped", resultsBefore: [QueryResult()])
         }
         await #expect(throws: DatabaseError.self) {
-            try await store.duplicate("s", database: nil, table: orders, as: .init(name: "c", includesRows: true))
+            try await store.duplicate("s", database: nil, table: orders, as: .init(name: "c", includesRows: true), confirm: { _ in false })
         }
         #expect(ran == ["setup", "create", "undo"])
     }

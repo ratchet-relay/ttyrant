@@ -1064,7 +1064,8 @@ struct MySQLDriverTests {
         await store.save(SavedConnection(id: "s", name: "S", driver: driver.id, values: values))
         let table = CatalogObject(kind: .table, name: "slow")
         let copying = Task {
-            try await store.duplicate("s", database: nil, table: table, as: .init(name: "slow_copy", includesRows: true))
+            try await store.duplicate(
+                "s", database: nil, table: table, as: .init(name: "slow_copy", includesRows: true), confirm: { _ in true })
         }
         let isCopying = "select count(*) from information_schema.PROCESSLIST where INFO like 'INSERT INTO `slow_copy`%'"
         for _ in 0..<1000 where try await value(isCopying, on: connection) == "0" { try await Task.sleep(for: .milliseconds(5)) }
@@ -2211,6 +2212,38 @@ struct MySQLRenameTests {
         #expect(gained.contains("left on the name rights_old") && gained.contains("table_reader@%, table_writer@%"))
         #expect(!gained.contains("stay with the name"))
         for sql in ["drop table `Rights ``New`", "drop user table_reader, table_writer"] { try await run(sql) }
+        await connection.close()
+    }
+
+    /// Who could read a dropped table reads the next one of its name, a copy too.
+    @Test func aNewTableWarnsOfRightsLeftOnItsName() async throws {
+        let driver = MySQLDriver()
+        let settings = try #require(TestServer.shared).settings
+        let connection = try await driver.connect(settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        for sql in [
+            "drop table if exists left_over, left_copy", "drop user if exists left_reader", "create table left_over (a int)",
+            "create table left_copy (a int)", "create user left_reader identified by 'reads'",
+        ] { try await run(sql) }
+        let copy = CatalogObject(kind: .table, name: "left_copy")
+        #expect(try await connection.warning(creating: copy) == nil)
+        for sql in ["grant select on left_copy to left_reader", "drop table left_copy"] { try await run(sql) }
+        let warning = try #require(try await connection.warning(creating: copy))
+        #expect(warning.contains("left on the name left_copy") && warning.hasSuffix(": left_reader@%."))
+        #expect(try await connection.warning(creating: CatalogObject(kind: .table, name: "left_other")) == nil)
+        // The warning is true: the copy can be read, and the original cannot.
+        let script = try await connection.script(
+            duplicating: CatalogObject(kind: .table, name: "left_over"), as: .init(name: copy.name, includesRows: true))
+        for sql in [script.setup, script.create, script.finish] where !sql.isEmpty { try await run(sql) }
+        var others = settings
+        (others["user"], others["password"]) = ("left_reader", "reads")
+        let reader = try await driver.connect(others)
+        _ = try await reader.run("select * from left_copy", rowLimit: 1)
+        await #expect(throws: DatabaseError.self) { try await reader.run("select * from left_over", rowLimit: 1) }
+        // One who may not look is told that.
+        #expect(try await reader.warning(creating: copy)?.contains("may not see") == true)
+        await reader.close()
+        for sql in ["drop table left_over, left_copy", "drop user left_reader"] { try await run(sql) }
         await connection.close()
     }
 
