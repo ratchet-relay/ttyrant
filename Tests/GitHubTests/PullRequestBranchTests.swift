@@ -167,6 +167,87 @@ import Testing
         #expect(try await find([FakeGitHub.pull(9, "CLOSED"), FakeGitHub.pull(8, "MERGED")]) == 9)
     }
 
+    // MARK: A name used again
+
+    private static let now = Date()
+
+    private func commit(_ message: String) throws {
+        try git("-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", message)
+    }
+
+    private func head(of branch: String) throws -> String {
+        String(decoding: try #require(Git.run(["rev-parse", branch], in: repo)), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// One that ended an hour from now, or an hour ago, by when the branches here were made.
+    private func ended(_ number: Int, _ state: String = "MERGED", before: Bool, commit: String = "0123") -> String {
+        FakeGitHub.pull(number, state, with: [
+            "closedAt": "\"\((Self.now + (before ? -3600 : 3600)).ISO8601Format())\"", "headRefOid": "\"\(commit)\"",
+        ])
+    }
+
+    @Test(arguments: ["MERGED", "CLOSED"]) func aNewBranchDoesNotHaveThePullRequestOfAnOldOne(_ state: String) async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        #expect(try await find([ended(9, state, before: true)]) == nil)
+        // Work on it changes nothing, nor does a push.
+        try git("checkout", "--quiet", "feature")
+        try commit("b")
+        try push(to: "origin")
+        #expect(try await find([ended(9, state, before: true)]) == nil)
+        // Its own goes before the old one, and an open one is always its own.
+        #expect(try await find([ended(9, state, before: true), ended(8, before: false)]) == 8)
+        #expect(try await find([ended(9, state, before: true), FakeGitHub.pull(8)]) == 8)
+    }
+
+    /// As in a worktree made with `-B`, or a branch that is given the name later.
+    @Test func aBranchStartedAgainOrRenamedIsNew() async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        try git("branch", "--force", "feature", "main")
+        #expect(place?.start?.commit == (try head(of: "main")))
+        #expect(try await find([ended(9, before: true)]) == nil)
+        try git("branch", "-m", "feature", "other")
+        try git("branch", "-m", "other", "feature")
+        #expect(place?.start != nil)
+        #expect(try await find([ended(9, before: true)]) == nil)
+    }
+
+    /// The local branch has neither the last commit, when it is behind, nor the one on main, after a squash.
+    @Test(arguments: ["MERGED", "CLOSED"]) func aBranchKeepsItsPullRequestOnceItEnds(_ state: String) async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        try push(to: "origin")
+        #expect(try await find([ended(9, state, before: false)]) == 9)
+    }
+
+    @Test func aBranchCheckedOutAgainHasItsPullRequest() async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        try git("checkout", "--quiet", "feature")
+        try commit("b")
+        try push(to: "origin")
+        let last = try head(of: "feature")
+        try git("checkout", "--quiet", "main")
+        // From its last commit.
+        try git("branch", "--quiet", "-D", "feature")
+        try git("branch", "feature", last)
+        #expect(try await find([ended(9, before: true, commit: last)]) == 9)
+        #expect(try await find([ended(9, before: true)]) == nil)
+        // From the one on GitHub, as last fetched: behind it.
+        try git("branch", "--quiet", "-D", "feature")
+        try git("checkout", "--quiet", "feature")
+        #expect(try await find([ended(9, before: true)]) == 9)
+        try git("checkout", "--quiet", "main")
+        try git("branch", "--quiet", "-D", "feature")
+        try git("branch", "feature", "origin/feature")
+        #expect(try await find([ended(9, before: true)]) == 9)
+    }
+
+    @Test func withoutAReflogTheNameIsEnough() async throws {
+        try remote("origin", "https://github.com/o/r.git")
+        try git("reflog", "expire", "--expire=all", "refs/heads/feature")
+        #expect(place != nil)
+        #expect(place?.start == nil)
+        #expect(try await find([ended(9, before: true)]) == 9)
+    }
+
     @Test func theDefaultBranchHasNone() async throws {
         try remote("origin", "https://github.com/o/r.git")
         try push(to: "origin", as: "main")
