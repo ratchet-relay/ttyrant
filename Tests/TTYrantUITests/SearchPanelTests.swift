@@ -1,5 +1,6 @@
 import AppKit
 import FakeGitHubAPI
+import PluginKit
 import SwiftTerm
 import Testing
 import TerminalEngine
@@ -313,6 +314,50 @@ import TTYrantKit
         #expect(found.first?.detail.hasSuffix("Opened PR 166 in r") == true)
         // What was asked is gone with the turn.
         #expect(await past.slowResults(for: SearchQuery("popover")).isEmpty)
+    }
+
+    /// A pull request goes on in a new session after a `/clear`, its opener's
+    /// turns removed: the pane comes first, before anything is pushed from it.
+    @Test func thePaneThatGoesOnWithAPullRequestComesBeforeItsOpener() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        let repo = dir.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for arguments in [
+            ["init", "--quiet", "-b", "feature"],
+            ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "a"],
+        ] { try #require(Git.run(arguments, in: repo.path) != nil) }
+        let transcript = dir.appendingPathComponent("t.jsonl")
+        try Data(#"{"type":"ai-title","aiTitle":"Build the panel"}"#.utf8).write(to: transcript)
+        let (old, new) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        let url = "https://github.com/o/r/pull/166"
+        let archive = dir.appendingPathComponent("turns")
+        try TurnArchive(
+            sessionID: old, transcriptPath: transcript.path, turns: [], pullRequests: [url], openedPullRequests: [url: true]
+        ).save(in: archive)
+
+        let store = AgentStore(archive: archive)
+        store.set(pullPlugins: ["github"])
+        for (source, session) in [("startup", old), ("clear", new)] {
+            let fields = ["hook_event_name": "SessionStart", "source": source, "session_id": session, "cwd": repo.path]
+            store.apply(try #require(AgentEvent(paneID: "p", payload: JSONSerialization.data(withJSONObject: fields))))
+        }
+        try await wait { store.git["p"]?.branchName == "feature" }
+        let folder = try #require(store.git["p"]?.root)
+        let pull = PullRequest(number: 166, title: "T", url: url, state: .open)
+        let report = PullRequestReport(branches: [
+            .init(folder: folder, name: "feature", isPushed: true, answer: .init(pull: pull, asked: Date()))
+        ])
+        try store.take(
+            PluginUpdate(role: "pulls", content: PullRequestUpdate(report: report).content()), from: "github", name: "GitHub")
+        #expect(store.roster["p"]?.pullRequests.isEmpty == true)
+
+        let past = PastSessionSearchSource(store: store) { _, _ in }
+        _ = await past.slowResults(for: SearchQuery("166"))
+        let model = SearchModel(prompt: "", query: "166", sources: [past, AgentSearchSource(store: store) { _, _ in }])
+        defer { model.cancel() }
+        #expect(model.results.map(\.id) == ["pane:p", "session:" + old])
+        #expect(model.highlighted == "pane:p")
     }
 
     @Test func thePanelTakesTheKeyboardAndGrowsWithItsList() {
