@@ -3259,6 +3259,72 @@ struct PostgresPlanTests {
         #expect(try runs("c.a") == nil)
     }
 
+    /// However many partitions there are. One lookup for each took minutes on a slow network.
+    @Test func theRowsOfAllTablesAreAskedForAtOnce() throws {
+        func scan(_ name: String, _ more: String = "") -> String {
+            """
+            {"Node Type": "Seq Scan", "Parent Relationship": "Member", "Schema": "s", "Relation Name": "\(name)", "Alias": "\(name)",
+             "Total Cost": 5000, "Plan Rows": 30, "Filter": "((SubPlan 1) AND (SubPlan 2))"\(more)}
+            """
+        }
+        func subquery(_ number: Int) -> String {
+            """
+            {"Node Type": "Result", "Parent Relationship": "SubPlan", "Subplan Name": "SubPlan \(number)", "Total Cost": 1, "Plan Rows": 1}
+            """
+        }
+        let json = """
+            [{"Plan": {"Node Type": "Append", "Total Cost": 10000, "Plan Rows": 60, "Plans": [
+              \(scan("a", ", \"Plans\": [\(subquery(1)), \(subquery(2))]")), \(scan("b"))]}}]
+            """
+        var asked: [Set<PostgresPlan.Table>] = []
+        let server = PostgresPlan.Server(
+            aggregates: {
+                Issue.record("This plan needs no aggregates.")
+                return nil
+            },
+            rows: { tables in
+                asked.append(tables)
+                return [.init(schema: "s", name: "a"): 100, .init(schema: "s", name: "b"): 200]
+            })
+        let steps = all(try PostgresPlan.steps(fromJSON: json, asking: server))
+        #expect(asked == [[.init(schema: "s", name: "a"), .init(schema: "s", name: "b")]])
+        #expect(steps.filter { $0.name == "Result" }.map(\.timesRun) == [300, 300])
+        // Stopped by the user, it asks for no more and gives no plan.
+        let stopped = PostgresPlan.Server(rows: { _ in throw DatabaseError(kind: .canceled, message: "") })
+        #expect(throws: DatabaseError.self) { try PostgresPlan.steps(fromJSON: json, asking: stopped) }
+    }
+
+    @Test func aSubqueryRunsNoMoreOftenThanAnyKindOfTableHasRows() async throws {
+        let file = NSTemporaryDirectory() + "ttyrant-plan-\(UUID().uuidString).csv"
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let parts = (0..<100).map { #"create table "Part \#($0)" partition of parts for values with (modulus 100, remainder \#($0));"# }.joined()
+        let tables = """
+            create table st (id int primary key, active boolean);
+            insert into st select g, g % 2 = 0 from generate_series(1, 20) g;
+            create table wide (id int, s int, t text);
+            alter table wide alter t set storage plain;
+            insert into wide select g, g % 20 + 1, repeat('x', 1500) from generate_series(1, 5000) g;
+            create materialized view kept as select * from wide;
+            alter materialized view kept alter t set storage plain;
+            refresh materialized view kept;
+            copy wide to '\(file)' with (format csv);
+            create extension file_fdw;
+            create server plan_files foreign data wrapper file_fdw;
+            create foreign table away (id int, s int, t text) server plan_files options (filename '\(file)', format 'csv');
+            create table parts (id int, s int, t text) partition by hash (id);
+            \(parts)
+            insert into parts select * from wide;
+            analyze; analyze away;
+            """
+        try await looking(in: "plan_kinds", tables) { (_, looker) async throws in
+            for table in ["wide", "kept", "away", "parts"] {
+                let steps = all(try await looker.plan("select id from \(table) where (select active from st where st.id = \(table).s)", values: []).steps)
+                let runs = steps.first { $0.table == "st" }?.timesRun ?? 1
+                #expect((4990...5010).contains(runs), "\(table): \(runs)")
+            }
+        }
+    }
+
     /// The server is asked what is an aggregate. Without an answer, any function counts as one.
     @Test func aSubqueryBesideAnAggregateIsNotInIt() throws {
         func runs(_ output: String, _ server: PostgresPlan.Server) throws -> Double? {

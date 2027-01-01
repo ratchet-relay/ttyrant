@@ -246,24 +246,46 @@ extension PostgresConnection {
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
     }
 
-    /// Without an answer, a plan is read by what it says alone.
+    /// Without an answer, a plan is read by what it says alone. One that the
+    /// user stops ends the reading of the plan too.
     var whatPlansLeaveOut: PostgresPlan.Server {
-        // Asked once, however many steps want them.
-        var known: Set<String>?
+        func ask(_ sql: String) throws -> [[String?]]? {
+            do { return try withFullNames(find: {}) { try rows(sql) } } catch let error as DatabaseError where error.kind != .canceled { return nil }
+        }
         return .init(
             aggregates: {
-                if let known { return known }
-                let names = try? self.withFullNames(find: {}) {
-                    try self.rows("select distinct p.proname from pg_aggregate a join pg_proc p on p.oid = a.aggfnoid")
-                }
-                known = names.map { Set($0.compactMap { $0.first ?? nil }) }
-                return known
+                try ask("select distinct p.proname from pg_aggregate a join pg_proc p on p.oid = a.aggfnoid")
+                    .map { Set($0.compactMap { $0.first ?? nil }) }
             },
-            rows: { schema, name in
-                let table = CatalogObject(kind: .table, schema: schema, name: name)
-                let found = try? self.withFullNames(find: { try self.relation(table) }) { try self.statistics(ofRelation: $0) }
-                return found?.rowCount.map(Double.init)
+            rows: { tables in
+                let tables = Array(tables)
+                let found = try ask(Self.rowsOfTables(tables)) ?? []
+                return found.reduce(into: [:]) { known, row in
+                    guard row.count == 2, let place = row[0].flatMap(Int.init), let rows = row[1].flatMap(Double.init) else { return }
+                    known[tables[place]] = rows
+                }
             })
+    }
+
+    /// The rows of each table by itself, counted as in `statistics(ofRelation:)`.
+    /// All in one query, as a table can have a thousand partitions.
+    private static func rowsOfTables(_ tables: [PostgresPlan.Table]) -> String {
+        let names = tables.enumerated().map { "(\($0), \(literal($1.schema))::name, \(literal($1.name))::name)" }
+        return """
+            select place, case when size = 0 then 0
+                               when tuples < 0 then null
+                               when relkind = 'f' then nullif(tuples, 0)
+                               when relpages > 0 then round(tuples / relpages * (size / current_setting('block_size')::float8))
+                          end
+            from (
+                select v.place, c.relkind, c.reltuples::float8 as tuples, c.relpages,
+                       case when c.relkind <> 'f' then pg_relation_size(c.oid) end as size
+                from (values \(names.joined(separator: ", "))) v (place, schema, name)
+                    join pg_namespace n on n.nspname = v.schema
+                    join pg_class c on c.relnamespace = n.oid and c.relname = v.name
+                where c.relkind in ('r', 'm', 'f')
+            ) part
+            """
     }
 
     /// Before version 16 a plan for any value is one of a named statement,
@@ -327,12 +349,19 @@ enum PostgresPlan {
         }
     }
 
-    /// What a plan does not say and the server can be asked. Nil where it has no answer.
+    /// A table, a materialized view or a foreign table.
+    struct Table: Hashable {
+        var schema: String
+        var name: String
+    }
+
+    /// What a plan does not say and the server can be asked, each once for a
+    /// statement at most.
     struct Server {
-        /// The names of all aggregates.
-        var aggregates: () -> Set<String>? = { nil }
-        /// How many rows the planner takes a table to have.
-        var rows: (_ schema: String?, _ table: String) -> Double? = { _, _ in nil }
+        /// The names of all aggregates. Nil where it has no answer.
+        var aggregates: () throws -> Set<String>? = { nil }
+        /// How many rows the planner takes each table to have, of those it knows.
+        var rows: (Set<Table>) throws -> [Table: Double] = { _ in [:] }
         /// How many parameters the statement has itself.
         var parameters = 0
     }
@@ -343,7 +372,7 @@ enum PostgresPlan {
             throw DatabaseError(kind: .query, message: "The server's plan could not be read.")
         }
         // More than one where a rule rewrites the statement.
-        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map { Statement($0, server).step } }
+        return try statements.compactMap { ($0 as? [String: Any])?["Plan"] as? [String: Any] }.map { try Statement($0, server).step }
     }
 
     /// What has a field of its own in a step.
@@ -442,6 +471,15 @@ enum PostgresPlan {
         /// The steps it takes its rows from, and its `InitPlan`s.
         var inner: [Node] { children.filter { !$0.isSubquery } }
         var outer: Node? { children.first { $0.relationship == "Outer" } }
+        /// The table it reads.
+        var table: Table? {
+            guard let schema = json["Schema"] as? String, let name = json["Relation Name"] as? String else { return nil }
+            return Table(schema: schema, name: name)
+        }
+        /// How many rows an index found for it, before its filter.
+        var rowsFound: Double? {
+            type == "Bitmap Heap Scan" ? outer.flatMap { $0.type == "Bitmap Index Scan" ? $0.rows : nil } : nil
+        }
         /// Whether it puts its rows in a hash, and keeps that. Not one too large for the memory.
         var isHashed: Bool {
             ["Aggregate", "SetOp"].contains(type) && json["Strategy"] as? String == "Hashed" && (number("Planned Partitions") ?? 0) == 0
@@ -580,7 +618,9 @@ enum PostgresPlan {
     /// is paid, from the top again.
     private struct Statement {
         private let top: Node
-        private let server: Server
+        /// What the server said, where the plan needs it.
+        private var aggregates: Set<String>?
+        private var tableRows: [Table: Double] = [:]
         /// Each step after those that run it.
         private var order: [Node] = []
         /// The steps that run each subquery.
@@ -593,9 +633,8 @@ enum PostgresPlan {
 
         var step: QueryPlan.Step { PostgresPlan.step(top) }
 
-        init(_ json: [String: Any], _ server: Server) {
+        init(_ json: [String: Any], _ server: Server) throws {
             top = Node(json)
-            self.server = server
             let all = Self.all(top)
             for node in all { Self.leaveOut(in: node, all) }
             let known = Set(all.flatMap { $0.subplanName.matches(of: /\$\d+/).map { String($0.output) } } + (0..<server.parameters).map { "$\($0 + 1)" })
@@ -611,6 +650,10 @@ enum PostgresPlan {
                 if found.isEmpty, let parent = subquery.parent { found = [parent.type == "Hash" ? parent.parent ?? parent : parent] }
                 users[ObjectIdentifier(subquery)] = found
             }
+            let uses = subqueries.flatMap { subquery in users[ObjectIdentifier(subquery)]!.map { ($0, $0.texts(naming: subquery).map(\.key)) } }
+            if uses.contains(where: { $0.type == "Aggregate" && $1.contains("Output") }) { aggregates = try server.aggregates() }
+            let filtered = Set(uses.compactMap { $1.contains { $0.hasSuffix("Filter") } && $0.rowsFound == nil ? $0.table : nil })
+            if !filtered.isEmpty { tableRows = try server.rows(filtered) }
             countRuns(top, subqueries: subqueries)
             var waiting = subqueries
             while !waiting.isEmpty {
@@ -817,8 +860,7 @@ enum PostgresPlan {
             }
             // A filter runs them for the rows it turns down too, which are no more than the table has.
             if keys.contains(where: { $0.hasSuffix("Filter") || $0 == "Merge Cond" }) {
-                let found = node.type == "Bitmap Heap Scan" ? node.outer.flatMap { $0.type == "Bitmap Index Scan" ? $0.rows : nil } : nil
-                let most = found ?? (node.json["Relation Name"] as? String).flatMap { server.rows(node.json["Schema"] as? String, $0) }
+                let most = node.rowsFound ?? node.table.flatMap { tableRows[$0] }
                 return node.rows...max(most ?? .infinity, node.rows)
             }
             // A scan asks these once, before it starts.
@@ -845,7 +887,7 @@ enum PostgresPlan {
                 if call.hasPrefix("FILTER (WHERE") || call.hasPrefix("GROUP (ORDER ") { return true }
                 guard let called = call.prefixMatch(of: /"((?:[^"]|"")+)"|([\p{Ll}_][\p{L}\p{N}_$]*)\(/) else { return false }
                 let function = called.output.1.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? called.output.2.map(String.init) ?? ""
-                return server.aggregates()?.contains(function) ?? true
+                return aggregates?.contains(function) ?? true
             }
         }
 
