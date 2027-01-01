@@ -116,6 +116,85 @@ import Testing
         #expect(large.graphScroll.contentView.bounds.intersects(worst))
     }
 
+    private func event(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks,
+            pressure: 1))
+    }
+
+    /// In a window that is never shown.
+    private func window(_ pane: PlanPane) -> NSWindow {
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        pane.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    @Test(arguments: [1100, 1400, 1800] as [CGFloat]) func aDoubleClickFoldsTheStepUnderIt(width: CGFloat) async throws {
+        let pane = pane(width: width), window = window(pane), view = pane.graphView
+        for id in [0, 1, 3] {
+            let frame = try #require(view.graph.frames[id])
+            let point = view.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+            for clicks in 1...2 {
+                // Another view may wait for the button to be let go, forever.
+                try #require(window.contentView?.hitTest(point) === view)
+                view.mouseDown(with: try event(.leftMouseDown, at: point, clicks: clicks))
+            }
+            #expect(view.graph.folded == [id] && view.selected == id)
+            await pane.opening?.value
+            #expect(pane.detailText.string.contains(view.graph.nodes[id].step.name))
+            view.toggle(id)
+            view.select(nil)
+            pane.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func scans(_ count: Int, _ name: String) -> [QueryPlan.Step] {
+        (0..<count).map { .init(.scan, name: "Seq Scan", table: "\(name)_\($0)", ownCost: 1) }
+    }
+
+    /// The graph gets smaller, which moves it by itself.
+    @Test(arguments: [12, 40]) func aFoldedStepStaysWhereItIs(count: Int) throws {
+        let pane = pane(QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: [
+            .init(.other, name: "Upper", ownCost: 1, steps: scans(count, "a")), .init(.other, name: "Lower", ownCost: 1, steps: scans(count, "b")),
+        ])]))
+        let view = pane.graphView, lower = count + 2
+        #expect(view.graph.nodes[lower].step.name == "Lower")
+        for selected in [nil, lower + count] {
+            view.select(selected)
+            view.scrollToNode(lower)
+            view.toggle(lower)
+            #expect(view.visibleRect.contains(try #require(view.graph.frames[lower])))
+            view.toggle(lower)
+        }
+    }
+
+    @Test func aGraphMovedByHandStaysThereWhenThePaneIsResized() throws {
+        let pane = pane(QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: scans(99, "a") + [
+            .init(.scan, name: "Seq Scan", table: "worst", ownCost: 90),
+        ])]))
+        let window = window(pane), view = pane.graphView, clip = pane.graphScroll.contentView
+        defer { withExtendedLifetime(window) {} }
+        let opened = clip.bounds.origin.y
+        #expect(opened > 1000)
+        view.mouseDown(with: try event(.leftMouseDown, at: view.convert(NSPoint(x: 2, y: view.visibleRect.midY), to: nil)))
+        let start = view.convert(NSPoint(x: 2, y: view.visibleRect.midY), to: nil)
+        view.mouseDragged(with: try event(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - 400)))
+        let moved = clip.bounds.origin.y
+        #expect(moved < opened - 300)
+        pane.setFrameSize(NSSize(width: pane.frame.width, height: pane.frame.height + 1))
+        pane.layoutSubtreeIfNeeded()
+        #expect(abs(clip.bounds.origin.y - moved) < 2)
+    }
+
+    /// The server gives the rows of one lookup, and no number of runs.
+    @Test func theInnerTableOfAJoinShowsAllItsRows() {
+        let inner = QueryPlan.Step(.indexLookup, name: "ref", table: "o", rowCount: 50, totalRows: 50_090)
+        #expect(PlanText.flow(inner) == "~50,090 rows")
+        #expect(PlanText.flow(.init(.scan, name: "x", rowCount: 5, timesRun: 10, totalRows: 50)) == "~5 rows × 10 runs")
+    }
+
     @Test func theTreeGoesToACostlyStepToo() throws {
         let pane = pane()
         pane.modeSwitch.selectedSegment = 1

@@ -29,7 +29,11 @@ enum PlanHeat {
 final class PlanGraphView: NSView {
     private(set) var graph = PlanGraph()
     private(set) var selected: Int?
-    var onSelect: ((Int?) -> Void)?
+    /// Called with the step picked, and whether a second click may follow,
+    /// which has to find the step where the first did.
+    var onSelect: ((_ id: Int?, _ mayClickAgain: Bool) -> Void)?
+    /// The user moved the graph by dragging it.
+    var onDrag: (() -> Void)?
     private var font = NSFont.systemFont(ofSize: 12)
     private var textColor = NSColor.textColor
     private var background = NSColor.textBackgroundColor
@@ -73,7 +77,7 @@ final class PlanGraphView: NSView {
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
-    func select(_ id: Int?) {
+    func select(_ id: Int?, mayClickAgain: Bool = false) {
         if let id, graph.frames[id] == nil {
             graph.reveal(id)
             changed()
@@ -81,17 +85,18 @@ final class PlanGraphView: NSView {
         guard id != selected else { return }
         selected = id
         needsDisplay = true
-        onSelect?(id)
+        onSelect?(id, mayClickAgain)
     }
 
     func toggle(_ id: Int) {
         // It stays where it is on screen: the columns count from the left.
-        let before = graph.frames[id]
+        // Read first, as a graph that gets smaller moves by itself.
+        let before = graph.frames[id], origin = enclosingScrollView?.contentView.bounds.origin
         graph.toggle(id)
         if let selected { select(graph.shown(selected)) }
         changed()
-        guard let before, let after = graph.frames[id], let clip = enclosingScrollView?.contentView else { return }
-        scroll(NSPoint(x: clip.bounds.minX + after.minX - before.minX, y: clip.bounds.minY + after.minY - before.minY))
+        guard let before, let origin, let after = graph.frames[id] else { return }
+        scroll(NSPoint(x: origin.x + after.minX - before.minX, y: origin.y + after.minY - before.minY))
     }
 
     func scrollToNode(_ id: Int) {
@@ -213,11 +218,12 @@ final class PlanGraphView: NSView {
             dragStart = enclosingScrollView.map { (event.locationInWindow, $0.contentView.bounds.origin) }
             return
         }
-        if event.clickCount == 2 { toggle(id) } else { select(id) }
+        if event.clickCount == 2 { toggle(id) } else { select(id, mayClickAgain: !graph.nodes[id].children.isEmpty) }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let dragStart, let scroll = enclosingScrollView else { return }
+        onDrag?()
         let scale = scroll.magnification
         self.scroll(NSPoint(
             x: dragStart.origin.x - (event.locationInWindow.x - dragStart.pointer.x) / scale,

@@ -64,8 +64,9 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// for the inner side of a loop; nil where the cost is for them all.
         public var timesRun: Double?
         /// What it costs by itself, without the steps inside it, for all the
-        /// times it runs. Those of a plan add up to what the plan costs, so
-        /// each can be shown as a part of it. Nil where the server does not say.
+        /// times it runs, to be shown as a part of the sum of them all. That
+        /// can be less than what the plan costs, as a server may count again
+        /// what it does once and keeps. Nil where the server does not say.
         public var ownCost: Double?
         /// About how many rows it gives in all the times it runs.
         public var totalRows: Double?

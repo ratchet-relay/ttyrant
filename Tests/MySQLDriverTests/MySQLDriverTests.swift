@@ -2508,6 +2508,58 @@ struct MySQLPlanTests {
         }
     }
 
+    /// How often a step runs, and what part of the plan's cost is its own, as
+    /// `EXPLAIN ANALYZE` has them for these queries.
+    @Test func aStepIsChargedForTheRunsItHas() async throws {
+        try await looking(in: "plan_runs") { (writer, looker) async throws in
+            _ = try await writer.run(
+                """
+                set cte_max_recursion_depth = 100000;
+                create table c (id int primary key, a int);
+                insert into c with recursive n (i) as (select 1 union all select i + 1 from n where i < 1000) select i, i % 7 from n;
+                create table o (id int primary key, customer int, total int, key (customer));
+                insert into o with recursive n (i) as (select 1 union all select i + 1 from n where i < 50000) select i, i % 1000 + 1, i % 100 from n;
+                create table d (id int primary key, c int, key (c));
+                insert into d select id, customer from o where id <= 5000;
+                analyze table c, o, d;
+                """, rowLimit: 1)
+            func steps(_ sql: String) async throws -> [QueryPlan.Step] {
+                let steps = all(try await looker.plan(sql, values: []).steps)
+                let whole = steps.reduce(0) { $0 + ($1.ownCost ?? 0) }
+                return steps.map { step in
+                    var step = step
+                    step.ownCost = step.ownCost.map { $0 / whole }
+                    return step
+                }
+            }
+            func isRun(_ step: QueryPlan.Step?, _ times: ClosedRange<Double>) -> Bool { step.map { times.contains($0.timesRun ?? 1) } ?? false }
+            let each = 900.0...1100.0
+
+            // Each of these runs for every row of `c`.
+            for sql in [
+                "select * from c, lateral (select * from o where o.customer = c.id order by total desc limit 3) t",
+                "select c.id, (select total from o where o.customer = 5 order by rand() limit 1) from c",
+                "select id, row_number() over (order by a) rn, (select count(*) from o where o.customer = c.id) from c",
+            ] {
+                let read = try await steps(sql).first { $0.table == "o" }
+                #expect(isRun(read, each), "\(sql)")
+                #expect((read?.ownCost ?? 0) > 0.5, "\(sql)")
+            }
+
+            // What is made once stays once inside what runs again.
+            var plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total > (select avg(total) from o o2)) from c")
+            let reads = plan.filter { $0.table == "o" }
+            #expect(reads.count == 2 && reads.contains { isRun($0, each) } && reads.contains { isRun($0, 1...1) })
+
+            plan = try await steps("select * from c join o on o.customer = c.id")
+            #expect((plan.first { $0.table == "o" }?.totalRows ?? 0) > 40000)
+
+            // The table after a subquery's rows has its own cost only.
+            plan = try await steps("select c.*, d.* from c join d on d.c = c.id where c.id in (select customer from o where total > 98)")
+            #expect(plan.max { ($0.ownCost ?? 0) < ($1.ownCost ?? 0) }?.table == "o")
+        }
+    }
+
     @Test func anInvisibleIndexIsNotInUse() async throws {
         try await looking(in: "plan_index") { (writer, looker) async throws in
             _ = try await writer.run("alter table orders alter index orders_email invisible", rowLimit: 1)

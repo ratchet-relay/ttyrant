@@ -54,7 +54,7 @@ import Testing
         #expect(PlanText.share(0.714) == "71%" && PlanText.share(0.004) == "<1%" && PlanText.share(0) == "0%" && PlanText.share(nil) == "")
         #expect(PlanText.flow(.init(.scan, name: "", rowCount: 48000)) == "~48,000 rows")
         #expect(PlanText.flow(.init(.scan, name: "", rowCount: 1, timesRun: 1200, totalRows: 1200)) == "~1 row × 1,200 runs")
-        #expect(PlanText.flow(.init(.join, name: "", timesRun: 20, totalRows: 400)) == "~400 rows")
+        #expect(PlanText.flow(.init(.join, name: "", timesRun: 20, totalRows: 400)) == "~20 rows × 20 runs")
         #expect(PlanText.flow(.init(.sort, name: "")) == "")
         #expect(PlanText.flow(.init(.scan, name: "", rowCount: 5000, isPerProcess: true)) == "~5,000 rows per process")
     }

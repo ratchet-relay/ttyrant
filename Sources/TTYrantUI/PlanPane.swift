@@ -29,6 +29,8 @@ final class PlanPane: NSView {
     /// Until the user zooms, scrolls or picks a step, the graph is fitted to the pane.
     private var followsSize = true
     private var fittedSize = NSSize.zero
+    /// Waits to show the details of a step that may be clicked again.
+    private(set) var opening: Task<Void, Never>?
     private var font = NSFont.systemFont(ofSize: 12)
     private var textColor = NSColor.textColor
     private var background = NSColor.textBackgroundColor
@@ -74,8 +76,12 @@ final class PlanPane: NSView {
         graphScroll.allowsMagnification = true
         graphScroll.minMagnification = Self.zooms.lowerBound
         graphScroll.maxMagnification = Self.zooms.upperBound
-        graphView.onSelect = { [weak self] in self?.selected($0) }
-        for name in [NSScrollView.willStartLiveMagnifyNotification, NSScrollView.willStartLiveScrollNotification] {
+        graphView.onSelect = { [weak self] in self?.selected($0, mayClickAgain: $1) }
+        graphView.onDrag = { [weak self] in self?.movedByHand() }
+        // A mouse's wheel may only say that it scrolled.
+        for name in [
+            NSScrollView.willStartLiveMagnifyNotification, NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification,
+        ] {
             NotificationCenter.default.addObserver(self, selector: #selector(movedByHand), name: name, object: graphScroll)
         }
 
@@ -114,6 +120,8 @@ final class PlanPane: NSView {
     }
 
     func show(_ plan: QueryPlan?) {
+        opening?.cancel()
+        opening = nil
         let graph = PlanGraph(plan ?? QueryPlan(steps: []))
         outline.show(plan)
         graphView.show(graph)
@@ -136,7 +144,7 @@ final class PlanPane: NSView {
         outline.scrollView.isHidden = isGraph
         graphScroll.isHidden = !isGraph
         for button in [zoomOutButton, zoomInButton, fitButton] { button.isHidden = !isGraph }
-        detailScroll.isHidden = !isGraph || graphView.selected == nil
+        detailScroll.isHidden = !isGraph || graphView.selected == nil || opening != nil
         strip.needsLayout = true
         needsLayout = true
     }
@@ -152,13 +160,27 @@ final class PlanPane: NSView {
 
     // MARK: The step picked
 
-    private func selected(_ id: Int?) {
+    private func selected(_ id: Int?, mayClickAgain: Bool) {
         followsSize = false
+        opening?.cancel()
+        opening = nil
+        // Where showing them moves the graph, a second click would miss the step.
+        let staysPut = !detailScroll.isHidden && id.flatMap { graphView.graph.frames[$0] }.map(graphView.visibleRect.contains) == true
+        guard mayClickAgain, !staysPut else { return showDetails(of: id) }
+        opening = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+            guard !Task.isCancelled else { return }
+            self?.showDetails(of: id)
+        }
+    }
+
+    private func showDetails(of id: Int?) {
+        opening = nil
         describe(id)
         needsLayout = true
         layoutSubtreeIfNeeded()
         // What is said of it takes room from the graph.
-        if let id { graphView.scrollToNode(id) }
+        if let id, graphView.graph.frames[id].map(graphView.visibleRect.contains) != true { graphView.scrollToNode(id) }
     }
 
     private func describe(_ id: Int?) {

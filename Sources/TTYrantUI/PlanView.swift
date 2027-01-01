@@ -67,14 +67,18 @@ enum PlanText {
         return whole + (times(step).map { " each time it runs, about \($0) times." } ?? ".")
     }
 
-    /// The rows a step gives, and how often it runs: `~1 row × 1,200`.
+    /// The rows a step gives each time it runs. Not `rowCount` where the rows
+    /// of all its runs are known: that can be for one row of a join only.
+    static func rowsEachRun(_ step: QueryPlan.Step) -> Double? {
+        step.totalRows.map { $0 / max(step.timesRun ?? 1, 1) } ?? step.rowCount
+    }
+
+    /// The rows a step gives, and how often it runs: `~1 row × 1,200 runs`.
     static func flow(_ step: QueryPlan.Step) -> String {
-        let count = rows(step.rowCount ?? step.totalRows)
+        let count = rows(rowsEachRun(step))
         let runs = times(step)
         guard !count.isEmpty else { return runs.map { "~\($0) runs" } ?? "" }
-        // Where only the rows of all its runs are known, they are not multiplied.
-        return count + (count == "~1" ? " row" : " rows") + (step.rowCount == nil ? "" : runs.map { " × \($0) runs" } ?? "")
-            + (step.isPerProcess ? " per process" : "")
+        return count + (count == "~1" ? " row" : " rows") + (runs.map { " × \($0) runs" } ?? "") + (step.isPerProcess ? " per process" : "")
     }
 
     /// A step as VoiceOver says it.
@@ -105,9 +109,10 @@ enum PlanText {
         add("Reads", fullPlace(of: step))
         add("Cost by itself", share(node.share))
         if node.stepsInside > 0 { add("With the steps inside it", share(node.branchShare)) }
-        add("Rows", rows(step.rowCount ?? step.totalRows) + (step.timesRun != nil && step.rowCount != nil ? " each time it runs" : "") + perProcess)
+        let count = rows(rowsEachRun(step))
+        if !count.isEmpty { add("Rows", count + (step.timesRun != nil ? " each time it runs" : "") + perProcess) }
         add("Runs", times(step).map { "~" + $0 + perProcess } ?? "")
-        if step.timesRun != nil, step.rowCount != nil { add("Rows in all", rows(step.totalRows) + perProcess) }
+        if step.timesRun != nil, step.totalRows != nil { add("Rows in all", rows(step.totalRows) + perProcess) }
         add("Cost the server gives", cost(step.cost) + (step.cost != nil && step.timesRun != nil ? " each time it runs" : ""))
         for detail in step.details { add(detail.label, line(.init("", detail.value), limit: 4000)) }
         return text
@@ -261,7 +266,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
                 guard case .step(let step) = line.content else { continue }
                 stepWidth = max(stepWidth, width(step.name, font) + (depth + 1) * outline.indentationPerLevel)
                 widest[.place] = max(widest[.place] ?? 0, width(PlanText.place(of: step), font))
-                widest[.rows] = max(widest[.rows] ?? 0, width(PlanText.rows(step.rowCount), font))
+                widest[.rows] = max(widest[.rows] ?? 0, width(PlanText.rows(PlanText.rowsEachRun(step)), font))
                 widest[.cost] = max(widest[.cost] ?? 0, width(PlanText.share(line.share), font) + PlanCostCell.barWidth + 8)
                 measure(line.lines, depth: depth + 1)
             }
@@ -321,7 +326,7 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
                 switch column {
                 case .step: step.name
                 case .place: PlanText.place(of: step)
-                default: PlanText.rows(step.rowCount)
+                default: PlanText.rows(PlanText.rowsEachRun(step))
                 }
             cell.show(text, font: font, color: column == .step ? textColor : textColor.withAlphaComponent(0.8))
             cell.toolTip = column == .place ? PlanText.fullPlace(of: step) : column == .rows ? PlanText.flow(step) : text

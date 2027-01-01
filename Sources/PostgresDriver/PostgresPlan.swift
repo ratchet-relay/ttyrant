@@ -309,30 +309,7 @@ enum PostgresPlan {
             throw DatabaseError(kind: .query, message: "The server's plan could not be read.")
         }
         // More than one where a rule rewrites the statement.
-        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map { step($0, timesRun: 1) } }
-            .map { withOwnCosts($0, cost: costOfAllRuns($0) ?? 0) }
-    }
-
-    private static func costOfAllRuns(_ step: QueryPlan.Step) -> Double? { step.cost.map { $0 * (step.timesRun ?? 1) } }
-
-    /// Divides what a step says it costs, `cost`, between it and the steps
-    /// inside it, of which this plan pays the part `paid`. Those can say more than that: a limit stops them
-    /// early, and a loop's later runs find pages already read. They then
-    /// share what there is, the ones that the step runs again giving way first.
-    private static func withOwnCosts(_ step: QueryPlan.Step, cost: Double, paid: Double = 1) -> QueryPlan.Step {
-        var step = step
-        let costs = step.steps.map { costOfAllRuns($0) ?? 0 }
-        let isRunAgain = step.steps.map { ($0.timesRun ?? 1) > (step.timesRun ?? 1) }
-        let once = zip(costs, isRunAgain).reduce(0) { $0 + ($1.1 ? 0 : $1.0) }
-        let again = costs.reduce(0, +) - once
-        let onceShare = once > cost ? cost / once : 1
-        let left = max(cost - once, 0)
-        let againShare = again > left ? left / again : 1
-        if step.cost != nil { step.ownCost = max(left - again, 0) * paid }
-        step.steps = step.steps.indices.map { index in
-            withOwnCosts(step.steps[index], cost: costs[index], paid: paid * (isRunAgain[index] ? againShare : onceShare))
-        }
-        return step
+        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map { step($0, in: Place()).step } }
     }
 
     /// What has a field of its own in a step.
@@ -344,104 +321,233 @@ enum PostgresPlan {
     /// less than its cost says.
     private static let keepsRows: Set = ["Materialize", "Memoize", "Hash"]
 
-    /// What runs the steps inside it again for each of its rows.
-    private struct Loop {
-        /// The names its rows' tables have in the statement.
-        var tables: Set<String>
-        /// How often what is inside it runs, in all.
-        var timesRun: Double
+    /// How often the planner takes the second side of a recursive query to run.
+    private static let recursions = 10.0
+
+    /// What is around a step.
+    private struct Place {
+        /// How often the step runs, in all.
+        var timesRun = 1.0
+        var isPerProcess = false
+        /// What is not the same in every run, by the names that `namesRead`
+        /// finds, and how often each changes in all.
+        var changes: [String: Double] = [:]
+
+        mutating func add(_ names: Set<String>) { for name in names { changes[name] = timesRun } }
     }
 
-    /// A loop runs its inner side once for each row of its outer side, and
-    /// the server gives that side, and all inside it, the cost of one run.
-    private static func step(_ node: [String: Any], timesRun: Double, loops: [Loop] = [], isPerProcess: Bool = false) -> QueryPlan.Step {
-        let name = node["Node Type"] as? String ?? ""
-        let inside = node["Plans"] as? [[String: Any]] ?? []
-        let outer = inside.first { $0["Parent Relationship"] as? String == "Outer" }
-        let outerRows = (outer?["Plan Rows"] as? NSNumber)?.doubleValue
-        func step(inside inner: [String: Any]) -> QueryPlan.Step {
-            let relationship = inner["Parent Relationship"] as? String
-            var times = timesRun, loops = loops
-            if relationship == "SubPlan" {
-                times *= runs(ofSubquery: inner, in: node)
-                let others = inside.filter { $0["Subplan Name"] as? String != inner["Subplan Name"] as? String }
-                loops.append(Loop(tables: others.reduce(tables(in: node, deep: false)) { $0.union(tables(in: $1)) }, timesRun: times))
-            } else if name == "Nested Loop", relationship == "Inner", let outer, let outerRows {
-                times *= max(outerRows, 1)
-                loops.append(Loop(tables: tables(in: outer), timesRun: times))
-            }
-            // An `InitPlan` too is run once, and its result kept.
-            let type = inner["Node Type"] as? String ?? ""
-            if times > 1, relationship == "InitPlan" || keepsRows.contains(type) {
-                times = min(times, type == "Memoize" ? 1 : timesFilled(inner, in: loops))
-            }
-            // What a gather takes its rows from runs in each of its processes,
-            // unless it has only one do it.
-            let gathers = name.hasPrefix("Gather") && node["Single Copy"] as? Bool != true
-            return self.step(
-                inner, timesRun: times, loops: loops, isPerProcess: relationship != "InitPlan" && (isPerProcess || gathers))
+    /// A step, and what it costs with those inside it, each counted as often
+    /// as it is run.
+    private struct Placed {
+        var step: QueryPlan.Step
+        var cost: Double
+
+        /// For a plan that pays only a part of that.
+        func paying(_ part: Double) -> Placed {
+            part == 1 ? self : Placed(step: Self.paying(part, for: step), cost: cost * part)
         }
-        return QueryPlan.Step(
-            role(name, node), name: name, table: node["Relation Name"] as? String, schema: node["Schema"] as? String,
-            index: node["Index Name"] as? String, cost: (node["Total Cost"] as? NSNumber)?.doubleValue,
-            rowCount: (node["Plan Rows"] as? NSNumber)?.doubleValue, timesRun: timesRun > 1 ? timesRun : nil,
-            totalRows: (node["Plan Rows"] as? NSNumber).map { $0.doubleValue * timesRun }, isPerProcess: isPerProcess,
-            details: node.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
-                self.text(value).map { .init(key, $0) }
-            },
-            steps: inside.map(step(inside:)))
+
+        private static func paying(_ part: Double, for step: QueryPlan.Step) -> QueryPlan.Step {
+            var step = step
+            step.ownCost = step.ownCost.map { $0 * part }
+            step.steps = step.steps.map { paying(part, for: $0) }
+            return step
+        }
     }
 
-    /// How often a step that keeps its rows has to get them anew: for each
-    /// row of the innermost loop that it takes a value from. The plan does
-    /// not say so, but a condition in it then names a table of that loop.
-    private static func timesFilled(_ node: [String: Any], in loops: [Loop]) -> Double {
-        let named = tablesNamed(in: node)
-        return loops.last { !$0.tables.isDisjoint(with: named) }?.timesRun ?? 1
+    /// A step inside another, as that one takes its rows.
+    private struct Taken {
+        var placed: Placed
+        /// What one run of the outer step has of its cost, by the server's account.
+        var charged: Double
+        /// Whether the outer step runs it again and again.
+        var isRunAgain: Bool
+        /// The part of its rows that is read each time.
+        var partRead: Double
+    }
+
+    private static func number(_ key: String, _ node: [String: Any]) -> Double? { (node[key] as? NSNumber)?.doubleValue }
+    private static func inside(_ node: [String: Any]) -> [[String: Any]] { node["Plans"] as? [[String: Any]] ?? [] }
+    private static func isSubquery(_ node: [String: Any]) -> Bool { node["Parent Relationship"] as? String == "SubPlan" }
+
+    private static func step(_ node: [String: Any], in around: Place) -> Placed {
+        let name = node["Node Type"] as? String ?? ""
+        let timesRun = around.timesRun
+        let outer = inside(node).first { $0["Parent Relationship"] as? String == "Outer" }
+        let subqueryRuns = runsOfSubqueries(in: node)
+        // What a gather takes its rows from runs in each of its processes,
+        // unless it has only one do it.
+        let gathers = name.hasPrefix("Gather") && node["Single Copy"] as? Bool != true
+        // An `InitPlan` comes before the steps that read it.
+        var around = around
+        let taken = inside(node).map { inner in
+            let relationship = inner["Parent Relationship"] as? String
+            let type = inner["Node Type"] as? String ?? ""
+            let subquery = inner["Subplan Name"] as? String ?? ""
+            var place = around
+            place.isPerProcess = relationship != "InitPlan" && (around.isPerProcess || gathers)
+            switch (relationship, name) {
+            case ("SubPlan", _):
+                place.timesRun *= subqueryRuns[subquery] ?? 1
+                place.add(inside(node).filter { !isSubquery($0) }.reduce(into: tables(in: node, deep: false)) { $0.formUnion(tables(in: $1)) })
+            case ("Inner", "Nested Loop"):
+                place.timesRun *= max(outer.flatMap { number("Plan Rows", $0) } ?? 1, 1)
+                place.add(outer.map { tables(in: $0) } ?? [])
+            case ("Inner", "Recursive Union"):
+                place.timesRun *= recursions
+                place.add(["WorkTable \((node["Subplan Name"] as? String ?? "").replacing(#/^CTE /#, with: ""))"])
+            default: break
+            }
+            // An `InitPlan` too is run once, and its result kept, until
+            // something that it reads changes.
+            if relationship == "InitPlan" || keepsRows.contains(type) {
+                place.timesRun = type == "Memoize" ? 1 : timesFilled(inner, in: place)
+            }
+            if relationship == "InitPlan" {
+                for match in subquery.matches(of: /^(?:InitPlan \d+|CTE .*)|\$\d+/) { around.changes[String(match.output)] = place.timesRun }
+            }
+            let isRepeated = place.timesRun > timesRun
+            let partRead = relationship == "SubPlan" ? partRead(of: inner, in: node) : 1
+            return Taken(
+                placed: step(inner, in: place),
+                charged: (number("Total Cost", inner) ?? 0) * max(place.timesRun / timesRun, 1) * partRead,
+                isRunAgain: isRepeated, partRead: partRead)
+        }
+        let (ownCost, steps) = divide(number("Total Cost", node), among: taken, timesRun: timesRun)
+        let rowCount = number("Plan Rows", node)
+        return Placed(
+            step: QueryPlan.Step(
+                role(name, node), name: name, table: node["Relation Name"] as? String, schema: node["Schema"] as? String,
+                index: node["Index Name"] as? String, cost: number("Total Cost", node), rowCount: rowCount,
+                timesRun: timesRun > 1 ? timesRun : nil, ownCost: ownCost, totalRows: rowCount.map { $0 * timesRun },
+                isPerProcess: around.isPerProcess,
+                details: node.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
+                    text(value).map { .init(key, $0) }
+                },
+                steps: steps.map(\.step)),
+            cost: steps.reduce(ownCost ?? 0) { $0 + $1.cost })
+    }
+
+    /// Divides what one run of a step costs between the step and those inside
+    /// it. Gives what the step costs by itself in all its runs.
+    ///
+    /// A limit stops the steps inside it early, and a loop's later runs find
+    /// pages already read: they then say more than the step pays, and share
+    /// what there is, the ones that it runs again giving way first. The server
+    /// also counts what is kept from one run to the next again in each. That
+    /// is not work, and is in no step's cost.
+    private static func divide(_ cost: Double?, among taken: [Taken], timesRun: Double) -> (Double?, [Placed]) {
+        guard let cost else { return (nil, taken.map(\.placed)) }
+        let once = taken.filter { !$0.isRunAgain }.reduce(0) { $0 + $1.charged }
+        let onceShare = once > cost ? cost / once : 1
+        let left = max(cost - once, 0)
+        let again = taken.filter(\.isRunAgain)
+        let charged = again.reduce(0) { $0 + $1.charged }
+        // Without what they keep: a loop leaves that out of its later runs itself.
+        let spent = again.reduce(0) { $0 + $1.placed.cost * $1.partRead } / timesRun
+        var (own, againShare) = (0.0, 1.0)
+        if charged <= left { own = left - charged } else if spent <= left { own = left - spent } else { againShare = left / spent }
+        return (own * timesRun, taken.map { $0.placed.paying($0.partRead * ($0.isRunAgain ? againShare : onceShare)) })
+    }
+
+    // MARK: Subqueries
+
+    private static func texts(of node: [String: Any]) -> [(key: String, text: String)] {
+        node.filter { $0.key != "Plans" && $0.key != "Subplan Name" }.flatMap { key, value in
+            ((value as? [String]) ?? (value as? String).map { [$0] } ?? []).map { (key, $0) }
+        }
+    }
+
+    /// Whether the server names a subquery in a text. `SubPlan 1` is not `SubPlan 10`.
+    private static func says(_ words: String, in text: String) -> Bool {
+        text.ranges(of: words).contains { $0.upperBound == text.endIndex || !text[$0.upperBound].isNumber }
+    }
+
+    /// How much of a subquery's rows are read each time, as the planner has
+    /// it: one for `EXISTS`, and half of them for `ANY` and `ALL`.
+    private static func partRead(of subquery: [String: Any], in node: [String: Any]) -> Double {
+        guard let name = subquery["Subplan Name"] as? String, let cost = number("Total Cost", subquery), cost > 0 else { return 1 }
+        let start = number("Startup Cost", subquery) ?? 0
+        let texts = texts(of: node).map(\.text)
+        if texts.contains(where: { says("EXISTS(\(name)", in: $0) }) {
+            return (start + (cost - start) / max(number("Plan Rows", subquery) ?? 1, 1)) / cost
+        }
+        // `(ANY (c.id = (SubPlan 1).col1))`. Before PostgreSQL 17 it does not say.
+        let isCompared = texts.contains { says("(\(name)", in: $0) && $0.contains("\(name)).col") && $0.contains(/\b(?:ANY|ALL) \(/) }
+        return isCompared ? (start + (cost - start) / 2) / cost : 1
+    }
+
+    /// How often a step runs each of its subqueries each time it runs itself:
+    /// once for a row, unless the subquery's rows are kept in a hash.
+    private static func runsOfSubqueries(in node: [String: Any]) -> [String: Double] {
+        let subqueries = inside(node).filter(isSubquery)
+        guard !subqueries.isEmpty else { return [:] }
+        let (texts, type) = (texts(of: node), node["Node Type"] as? String ?? "")
+        let outer = inside(node).first { $0["Parent Relationship"] as? String == "Outer" }
+        let rows = max(number("Plan Rows", node) ?? 1, 1)
+        var runs: [String: Double] = [:]
+        // A filter runs them for the rows it turns down too, and an aggregate
+        // may for each row that goes into it. The plan does not say which or
+        // how many, but the step's cost has every run in it.
+        var counted: [String] = []
+        var (left, each) = (number("Total Cost", node) ?? 0, 0.0)
+        for inner in inside(node) where !isSubquery(inner) {
+            let isLooped = type == "Nested Loop" && inner["Parent Relationship"] as? String == "Inner"
+            left -= (number("Total Cost", inner) ?? 0) * (isLooped ? max(outer.flatMap { number("Plan Rows", $0) } ?? 1, 1) : 1)
+        }
+        for subquery in subqueries {
+            let name = subquery["Subplan Name"] as? String ?? ""
+            let cost = (number("Total Cost", subquery) ?? 0) * partRead(of: subquery, in: node)
+            let keys = texts.filter { says(name, in: $0.text) }.map(\.key)
+            if name.isEmpty || keys.contains("One-Time Filter") || texts.contains(where: { says("hashed \(name)", in: $0.text) }) {
+                runs[name] = 1
+                left -= number("Total Cost", subquery) ?? 0
+            } else if type == "Aggregate" || type == "WindowAgg" || keys.contains(where: { $0.hasSuffix("Filter") || $0.hasSuffix("Cond") }) {
+                counted.append(name)
+                each += cost
+            } else {
+                runs[name] = rows
+                left -= rows * cost
+            }
+        }
+        var found = max(each > 0 ? (left / each).rounded(.down) : 1, rows)
+        if type == "Aggregate" || type == "WindowAgg" { found = min(found, max(outer.flatMap { number("Plan Rows", $0) } ?? 1, rows)) }
+        for name in counted { runs[name] = found }
+        return runs
+    }
+
+    // MARK: What is kept
+
+    /// How often a step that keeps its rows has to get them anew: each time
+    /// that something it reads changes. The plan does not say so.
+    private static func timesFilled(_ node: [String: Any], in place: Place) -> Double {
+        guard place.timesRun > 1 else { return place.timesRun }
+        return min(namesRead(in: node).compactMap { place.changes[$0] }.max() ?? 1, place.timesRun)
     }
 
     /// The tables that a step and those inside it read, by their names in the statement.
     private static func tables(in node: [String: Any], deep: Bool = true) -> Set<String> {
         var names: Set<String> = []
         if let name = node["Alias"] as? String { names.insert(name) }
-        guard deep else { return names }
-        return (node["Plans"] as? [[String: Any]] ?? []).reduce(into: names) { $0.formUnion(tables(in: $1)) }
+        return deep ? inside(node).reduce(into: names) { $0.formUnion(tables(in: $1)) } : names
     }
 
-    /// What is before a dot in what the server says of a step and those
-    /// inside it: `o` in `(o.total > 5)`. Not in a text that is quoted there.
-    private static func tablesNamed(in node: [String: Any]) -> Set<String> {
+    /// What a step and those inside it take values from, by what the server
+    /// says of them: a table `o` in `(o.total > 5)`, but not in a text that is
+    /// quoted there, `(InitPlan 1).col1`, which was `$0` before PostgreSQL 17,
+    /// and the rows of a `WITH` query.
+    private static func namesRead(in node: [String: Any]) -> Set<String> {
         var names: Set<String> = []
-        for (key, value) in node where key != "Plans" {
-            for text in (value as? [String]) ?? (value as? String).map({ [$0] }) ?? [] {
-                for match in text.matches(of: /'(?:[^']|'')*'|"((?:[^"]|"")+)"\.|([\p{L}_][\p{L}\p{N}_$]*)\./) {
-                    if let quoted = match.output.1 { names.insert(quoted.replacingOccurrences(of: "\"\"", with: "\"")) }
-                    if let plain = match.output.2 { names.insert(String(plain)) }
-                }
+        for (_, text) in texts(of: node) {
+            for match in text.matches(of: /'(?:[^']|'')*'|"((?:[^"]|"")+)"\.|([\p{L}_][\p{L}\p{N}_$]*)\.|(InitPlan \d+|\$\d+)/) {
+                if let quoted = match.output.1 { names.insert(quoted.replacingOccurrences(of: "\"\"", with: "\"")) }
+                if let plain = match.output.2 ?? match.output.3 { names.insert(String(plain)) }
             }
         }
-        return (node["Plans"] as? [[String: Any]] ?? []).reduce(into: names) { $0.formUnion(tablesNamed(in: $1)) }
-    }
-
-    /// How often a step runs a subquery each time it runs itself: once for a
-    /// row, unless the subquery's rows are kept in a hash.
-    private static func runs(ofSubquery inner: [String: Any], in node: [String: Any]) -> Double {
-        let name = inner["Subplan Name"] as? String ?? ""
-        func says(_ words: String, _ text: String) -> Bool {
-            // `SubPlan 1` is not `SubPlan 10`.
-            text.ranges(of: words).contains { $0.upperBound == text.endIndex || !text[$0.upperBound].isNumber }
+        if let query = node["CTE Name"] as? String {
+            names.insert("\(node["Node Type"] as? String == "WorkTable Scan" ? "WorkTable" : "CTE") \(query)")
         }
-        let texts = node.filter { $0.key != "Plans" }.values.flatMap { ($0 as? [String]) ?? ($0 as? String).map { [$0] } ?? [] }
-        guard !name.isEmpty, !texts.contains(where: { says("hashed \(name)", $0) }) else { return 1 }
-        // A filter runs it for the rows it turns down too. The plan does not
-        // count those, but the step's cost has every run in it.
-        if let filter = node["Filter"] as? String, says(name, filter),
-            let cost = (node["Total Cost"] as? NSNumber)?.doubleValue, let one = (inner["Total Cost"] as? NSNumber)?.doubleValue, one > 0 {
-            let others = (node["Plans"] as? [[String: Any]] ?? []).filter { $0["Subplan Name"] as? String != name }
-                .reduce(0) { $0 + (($1["Total Cost"] as? NSNumber)?.doubleValue ?? 0) }
-            return max(((cost - others) / one).rounded(.down), 1)
-        }
-        return max((node["Plan Rows"] as? NSNumber)?.doubleValue ?? 1, 1)
+        return inside(node).reduce(into: names) { $0.formUnion(namesRead(in: $1)) }
     }
 
     private static func role(_ name: String, _ node: [String: Any]) -> QueryPlan.Step.Role {

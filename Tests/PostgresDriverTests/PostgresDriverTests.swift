@@ -2977,6 +2977,77 @@ struct PostgresPlanTests {
         }
     }
 
+    /// How often a step runs, and what part of the plan's cost is its own, as
+    /// `EXPLAIN ANALYZE` has them for these queries.
+    @Test func aStepIsChargedForTheRunsItHas() async throws {
+        let tables = """
+            create table c (id int primary key, a int, b int);
+            insert into c select g, g % 7, g % 10 from generate_series(1, 1000) g;
+            create table o (id int primary key, customer int, product int, total int);
+            insert into o select g, g % 1000 + 1, g % 500 + 1, g % 100 from generate_series(1, 50000) g;
+            create index o_customer on o (customer);
+            create table p (id int primary key, k int);
+            insert into p select g, g % 10 from generate_series(1, 500) g;
+            create index p_k on p (k);
+            create table tree (id int primary key, parent int);
+            insert into tree select g, g / 2 from generate_series(1, 2000) g;
+            create index tree_parent on tree (parent);
+            analyze c; analyze o; analyze p; analyze tree; set max_parallel_workers_per_gather = 0;
+            """
+        try await looking(in: "plan_runs", tables) { (_, looker) async throws in
+            func steps(_ sql: String) async throws -> [QueryPlan.Step] {
+                let steps = all(try await looker.plan(sql, values: []).steps)
+                let whole = steps.reduce(0) { $0 + ($1.ownCost ?? 0) }
+                return steps.map { step in
+                    var step = step
+                    step.ownCost = step.ownCost.map { $0 / whole }
+                    return step
+                }
+            }
+            func isRun(_ step: QueryPlan.Step?, _ times: ClosedRange<Double>) -> Bool { step.map { times.contains($0.timesRun ?? 1) } ?? false }
+
+            // What is made once stays once inside what runs again.
+            var plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total > (select avg(total) from o o2)) from c")
+            let average = plan.first { $0.table == "o" && $0.role == .scan }
+            #expect(isRun(average, 1...1))
+            #expect(plan.filter { $0.role == .aggregate }.allSatisfy { ($0.ownCost ?? 1) < 0.1 })
+
+            // Each subquery of a filter has its own cost.
+            plan = try await steps("select * from c where (select count(*) from o where o.customer = c.id) > 5 and (select max(p.k) from p where p.k = c.a) > 3")
+            #expect(plan.filter { $0.table == "p" }.allSatisfy { isRun($0, 900...1100) && ($0.ownCost ?? 1) < 0.1 })
+            #expect(plan.contains { $0.table == "o" && isRun($0, 900...1100) })
+
+            // EXISTS reads one row. One that compares like this is not hashed.
+            plan = try await steps("select id from c where a = 3 or exists (select 1 from o where o.customer = c.id and o.id > c.a)")
+            #expect(isRun(plan.first { $0.table == "o" }, 800...1100))
+
+            // An aggregate's subquery runs for the rows that go in.
+            for sql in [
+                "select sum((select count(*) from o where o.customer = c.id)) from c",
+                "select count(*) filter (where (select count(*) from o where o.customer = c.id) > 4) from c",
+            ] {
+                plan = try await steps(sql)
+                #expect(isRun(plan.first { $0.table == "o" }, 900...1000), "\(sql)")
+                #expect((plan.first?.ownCost ?? 1) < 0.1, "\(sql)")
+            }
+
+            // The planner has the second side of a recursive query run 10 times.
+            plan = try await steps(
+                "with recursive t as (select id, parent from tree where id = 1 union all select x.id, x.parent from tree x join t on x.parent = t.id) select * from t")
+            #expect((plan.first { $0.name == "Recursive Union" }?.ownCost ?? 1) < 0.2)
+            #expect(isRun(plan.first { $0.name == "WorkTable Scan" }, 10...10))
+
+            // A hash is filled anew for what it reads, also through an InitPlan or a WITH query.
+            for sql in [
+                "select c.id, (select count(*) from o join p on p.id = o.product where o.customer = c.id and p.k = (select max(t.id) % 10 from tree t where t.parent = c.id)) from c",
+                "select c.id, (with w as materialized (select * from p where p.k = c.b) select count(*) from o join w on w.id = o.product where o.customer = c.id) from c",
+            ] {
+                plan = try await steps(sql)
+                #expect(isRun(plan.first { $0.table == "p" }, 900...1000), "\(sql)")
+            }
+        }
+    }
+
     /// A plan is made with every schema of the session it is made for.
     @Test func aLookingConnectionTakesAWholeSearchPath() async throws {
         try await looking(in: "path_one", "create table first_here (x int)") { writer, looker in
