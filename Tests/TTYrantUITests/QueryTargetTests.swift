@@ -1028,6 +1028,16 @@ private struct FakeServer: DatabaseDriver {
         #expect(details.allSatisfy { $0.contains("A transaction is open in “\(pane.title)”.") })
         #expect(controller.activePane === pane && pane.isInTransaction)
 
+        // While a query runs in it, both are said.
+        log.isHeld = true
+        (pane.keyView as? NSTextView)?.string = "hold"
+        pane.run()
+        #expect(pane.isBusy && controller.activeWork.filter { $0 == .query || $0 == .transaction(tab: pane.title) }.count == 2)
+        controller.closeActivePane()
+        #expect(details.last?.hasPrefix("A query is running. A transaction is open in “\(pane.title)”.") == true)
+        log.isHeld = false
+        await settle(pane)
+
         // Committed, there is nothing to ask about.
         await run("commit", in: pane)
         #expect(!asksOfTransaction())

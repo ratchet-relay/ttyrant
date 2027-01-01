@@ -5,8 +5,8 @@ public enum ActiveWork: Equatable, Sendable {
     /// A program a shell runs, with the title of its tab.
     case command(String?, tab: String?)
     case query
-    /// A query tab with a transaction open and nothing running, with the
-    /// tab's title. Closing its connection rolls the transaction back.
+    /// A query tab's open transaction, with the tab's title. Closing its
+    /// connection rolls the transaction back.
     case transaction(tab: String)
 
     public enum Claude: Equatable, Sendable {
