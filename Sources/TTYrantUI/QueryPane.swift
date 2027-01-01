@@ -536,8 +536,7 @@ final class QueryPane: NSObject, Pane {
     }
 
     func terminate() {
-        stoppedLook = false
-        if isReading { stopReading() }
+        if isReading { stopReading(isClosing: true) }
         running?.cancel()
         waitCount?.cancel()
         readingView?.cancel()
@@ -668,6 +667,9 @@ final class QueryPane: NSObject, Pane {
         all: Bool, on driver: any DatabaseDriver, unclear: String,
         then goOn: @escaping @MainActor (QueryPane, QueryReading.Chosen) async -> Void
     ) {
+        // Here and not once the text is read: from a task, the dialog would hold up all else on the main queue, and it
+        // would come while the user types. The grid is held meanwhile, so there are no later changes to ask about.
+        guard mayDiscardRows() else { return }
         let reading = QueryReading(
             text: textToSave, version: editor.version, selection: editor.selectedRange(), isAll: all, dialect: driver.dialect,
             rowLimit: rowLimit, maxRows: maxRows)
@@ -709,25 +711,24 @@ final class QueryPane: NSObject, Pane {
             clearErrorMark()
             if let flashed = chosen.flashed, editor.version == reading.version { editor.flash(flashed) }
             ranVersion = reading.version
-            guard !unsavedRows.isEmpty else { return chosen }
-            // The time the user takes to answer is no wait.
-            waiting = nil
-            show(lineBefore.parts, leadsToMessages: lineBefore.leadsToMessages)
-            return mayDiscardRows() ? chosen : nil
+            return chosen
         }
     }
 
     /// At once: what is still being read is dropped when it comes.
-    private func stopReading() {
+    private func stopReading(isClosing: Bool = false) {
         running?.cancel()
-        endReading()
+        endReading(isClosing: isClosing)
         say("Canceled.")
     }
 
-    /// Nothing is sent after all.
-    private func endReading() {
+    /// Nothing is sent after all. What was put off meanwhile is done now, unless the connection is to close.
+    private func endReading(isClosing: Bool = false) {
         isReading = false
         endRowTask()
+        guard !isClosing else { return }
+        // Another result may have been picked. With `askFirst`, it is asked about once the user goes to change it.
+        if grid.askFirst == nil { askAboutPicked() }
         guard stoppedLook else { return }
         lookedWith = nil
         checkPlace()
@@ -1004,12 +1005,19 @@ final class QueryPane: NSObject, Pane {
         rowsKey = connectedTo
         let read = await traces.value
         // A session that is gone took what it had not committed with it.
-        if mayHaveChanged, self.connection != nil { uncommitted.merge(read.changes) }
+        if mayHaveChanged, self.connection != nil {
+            uncommitted.merge(read.changes)
+        } else if mayHaveChanged, let savedConnectionID {
+            // What was committed is there, and to read once too often does no harm.
+            connections?.reread(savedConnectionID, read.changes)
+        }
         await tellOfChanges(connection, driver)
         if isDone, self.connection != nil, let key = connectedTo { readNames(driver, key: key) }
         if let savedConnectionID {
             onRan?(savedConnectionID, reportedDatabase ?? nil, read.qualifiers, schema)
         }
+        // The results are shown since long before this after a large script: another may have been picked.
+        if self.connection != nil, !Task.isCancelled { await seeWhetherEditable(connection) }
     }
 
     /// Has the panel read again what the session changed, once that is
@@ -1309,6 +1317,11 @@ final class QueryPane: NSObject, Pane {
         runLine = nil
         showPickedRows()
         sayResults()
+        askAboutPicked()
+    }
+
+    /// Whether the rows of the picked result can be changed, unless that is known or something runs.
+    private func askAboutPicked() {
         guard running == nil, rowStates[pickedIndex] == nil, pickedResult?.columns.isEmpty == false else { return }
         guard let connection, connectedTo == rowsKey else { return setRows(.readOnly(Self.isOld)) }
         idleClose?.cancel()
@@ -3945,8 +3958,7 @@ extension QueryPane: SavedConnectionUser {
     /// Turned off in the Connections panel: stop, and close.
     @discardableResult
     func letGoOfConnection() -> Task<Void, Never>? {
-        stoppedLook = false
-        if isReading { stopReading() }
+        if isReading { stopReading(isClosing: true) }
         guard connection != nil else {
             if isConnecting { stopConnecting() }
             return nil

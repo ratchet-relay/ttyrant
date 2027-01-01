@@ -115,6 +115,8 @@ private final class TableServer: Sendable {
         var reads: [String: Int] = [:]
         /// Reading a catalog waits while this is so.
         var isHeld = false
+        /// What a tab asks once a run is done waits while this is so.
+        var holdsEnd = false
         var isDown = false
     }
     let state = OSAllocatedUnfairLock(initialState: State())
@@ -177,7 +179,10 @@ private struct TableDriver: DatabaseDriver {
             return results
         }
         nonisolated func cancel() {}
-        func isInTransaction() async -> Bool { isOpen }
+        func isInTransaction() async -> Bool {
+            while driver.server.state.withLock({ $0.holdsEnd }) { try? await Task.sleep(for: .milliseconds(2)) }
+            return isOpen
+        }
         func currentSchema() async -> String? { driver.hasSchemas ? "public" : nil }
         func databases() async throws -> [String] { driver.server.state.withLock { $0.databases.keys.sorted() } }
         func catalog() async throws -> [CatalogNode] {
@@ -255,6 +260,20 @@ private struct TableDriver: DatabaseDriver {
         await waitFor { tables(store, "app") == ["orders", "lines"] }
         #expect(reads("other") == 1)
         pane.terminate()
+    }
+
+    /// What is committed stays when the tab is closed as soon as its results show.
+    @Test(arguments: [true, false])
+    func aTableMadeInATabThatClosesAtOnceShows(hasSchemas: Bool) async {
+        let store = await store(hasSchemas: hasSchemas)
+        let pane = pane(store)
+        server.state.withLock { $0.holdsEnd = true }
+        (pane.keyView as? NSTextView)?.string = "create table lines"
+        pane.runAll()
+        await waitFor { pane.footer.stringValue == "OK" || pane.footer.stringValue.hasPrefix("OK ") }
+        pane.terminate()
+        server.state.withLock { $0.holdsEnd = false }
+        await waitFor { tables(store, "app") == ["orders", "lines"] }
     }
 
     /// The old tree stays up while the new one is read.
