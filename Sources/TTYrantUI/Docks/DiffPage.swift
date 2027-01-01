@@ -118,14 +118,16 @@ struct CodeColors: Equatable {
     /// far as it takes to read there.
     init(_ appearance: Appearance, on surface: ThemeSurface = .center) { self.init(appearance.colors, on: surface) }
 
-    init(_ theme: Theme.Colors, on surface: ThemeSurface) {
+    /// With a `contrast`, every color has at least that much there: for code
+    /// that is about to run, of which nothing may be hard to see.
+    init(_ theme: Theme.Colors, on surface: ThemeSurface, contrast: Double? = nil) {
         let background = theme.background(of: surface)
         let isTurnedOver = background.isLight != theme.background(of: .center).isLight
         let ink = background.isLight ? RGB(red: 0, green: 0, blue: 0) : RGB(red: 255, green: 255, blue: 255)
         colors = [:]
         for kind in CodeToken.Kind.allCases {
             guard let own = RGB(hex: theme.codeColor(of: kind)) else { continue }
-            let shown = isTurnedOver ? own.readable(on: background, toward: ink) : own
+            let shown = isTurnedOver || contrast != nil ? own.readable(on: background, toward: ink, contrast: contrast ?? 3) : own
             colors[kind] = Color(themeHex: shown.hex)
         }
         styles = theme.codeStyles

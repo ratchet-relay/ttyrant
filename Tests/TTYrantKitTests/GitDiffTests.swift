@@ -52,6 +52,8 @@ import Testing
         ])
         #expect(shown("a", "") == ["@/ Line 1", "-1/ a"])
         #expect(shown("", "a") == ["@/ Line 1", "+/1 a"])
+        // Windows line ends, which the lines typed since need not have.
+        #expect(shown("a\r\nb\r\nc\r\n", "a\r\nB\nc\r\n") == ["@/ Line 1", " 1/1 a", "-2/ b", "+/2 B", " 3/3 c"])
         let diff = GitDiff(from: "a\nb", to: "a\nc\nd")
         #expect(diff.added == 2 && diff.deleted == 1 && diff.lines.map(\.id) == Array(diff.lines.indices))
     }

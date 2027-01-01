@@ -161,7 +161,8 @@ final class LinkTextView: NSView {
         view.autoresizingMask = [.width]
         view.string = text
         if isCommand {
-            for token in BashSyntax().read(text) {
+            // Not comments: at a prompt, zsh runs what comes after a `#`.
+            for token in BashSyntax().read(text) where token.kind != .comment {
                 view.textStorage?.addAttribute(.foregroundColor, value: NSColor(ChromeColors.shared.code.color(token.kind)), range: token.range)
             }
         }

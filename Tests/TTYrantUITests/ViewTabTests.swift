@@ -21,6 +21,7 @@ private struct ViewServer: DatabaseDriver {
         var explained: [String] = []
         var schemas: [String] = []
         var open = 0
+        var connects = 0
         var failure: DatabaseError?
         var waits = false
         var canSetSchema = true
@@ -42,7 +43,7 @@ private struct ViewServer: DatabaseDriver {
         kind == .view || kind == .materializedView ? "create \(name)" : nil
     }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        state.withLock { $0.open += 1 }
+        state.withLock { ($0.open, $0.connects) = ($0.open + 1, $0.connects + 1) }
         return Connection(database: settings["db"] ?? "app", server: self)
     }
 
@@ -225,6 +226,35 @@ private struct ViewServer: DatabaseDriver {
         model.readIfNeeded()
         await waitFor { model.phase == .asking }
         #expect(model.canSave && model.isOutdated && model.sql == "REPLACE\nSELECT 2\nCHECKED\n;\n")
+    }
+
+    /// The tab was moved to a connection it has not asked yet.
+    @Test func aNewViewWhosePlaceIsNotKnownGoesWhereTheServerPutsIt() async throws {
+        server.state.withLock { $0.sessionSchema = "public" }
+        let model = ViewSaveModel(
+            tab: ViewTab(), connection: "s", database: nil, schema: nil, query: "select 1", text: "select 1", driver: server, store: store)
+        model.name = "late"
+        #expect(model.sql == nil && !model.canSave)
+        model.readIfNeeded()
+        await waitFor { model.canSave }
+        #expect(model.sql == "CREATE VIEW public.late AS\nselect 1\n;\n" && model.place == "In app.public on S")
+        var saved: ViewTab?
+        model.onSaved = { saved = $0 }
+        model.save()
+        await waitFor { saved != nil }
+        #expect(saved?.schema == "public" && saved?.database == "app")
+    }
+
+    @Test func aNewViewMovedToAnotherConnectionLearnsItsSchema() async throws {
+        defer { controller.window?.close() }
+        store.save(SavedConnection(id: "t", name: "T", driver: "views", values: ["db": "app"]))
+        server.state.withLock { $0.sessionSchema = "public" }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        let before = server.state.withLock(\.connects)
+        pane.choose(connection: "t")
+        await waitFor { pane.savedConnectionID == "t" && server.state.withLock(\.connects) > before }
+        #expect(ran.isEmpty)
     }
 
     @Test func aSaveCanBeStopped() async throws {

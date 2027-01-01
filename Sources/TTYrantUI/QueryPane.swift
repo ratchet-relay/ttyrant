@@ -584,7 +584,7 @@ final class QueryPane: NSObject, Pane {
     /// Whether a view's query can run here again: nothing of the user's is in the way, and it is still where the view's tab is.
     func canRunAgain(for view: QueryPane) -> Bool {
         guard let viewRun else { return false }
-        return !isBusy && file == nil && unsavedRows.isEmpty && editor.string == viewRun.text && viewRun.target == view.target
+        return !isBusy && file == nil && tablesWithUnsavedRows.isEmpty && editor.string == viewRun.text && viewRun.target == view.target
             && target == viewRun.target
     }
 
@@ -2018,6 +2018,8 @@ final class QueryPane: NSObject, Pane {
             pane.sql.dialect = pane.driver?.dialect
             if pane.driver == nil { pane.whyNotConnected = "Unavailable" }
             pane.onTitleChange?()
+            // A view's tab runs nothing that would tell it.
+            if pane.viewTab != nil { pane.readSchemas() }
         }
     }
 

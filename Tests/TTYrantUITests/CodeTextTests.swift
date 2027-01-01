@@ -42,6 +42,16 @@ import TTYrantKit
         #expect(try colors(LinkTextView(text: "/tmp/if then", note: nil, cancel: NSButton())) == 1)
     }
 
+    /// At a prompt, zsh runs what comes after a `#`: it must not look like a comment.
+    @Test func nothingInALinksCommandLooksLikeAComment() throws {
+        let command = "ls # ; whoami"
+        let view = LinkTextView(text: command, isCommand: true, note: nil, cancel: NSButton())
+        let text = try #require((view.scroll.documentView as? NSTextView)?.textStorage)
+        var range = NSRange()
+        let color = text.attribute(.foregroundColor, at: 3, longestEffectiveRange: &range, in: NSRange(location: 0, length: text.length))
+        #expect((color as? NSColor)?.hex == NSColor.part(.text).hex && NSMaxRange(range) == text.length)
+    }
+
     @Test func onlyATableIsRun() {
         func action(_ noun: String) -> String {
             TableDesignReview(
