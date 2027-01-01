@@ -30,6 +30,19 @@ import Testing
         #expect(diff.lines[6].text == "No newline at end of file")
     }
 
+    /// Windows line ends on every line, and on only some of them.
+    @Test(arguments: [
+        " one\r\n-two\r\n+TWO\r\n three\r\n", " one\n-two\r\n+TWO\n three\r\n", " one\r\n-two\n+TWO\r\n three\n",
+    ])
+    func readsWindowsLineEnds(body: String) {
+        let diff = GitDiff(Data("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n\(body)".utf8))
+        #expect(diff.added == 1 && diff.deleted == 1)
+        #expect(diff.lines.map(\.kind) == [.hunk, .context, .deleted, .added, .context])
+        #expect(diff.lines.map(\.text) == ["@@ -1,3 +1,3 @@", "one", "two", "TWO", "three"])
+        #expect(diff.lines.map(\.old) == [nil, 1, 2, nil, 3])
+        #expect(diff.lines.map(\.new) == [nil, 1, nil, 2, 3])
+    }
+
     @Test func keepsWhatIsSaidOfAFileWithNoHunks() {
         let output = "diff --git a/i.png b/i.png\nnew file mode 100644\nBinary files /dev/null and b/i.png differ\n"
         #expect(
@@ -160,6 +173,17 @@ import Testing
         #expect(quiet.added == 1)
         #expect(try status().untrackedFiles.map(\.path) == ["loose.txt"])
         #expect(try #require(GitStatus.load(directory: repo.path, untracked: false)).untrackedFiles.isEmpty)
+
+        // A file with Windows line ends, as git itself prints its change.
+        try #require(Git.run(["config", "core.autocrlf", "false"], in: repo.path) != nil)
+        try write("one\r\ntwo\r\nthree\r\n", "windows.txt")
+        let windows = try #require(try status().untrackedFiles.first { $0.path == "windows.txt" })
+        #expect(Git.stage([windows], in: repo.path) == nil)
+        try write("one\r\nTWO\r\nthree\r\n", "windows.txt")
+        let typed = try #require(try status().changedFiles.first { $0.path == "windows.txt" })
+        diff = try #require(GitDiff.load(typed, staged: false, in: repo.path))
+        #expect(diff.lines.dropFirst().map(\.kind) == [.context, .deleted, .added, .context])
+        #expect(diff.lines.dropFirst().map(\.text) == ["one", "two", "TWO", "three"])
 
         // Git's refusal comes back in its words.
         #expect(Git.change(["add", "--", "no-such-file"], in: repo.path)?.contains("no-such-file") == true)

@@ -52,11 +52,13 @@ public struct GitDiff: Equatable, Sendable {
             lines.append(Line(id: lines.count, kind: kind, text: text, old: old, new: new))
         }
         let text = String(decoding: output, as: UTF8.self)
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        // "\r\n" is one Character, and not equal to "\n".
+        for raw in text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             if lines.count >= limit {
                 append(.note, "The rest is not shown: the diff is longer than \(limit) lines.")
                 break
             }
+            // Left over from a line that ends in "\r\r\n".
             let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
             if line.hasPrefix("@@") {
                 inHunk = true
