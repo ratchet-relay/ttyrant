@@ -605,6 +605,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
 
+    /// Asks for a file and puts its text in the active query tab.
+    func openFileInActiveQuery() {
+        guard let pane = activePane as? QueryPane, pane.opensFiles else { return NSSound.beep() }
+        guard let url = queryPrompts.chooseFile() else { return }
+        pane.open(url, queryPrompts)
+    }
+
     /// Shows the plan of the active query tab's statement.
     func explainActiveQuery() {
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }

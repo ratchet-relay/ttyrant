@@ -91,6 +91,10 @@ struct DatabasesPane: View {
                 Toggle("Show parameter hints", isOn: withAutocomplete(\.databaseHintsParameters))
             }
             .disabled(!store.appearance.databaseCompletes)
+            CountField(
+                title: "Largest file to open", unit: "MB", value: store.appearance.databaseMaxFileMegabytes,
+                range: Appearance.databaseMaxFileMegabytesRange
+            ) { value in store.edit { $0.databaseMaxFileMegabytes = value } }
         } header: {
             Text("Query Editor")
         } footer: {

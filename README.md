@@ -59,7 +59,7 @@ It is written in Swift with AppKit, and it runs only on macOS.
 - **Git panel.** Changes in the active pane's working tree, or in the agent's
   worktree. Diffs, stage and unstage, commit, fetch and push.
 - **Postgres and MySQL query tabs.** Saved connections, a schema tree, queries
-  saved per database as plain `.sql` files, SQL highlighting, a result grid, and
+  saved per database as plain `.sql` files, or opened from anywhere with Cmd-O, SQL highlighting, a result grid, and
   export to CSV, JSON, Excel or
   SQL INSERT statements, or a whole table with its structure. Change, add and delete rows in the grid
   when the query reads one table and shows its key; the SQL is shown before it runs. Create and change tables, with their indexes, foreign
