@@ -223,6 +223,47 @@ import Testing
         #expect(two.matchNames(SearchQuery("166"))?.detail == "Opened PR 166 in r")
     }
 
+    @Test func aRunningSessionComesBeforeThePastOneThatOpenedThePullRequest() throws {
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        func match(_ record: SessionRecord, _ text: String = "166") -> SessionRecord.Match? { record.matchNames(SearchQuery(text)) }
+        func ticket(_ reason: AgentTicket.Reason) -> AgentTicket {
+            AgentTicket(
+                plugin: "p", ticket: "1", key: "KEY-1", title: "T", url: "https://example.com/1", status: "Open",
+                progress: .toDo, reason: reason)
+        }
+        var saved = TurnArchive(
+            sessionID: "old", transcriptPath: nil, turns: [], pullRequests: [pull.url], openedPullRequests: [pull.url: true])
+        saved.tickets = [ticket(.branch)]
+        let past = SessionRecord(saved)
+        let opener = try #require(match(past))
+
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"new"}"#))
+        func agent() throws -> Agent { try #require(roster["p"]) }
+        #expect(match(SessionRecord(try agent())) == nil)
+        // Nothing pushed yet: it is only on the branch.
+        let onBranch = try #require(match(SessionRecord(try agent(), branchPull: pull.url, titles: [pull.url: "Search it all"])))
+        #expect(onBranch.score > opener.score)
+        #expect(onBranch.detail == "On the branch of PR 166 in r · Search it all")
+        #expect(SessionRecord(try agent(), branchPull: pull.url).opener(of: pull.url) == nil)
+
+        roster.note(pullRequests: [pull.url], paneID: "p")
+        let worked = try #require(match(SessionRecord(try agent(), branchPull: pull.url)))
+        #expect(worked.score > onBranch.score)
+        #expect(worked.detail == "Worked on PR 166 in r")
+
+        // The user says it is not the session's: its branch does not bring it back.
+        roster.remove(pullRequest: pull.url, earlier: false, paneID: "p")
+        #expect(match(SessionRecord(try agent(), branchPull: pull.url)) == nil)
+
+        // A ticket it works on too, but not one it only mentions.
+        let worksOn = try #require(match(past, "KEY-1"))
+        roster.change(ticketsOf: "new", paneID: "p") { $0.add(ticket(.prompt)) }
+        #expect(try #require(match(SessionRecord(try agent()), "KEY-1")).score < worksOn.score)
+        roster.change(ticketsOf: "new", paneID: "p") { $0.add(ticket(.branch)) }
+        #expect(try #require(match(SessionRecord(try agent()), "KEY-1")).score > worksOn.score)
+    }
+
     @Test func aSessionKnowsWhichPullRequestsItOpened() throws {
         func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
         let start = try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#)
