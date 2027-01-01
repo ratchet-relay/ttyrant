@@ -253,7 +253,7 @@ final class QueryPane: NSObject, Pane {
     private let editorScroll = NSScrollView()
     let grid = ResultGrid()
     /// In the grid's place after Explain, until the next run.
-    private let planOutline = PlanOutline()
+    let planPane = PlanPane()
     /// The same for what the server said, when a result is only that.
     let messages = MessageText()
     /// A plan is being made: Cancel stops its task, not the tab's session.
@@ -533,7 +533,7 @@ final class QueryPane: NSObject, Pane {
         editor.apply(appearance)
         viewStatement.apply(font: appearance.font, text: text, background: editor.backgroundColor)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
-        planOutline.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
+        planPane.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background, fill: grid.borderFill)
         messages.apply(font: appearance.appFont, text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
@@ -884,7 +884,7 @@ final class QueryPane: NSObject, Pane {
 
     /// Puts a plan in the grid's place, or the results back for nil.
     private func showPlan(_ plan: QueryPlan?) {
-        planOutline.show(plan)
+        planPane.show(plan)
         hasPlan = plan != nil
         placeResults()
     }
@@ -968,12 +968,12 @@ final class QueryPane: NSObject, Pane {
 
     /// The rows or the plan, or the messages, as the switch says.
     private func placeResults() {
-        placeGrid(beside: viewSwitch.selectedSegment == 1 ? messages.scrollView : hasPlan ? planOutline.scrollView : nil)
+        placeGrid(beside: viewSwitch.selectedSegment == 1 ? messages.scrollView : hasPlan ? planPane : nil)
     }
 
     /// One at a time is shown: the grid with its buttons, or `other` in its place.
-    private func placeGrid(beside other: NSScrollView?) {
-        planOutline.scrollView.isHidden = other !== planOutline.scrollView
+    private func placeGrid(beside other: NSView?) {
+        planPane.isHidden = other !== planPane
         messages.scrollView.isHidden = other !== messages.scrollView
         grid.scrollView.isHidden = other != nil
         viewSwitch.isHidden = !hasBoth
@@ -2722,9 +2722,9 @@ final class QueryPane: NSObject, Pane {
         self.toolbar = toolbar
         let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [], spacing: 10)
 
-        planOutline.scrollView.isHidden = true
+        planPane.isHidden = true
         messages.scrollView.isHidden = true
-        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView, messages.scrollView]))
+        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planPane, messages.scrollView]))
         resultsTable = table
         let footerStrip = ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6))
         self.footerStrip = footerStrip

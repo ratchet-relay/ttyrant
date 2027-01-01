@@ -28,57 +28,35 @@ import Testing
         ])
     }
 
-    @Test func aCostIsAPartOfTheWholePlans() {
-        let lines = PlanLine.lines(of: Self.plan)
-        #expect(lines[0].share == 1)
-        #expect(lines[0].lines[1].share == 610 / 842.5)
+    /// A step inside which the cost is does not look expensive itself.
+    @Test func aBarIsForWhatAStepCostsByItself() {
+        let lines = PlanLine.lines(of: QueryPlan(steps: [
+            .init(.sort, name: "Sort", cost: 100, ownCost: 10, steps: [
+                .init(.scan, name: "Seq Scan", cost: 90, ownCost: 90), .init(.other, name: "Result"),
+            ])
+        ]))
+        #expect(lines[0].share == 0.1)
+        #expect(lines[0].lines[0].share == 0.9)
         // No cost from the server: no bar, not an empty one.
-        #expect(lines[0].lines[2].lines[0].share == nil)
-        #expect(lines[0].lines[0].share == nil)
-        let free = PlanLine.lines(of: QueryPlan(steps: [.init(.scan, name: "Result", cost: 0)]))
+        #expect(lines[0].lines[1].share == nil)
+        let free = PlanLine.lines(of: QueryPlan(steps: [.init(.scan, name: "Result", cost: 0, ownCost: 0)]))
         #expect(free[0].share == 0)
     }
 
-    /// A limit has only the part of the cost inside it that it expects to use.
-    @Test func aStepThatStopsEarlyDoesNotFillEveryBar() {
-        let lines = PlanLine.lines(of: QueryPlan(steps: [
-            .init(.other, name: "Limit", cost: 0.71, steps: [
-                .init(.join, name: "Nested Loop", cost: 9000, steps: [.init(.scan, name: "Seq Scan", cost: 10)])
-            ])
-        ]))
-        #expect(lines[0].share == 0.71 / 9000)
-        #expect(lines[0].lines[0].share == 1)
-        #expect(lines[0].lines[0].lines[0].share == 10.0 / 9000)
-    }
-
-    /// The inner side of a loop has the cost of one run of many.
-    @Test func aStepRunManyTimesHasABarForAllOfThem() {
+    @Test func aCostsHelpSaysWhatTheServerGave() {
         let inner = QueryPlan.Step(.indexLookup, name: "Index Scan", cost: 8.44, timesRun: 1200)
-        let lines = PlanLine.lines(of: QueryPlan(steps: [
-            .init(.join, name: "Nested Loop", cost: 10500, steps: [.init(.scan, name: "Seq Scan", cost: 22), inner])
-        ]))
-        #expect(lines[0].lines[1].share == 8.44 * 1200 / 10500)
-        #expect(lines[0].lines[0].share == 22.0 / 10500)
-        #expect(PlanText.costHelp(inner).hasPrefix("8.44 each time it runs, about 1,200 times."))
-        #expect(PlanText.costHelp(.init(.scan, name: "Seq Scan", cost: 22)) == "22. The bar is against the largest cost in this plan.")
+        #expect(PlanText.costHelp(inner) == "The server's cost for this step is 8.44 each time it runs, about 1,200 times.")
+        #expect(PlanText.costHelp(.init(.sort, name: "Sort", cost: 22, steps: [inner])) == "With the steps inside it, the server's cost is 22.")
         #expect(PlanText.costHelp(.init(.other, name: "Result")) == "")
     }
 
-    /// Those inside a limit cost more, for all their runs, than the plan does.
-    @Test func barsInsideALoopThatStopsEarlyStayInProportion() {
-        let lines = PlanLine.lines(of: QueryPlan(steps: [
-            .init(.join, name: "Nested Loop", cost: 11000, steps: [
-                .init(.other, name: "Limit", cost: 28, timesRun: 400, steps: [
-                    .init(.sort, name: "Sort", cost: 5500, timesRun: 400, steps: [
-                        .init(.scan, name: "Seq Scan", cost: 1100, timesRun: 400)
-                    ])
-                ])
-            ])
-        ]))
-        let sort = lines[0].lines[0].lines[0]
-        #expect(sort.share == 1)
-        #expect(sort.lines[0].share == 0.2)
-        #expect(lines[0].share == 0.005)
+    @Test func aStepSaysItsShareAndItsRows() {
+        #expect(PlanText.share(0.714) == "71%" && PlanText.share(0.004) == "<1%" && PlanText.share(0) == "0%" && PlanText.share(nil) == "")
+        #expect(PlanText.flow(.init(.scan, name: "", rowCount: 48000)) == "~48,000 rows")
+        #expect(PlanText.flow(.init(.scan, name: "", rowCount: 1, timesRun: 1200, totalRows: 1200)) == "~1 row × 1,200 runs")
+        #expect(PlanText.flow(.init(.join, name: "", timesRun: 20, totalRows: 400)) == "~20 rows × 20 runs")
+        #expect(PlanText.flow(.init(.sort, name: "")) == "")
+        #expect(PlanText.flow(.init(.scan, name: "", rowCount: 5000, isPerProcess: true)) == "~5,000 rows per process")
     }
 
     @Test func rowCountsAreMarkedAsEstimates() {

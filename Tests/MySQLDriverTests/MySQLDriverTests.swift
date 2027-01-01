@@ -2656,6 +2656,139 @@ struct MySQLPlanTests {
         }
     }
 
+    /// The cost of a query leaves out its subqueries, and that of a subquery is for one run.
+    @Test func aStepHasItsOwnCost() async throws {
+        try await looking(in: "plan_own") { (_, looker) async throws in
+            let sorted = all(try await looker.plan("select * from orders order by concat(email, 'x')", values: []).steps)
+            let sort = try #require(sorted.first { $0.role == .sort }), scan = try #require(sorted.first { $0.table == "orders" })
+            #expect((scan.ownCost ?? 0) > 0 && (scan.totalRows ?? 0) > 1000)
+            #expect((sort.cost ?? 0) >= (sort.ownCost ?? 0) + (scan.ownCost ?? 0) - 0.02)
+
+            let nested = all(try await looker.plan(
+                "select d, (select max(o.id) from orders o where o.customer = digits.d and o.id > digits.d) from digits", values: []).steps)
+            let inner = try #require(nested.first { $0.table == "orders" })
+            #expect(inner.timesRun == 10)
+            #expect(abs((inner.ownCost ?? 0) - (inner.cost ?? 0) * 10) < 0.2)
+
+            let join = try await looker.plan(
+                "select * from orders o join digits d on d.d = o.customer where o.id > 5", values: [])
+            let sum = all(join.steps).reduce(0) { $0 + ($1.ownCost ?? 0) }
+            #expect(abs(sum - (join.steps.first?.cost ?? 0)) < 0.05)
+
+            let derived = all(try await looker.plan(
+                "select * from (select customer, count(*) n from orders group by customer limit 5) t join digits on d = customer", values: []).steps)
+            let costliest = derived.max { ($0.ownCost ?? 0) < ($1.ownCost ?? 0) }
+            #expect(costliest?.table == "orders" && costliest?.timesRun == nil)
+        }
+    }
+
+    /// How often a step runs, and what part of the plan's cost is its own, as
+    /// `EXPLAIN ANALYZE` has them for these queries.
+    @Test func aStepIsChargedForTheRunsItHas() async throws {
+        try await looking(in: "plan_runs") { (writer, looker) async throws in
+            _ = try await writer.run(
+                """
+                set cte_max_recursion_depth = 100000;
+                create table c (id int primary key, a int);
+                insert into c with recursive n (i) as (select 1 union all select i + 1 from n where i < 1000) select i, i % 7 from n;
+                create table o (id int primary key, customer int, total int, key (customer));
+                insert into o with recursive n (i) as (select 1 union all select i + 1 from n where i < 50000) select i, i % 1000 + 1, i % 100 from n;
+                create table d (id int primary key, c int, key (c));
+                insert into d select id, customer from o where id <= 5000;
+                analyze table c, o, d;
+                """, rowLimit: 1)
+            func steps(_ sql: String) async throws -> [QueryPlan.Step] {
+                let steps = all(try await looker.plan(sql, values: []).steps)
+                let whole = steps.reduce(0) { $0 + ($1.ownCost ?? 0) }
+                return steps.map { step in
+                    var step = step
+                    step.ownCost = step.ownCost.map { $0 / whole }
+                    return step
+                }
+            }
+            func isRun(_ step: QueryPlan.Step?, _ times: ClosedRange<Double>) -> Bool { step.map { times.contains($0.timesRun ?? 1) } ?? false }
+            let each = 900.0...1100.0
+
+            // Each of these runs for every row of `c`.
+            for sql in [
+                "select * from c, lateral (select * from o where o.customer = c.id order by total desc limit 3) t",
+                "select c.id, (select total from o where o.customer = 5 order by rand() limit 1) from c",
+                "select id, row_number() over (order by a) rn, (select count(*) from o where o.customer = c.id) from c",
+            ] {
+                let read = try await steps(sql).first { $0.table == "o" }
+                #expect(isRun(read, each), "\(sql)")
+                #expect((read?.ownCost ?? 0) > 0.5, "\(sql)")
+            }
+
+            // What is made once stays once inside what runs again.
+            var plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total > (select avg(total) from o o2)) from c")
+            let reads = plan.filter { $0.table == "o" }
+            #expect(reads.count == 2 && reads.contains { isRun($0, each) } && reads.contains { isRun($0, 1...1) })
+
+            plan = try await steps("select * from c join o on o.customer = c.id")
+            #expect((plan.first { $0.table == "o" }?.totalRows ?? 0) > 40000)
+
+            // So does what comes first in a subquery that runs again.
+            plan = try await steps("select c.id, (select count(*) from (select * from o where o.customer = c.id order by total limit 3) t) from c")
+            #expect(isRun(plan.first { $0.table == "o" }, each) && (plan.first { $0.table == "o" }?.ownCost ?? 0) > 0.5)
+
+            // The rows a subquery gives a join are not known, but those of the join are.
+            plan = try await steps("select c.id, (select max(o2.total) from o o2 where o2.customer = c.id) from c where c.id in (select customer from o where total > 50)")
+            #expect(plan.filter { $0.table == "o" }.contains { isRun($0, 400...1100) })
+
+            // How many groups there are is not known, nor how often this runs.
+            for sql in [
+                "select a, count(*), (select max(total) from o where o.customer = c.a) from c group by a",
+                "select a, count(*) from c group by a having (select max(total) from o where o.customer = c.a) > 5",
+                "select a, count(*) from c group by a order by (select max(total) from o where o.customer = c.a)",
+            ] {
+                let read = try await steps(sql).first { $0.table == "o" }
+                #expect(read != nil && read?.timesRun == nil && read?.ownCost == nil, "\(sql)")
+            }
+
+            // Without groups there is one result, and what takes that runs once.
+            for sql in [
+                "select count(*), (select max(total) from o where o.customer = max(c.id)) m from c",
+                "select (select max(total) from o where o.customer = max(c.id)) m from c",
+                "select count(*) n from c having n > (select count(*) from o where o.customer = max(c.id))",
+            ] {
+                let read = try await steps(sql).first { $0.table == "o" }
+                #expect(read != nil && read?.timesRun == nil && read?.ownCost != nil && (read?.ownCost ?? 1) < 0.5, "\(sql)")
+            }
+            // But not what is aggregated, or is asked of the rows.
+            for sql in [
+                "select sum((select max(total) from o where o.customer = c.id)) m from c",
+                "select count(*) from c where (select max(total) from o where o.customer = c.id) > 5",
+                "select a, sum((select count(*) from o where o.customer = c.id)) from c group by a",
+            ] { #expect(isRun(try await steps(sql).first { $0.table == "o" }, each), "\(sql)") }
+
+            // The table made for `not in` is kept, unless it depends on the row itself.
+            plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total not in (select d.id from d)) from c")
+            #expect(isRun(plan.first { $0.table == "d" }, 1...1) && (plan.first { $0.table == "d" }?.ownCost ?? 1) < 0.3)
+            #expect(isRun(plan.first { $0.table == "o" }, each))
+            plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total not in (select d.id + 0 from d where d.c > c.a)) from c")
+            #expect((plan.first { $0.table == "d" }?.timesRun ?? 0) > 1000)
+
+            // The table after a subquery's rows has its own cost only.
+            plan = try await steps("select c.*, d.* from c join d on d.c = c.id where c.id in (select customer from o where total > 98)")
+            #expect(plan.max { ($0.ownCost ?? 0) < ($1.ownCost ?? 0) }?.table == "o")
+        }
+    }
+
+    /// As the server writes them, in the note on a plan.
+    @Test func aRewrittenStatementSaysWhichQueriesGiveOneRow() {
+        func read(_ text: String) -> [Set<Int>] { [MySQLSelects(text).givesOneRow, MySQLSelects(text).aggregated] }
+        #expect(read("/* select#1 */ select count(0) AS `n`,(/* select#2 */ select `t`.`o`.`id` from `t`.`o`) AS `m` from `t`.`c`") == [[1], []])
+        // An aggregate in a condition on rows is of the query around.
+        #expect(read("/* select#1 */ select (/* select#2 */ select 1 from `t`.`o` where (`t`.`o`.`a` = max(`t`.`c`.`id`))) AS `m` from `t`.`c`") == [[1], []])
+        #expect(read("/* select#1 */ select sum((/* select#2 */ select max(`t`.`o`.`a`) from `t`.`o`)) AS `m` from `t`.`c`") == [[1, 2], [2]])
+        #expect(read("/* select#1 */ select count(0) AS `n` from `t`.`c` group by `t`.`c`.`a` having (count(0) > 1)") == [[], []])
+        #expect(read("/* select#1 */ select count(0) OVER ()  AS `n`,'max(1)' AS `sum(``a``)` from `t`.`c`") == [[], []])
+        #expect(read("with `w` as (/* select#3 */ select max(`t`.`c`.`id`) AS `k` from `t`.`c`) /* select#1 */ select `w`.`k` AS `k` from `w`") == [[3], []])
+        #expect(read("/* select#1 */ select group_concat(`t`.`c`.`a` order by `t`.`c`.`a` ASC separator ',(') AS `g` from `t`.`c`") == [[1], []])
+        #expect(read("/* select#1 */ select 1 AS `1` union /* select#2 */ select count(0) AS `n` from `t`.`c`") == [[2], []])
+    }
+
     @Test func anInvisibleIndexIsNotInUse() async throws {
         try await looking(in: "plan_index") { (writer, looker) async throws in
             _ = try await writer.run("alter table orders alter index orders_email invisible", rowLimit: 1)

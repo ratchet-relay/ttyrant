@@ -41,7 +41,7 @@ extension MySQLConnection {
         _ = try runBlocking(
             """
             SET SESSION max_execution_time = \(limits.seconds * 1000), SESSION lock_wait_timeout = \(limits.lockSeconds),
-                SESSION innodb_lock_wait_timeout = \(limits.lockSeconds)
+                SESSION innodb_lock_wait_timeout = \(limits.lockSeconds), SESSION sql_notes = 1
             """, rowLimit: 0)
         _ = try runBlocking("SET SESSION TRANSACTION READ ONLY", rowLimit: 0)
         // MySQL gives sizes as they were up to a day ago, and has two ways to
@@ -162,7 +162,11 @@ extension MySQLConnection {
         } catch let error as DatabaseError where error.code == "1210" {
             throw Self.ownError("Each parameter of the statement needs a sample value, and there can be no others.", code: "1210")
         }
-        let steps = try MySQLPlan.steps(fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect))
+        // What the server made of the statement comes as a note on its plan.
+        let notes = (try? runBlocking("SHOW WARNINGS", rowLimit: .max).first?.rows) ?? []
+        let rewritten = notes.first { $0.count > 2 && $0[1] == "1003" }?[2]
+        let steps = try MySQLPlan.steps(
+            fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect), selects: rewritten.map(MySQLSelects.init))
         return QueryPlan(steps: steps, dependsOnValues: !values.isEmpty)
     }
 }
@@ -226,13 +230,13 @@ enum MySQLPlan {
         }
     }
 
-    static func steps(fromJSON text: String, names: MySQLTableNames) throws -> [QueryPlan.Step] {
+    static func steps(fromJSON text: String, names: MySQLTableNames, selects: MySQLSelects? = nil) throws -> [QueryPlan.Step] {
         guard let block = PlanJSON(text)?.object?["query_block"]?.object else {
             throw MySQLConnection.ownError("The server's plan could not be read.")
         }
         var names = names
         names.keepOwnNames(in: tableNames(in: .object(block)))
-        return Reader(names: names).steps(of: "query_block", .object(block))
+        return Reader(names: names, selects: selects).parts(of: "query_block", .object(block), Reader.Around()).all
     }
 
     private static func tableNames(in value: PlanJSON) -> [String] {
@@ -247,6 +251,15 @@ enum MySQLPlan {
         }
     }
 
+    /// The numbers of the `SELECT`s in an object.
+    private static func selects(in value: PlanJSON) -> [Int] {
+        switch value {
+        case .array(let list): list.flatMap(selects)
+        case .object(let node): node.members.flatMap { $0.key == "select_id" ? [$0.value.double].compactMap { $0.map { Int($0) } } : selects(in: $0.value) }
+        default: []
+        }
+    }
+
     /// Of a query, or of reading one table however often.
     private static func cost(of node: PlanJSON.Object) -> Double? {
         guard let info = node["cost_info"]?.object else { return nil }
@@ -255,6 +268,17 @@ enum MySQLPlan {
         return read + evaluate
     }
 
+    /// Of what a step does itself. The cost of a whole query is not that, and
+    /// has no subquery in it, not even one that it reads as a table.
+    private static func ownCost(of node: PlanJSON.Object) -> Double? {
+        guard let info = node["cost_info"]?.object else { return nil }
+        return info["query_cost"] == nil ? info["sort_cost"]?.double ?? prefixCost(of: node) ?? cost(of: node) : nil
+    }
+
+    /// Of a table and those joined before it. Its `read_cost` and `eval_cost`
+    /// can leave out the rows that its condition turns down.
+    private static func prefixCost(of node: PlanJSON.Object) -> Double? { node["cost_info"]?.object?["prefix_cost"]?.double }
+
     /// Whether a table is one the server makes of a subquery. MySQL names it as the query does.
     private static func isDerived(_ table: PlanJSON.Object) -> Bool {
         table["table_name"]?.string?.hasPrefix("<") == true || table["materialized_from_subquery"] != nil
@@ -262,12 +286,35 @@ enum MySQLPlan {
 
     private struct Reader {
         let names: MySQLTableNames
+        /// Nil where the server did not say.
+        let selects: MySQLSelects?
 
         /// Objects that only hold others: the steps in them take their place.
         private static let holders: Set = ["query_block", "materialized_from_subquery", "query_specifications"]
 
+        /// What is around an object.
+        fileprivate struct Around {
+            /// How often the query it is in runs, in all: the server gives
+            /// the cost and the rows of one run. Nil where that is not known.
+            let runs: Double?
+            /// How many rows a join has in all before this table.
+            var rowsBefore: Double?
+            /// The number of the `SELECT` it is in.
+            var select: Int?
+
+            init(runs: Double? = 1) {
+                self.runs = runs
+                rowsBefore = runs
+            }
+
+            /// For more than one run.
+            var timesRun: Double? { runs.flatMap { $0 > 1 ? $0 : nil } }
+
+            func inAll(_ each: Double?) -> Double? { runs.flatMap { runs in each.map { $0 * runs } } }
+        }
+
         /// What a query reads itself, and its subqueries.
-        private struct Parts {
+        fileprivate struct Parts {
             var own: [QueryPlan.Step] = []
             var subqueries: [QueryPlan.Step] = []
             var all: [QueryPlan.Step] { own + subqueries }
@@ -282,18 +329,19 @@ enum MySQLPlan {
             }
         }
 
-        func steps(of key: String, _ value: PlanJSON) -> [QueryPlan.Step] { parts(of: key, value).all }
-
-        private func parts(of key: String, _ value: PlanJSON) -> Parts {
+        fileprivate func parts(of key: String, _ value: PlanJSON, _ around: Around) -> Parts {
             if case .array(let list) = value {
-                guard key == "nested_loop" else { return Parts(list.map { parts(of: key, $0) }) }
-                var each = Parts(list.compactMap(\.object).map(children))
-                if each.own.count > 1 { each.own = [.init(.join, name: "nested loop", steps: each.own)] }
+                guard key == "nested_loop" else { return Parts(list.map { parts(of: key, $0, around) }) }
+                var each = Parts(joined(list.compactMap(\.object), around))
+                if each.own.count > 1 { each.own = [.init(.join, name: "nested loop", timesRun: around.timesRun,
+                        totalRows: each.own.last { $0.totalRows != nil }?.totalRows, steps: each.own)] }
                 return each
             }
             guard let node = value.object else { return Parts() }
-            if key == "table" { return Parts(own: [table(node)]) }
-            var inner = children(of: node)
+            var around = around
+            if key == "query_block", let select = node["select_id"]?.double { around.select = Int(select) }
+            if key == "table" { return Parts(own: [table(node, around)]) }
+            var inner = children(of: node, around, isGrouping: key == "grouping_operation")
             // An order that an index gives costs no step.
             let isHolder =
                 Self.holders.contains(key) || key.hasSuffix("_subqueries")
@@ -311,21 +359,109 @@ enum MySQLPlan {
                 case "grouping_operation": .aggregate
                 default: .other
                 }
+            // Each of these gives the rows it takes.
+            let passesRows = ["ordering_operation", "windowing", "buffer_result"].contains(key)
             return Parts(own: [
                 .init(
                     role, name: key.replacingOccurrences(of: "_", with: " "), cost: MySQLPlan.cost(of: node),
+                    timesRun: around.timesRun, ownCost: around.inAll(MySQLPlan.ownCost(of: node)),
+                    totalRows: passesRows ? inner.own.last { $0.totalRows != nil }?.totalRows : nil,
                     details: details(node), steps: inner.all)
             ])
         }
 
-        private func children(of node: PlanJSON.Object) -> Parts {
-            let members = node.members.filter { $0.key != "cost_info" }
-            let subqueries = members.filter { $0.key.contains("subqueries") }
-            let read = Parts(members.filter { !$0.key.contains("subqueries") }.map { parts(of: $0.key, $0.value) })
-            return Parts(own: read.own, subqueries: read.subqueries + subqueries.flatMap { steps(of: $0.key, $0.value) })
+        /// The tables of a join, in the order it reads them.
+        private func joined(_ tables: [PlanJSON.Object], _ around: Around) -> [Parts] {
+            var around = around
+            // The cost of a table is given with that of those before it.
+            var costBefore: Double? = 0
+            return tables.map { joined in
+                var parts = children(of: joined, around)
+                let table = joined["table"]?.object
+                let prefix = table.flatMap(MySQLPlan.prefixCost)
+                if let table, parts.own.count == 1 {
+                    // After one without a cost, such as a subquery's rows,
+                    // what the others cost together is not known.
+                    let own = prefix.flatMap { prefix in costBefore.map { max(prefix - $0, 0) } } ?? MySQLPlan.cost(of: table)
+                    parts.own[0].ownCost = around.inAll(own)
+                }
+                costBefore = prefix
+                if let rows = parts.own.last?.totalRows { around.rowsBefore = rows }
+                return parts
+            }
         }
 
-        private func table(_ node: PlanJSON.Object) -> QueryPlan.Step {
+        private func children(of node: PlanJSON.Object, _ around: Around, isGrouping: Bool = false) -> Parts {
+            let members = node.members.filter { $0.key != "cost_info" }
+            let subqueries = members.filter { $0.key.contains("subqueries") }
+            let read = Parts(members.filter { !$0.key.contains("subqueries") }.map { member in
+                var inner = around
+                if member.key == "materialized_from_subquery", let subquery = member.value.object {
+                    // One for `in (select …)` is made once. It says that it depends on the query
+                    // around where that query does; one that does itself is not made a table.
+                    let isMadeOnce = node["table_name"]?.string == "<materialized_subquery>"
+                    inner = Around(runs: isMadeOnce ? 1 : runs(of: subquery, forRows: around.rowsBefore, in: around, isTable: true))
+                }
+                return parts(of: member.key, member.value, inner)
+            })
+            let found = subqueries.flatMap { member in
+                let each = if case .array(let list) = member.value { list } else { [member.value] }
+                return each.flatMap { value -> [QueryPlan.Step] in
+                    guard let subquery = value.object else { return [] }
+                    // It runs for each group, and the plan does not say how many there are.
+                    // One inside an aggregate runs for each row.
+                    let isForGroups = isGrouping && member.key != "group_by_subqueries" && !isAggregated(subquery)
+                    let rows = isForGroups ? nil : ofResult(member.key, subquery, around) ?? rows(testedBy: node, read, around)
+                    return parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
+                }
+            }
+            return Parts(own: read.own, subqueries: read.subqueries + found)
+        }
+
+        /// How many rows a subquery is for that is not in a condition on the
+        /// tables: one, where its query aggregates without groups, which the
+        /// plan does not say. Nil in what is aggregated, and in any other query,
+        /// where it is for each row read.
+        private func ofResult(_ key: String, _ subquery: PlanJSON.Object, _ around: Around) -> Double? {
+            guard ["select_list_subqueries", "having_subqueries", "order_by_subqueries"].contains(key), let selects, let select = around.select,
+                selects.givesOneRow.contains(select), !isAggregated(subquery)
+            else { return nil }
+            return around.runs
+        }
+
+        private func isAggregated(_ subquery: PlanJSON.Object) -> Bool {
+            guard let selects else { return false }
+            return MySQLPlan.selects(in: .object(subquery)).contains(where: selects.aggregated.contains)
+        }
+
+        /// How often a subquery runs in all. One that depends on a row of the
+        /// query around it runs for each. So does one whose result is not
+        /// kept, as with `rand()`, unless it is made a table. Any other runs
+        /// once, however often the query around it does.
+        private func runs(of subquery: PlanJSON.Object, forRows rows: Double?, in around: Around, isTable: Bool) -> Double? {
+            let isKept = subquery["cacheable"].map { $0 == .bool(true) }
+            if subquery["dependent"] == .bool(true) || (!isTable && isKept == false) { return rows.map { max($0, 1) } }
+            return isKept == true ? 1 : around.runs
+        }
+
+        /// How many rows a subquery of `node` is for: those a table gives
+        /// before its condition turns some down, or else those the query reads.
+        private func rows(testedBy node: PlanJSON.Object, _ read: Parts, _ around: Around) -> Double? {
+            guard let given = node["rows_produced_per_join"]?.double else { return read.own.isEmpty ? around.runs : rows(readBy: read.own) }
+            let filtered = node["filtered"]?.double ?? 100
+            return around.inAll(filtered > 0 ? given * 100 / filtered : given)
+        }
+
+        /// Nil for groups: the plan does not say how many there are.
+        private func rows(readBy steps: [QueryPlan.Step]) -> Double? {
+            for step in steps.reversed() {
+                if step.role == .aggregate { return nil }
+                if let rows = step.totalRows ?? rows(readBy: step.steps) { return rows }
+            }
+            return nil
+        }
+
+        private func table(_ node: PlanJSON.Object, _ around: Around) -> QueryPlan.Step {
             let access = node["access_type"]?.string ?? "table"
             let alias = node["table_name"]?.string
             let isDerived = MySQLPlan.isDerived(node)
@@ -338,7 +474,9 @@ enum MySQLPlan {
             return .init(
                 role, name: access, table: table?.name, schema: table?.schema, index: index, cost: MySQLPlan.cost(of: node),
                 rowCount: examined.map { $0 * (node["filtered"]?.double ?? 100) / 100 },
-                details: details, steps: children(of: node).all)
+                timesRun: around.timesRun, ownCost: around.inAll(MySQLPlan.ownCost(of: node)),
+                totalRows: around.inAll(node["rows_produced_per_join"]?.double),
+                details: details, steps: children(of: node, around).all)
         }
 
         /// What it says itself, and not what is said inside it.
@@ -355,6 +493,63 @@ enum MySQLPlan {
                 }
             }
         }
+    }
+}
+
+/// What the plan leaves out of a statement's `SELECT`s, by their numbers. Read
+/// from what the server made of it: `/* select#1 */ select count(0) AS `n` from `t`.`c``.
+struct MySQLSelects {
+    /// Those that aggregate without a `GROUP BY`.
+    private(set) var givesOneRow: Set<Int> = []
+    /// Those inside what an aggregate is called with, such as `sum((select …))`.
+    private(set) var aggregated: Set<Int> = []
+
+    private static let aggregates: Set<Substring> = [
+        "count", "sum", "avg", "min", "max", "group_concat", "json_arrayagg", "json_objectagg", "bit_and", "bit_or", "bit_xor", "std", "stddev",
+        "stddev_pop", "stddev_samp", "variance", "var_pop", "var_samp", "any_value", "st_collect",
+    ]
+
+    /// What a pair of parentheses holds.
+    private struct Level {
+        /// The `SELECT` in it, and whether it is at what it reads and not yet at what it gives.
+        var select: Int?
+        var isReading = false
+        let isAggregate: Bool
+    }
+
+    init(_ text: String) {
+        var levels = [Level(isAggregate: false)]
+        var aggregating: Set<Int> = [], grouped: Set<Int> = []
+        /// A word that the next one or a parenthesis makes something of.
+        var last: Substring = ""
+        let tokens = text.matches(of: /`(?:[^`]|``)*`|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|\/\* select#(\d+) \*\/|([A-Za-z_][A-Za-z0-9_]*)|[()]|[^\s]/.dotMatchesNewlines())
+        for (place, token) in tokens.enumerated() {
+            let word = token.output.2 ?? ""
+            defer { last = word }
+            if let number = token.output.1.flatMap({ Int($0) }) {
+                // Aggregates around it, up to the query it is in.
+                for level in levels.reversed().prefix(while: { $0.select == nil }) where level.isAggregate { aggregated.insert(number) }
+                levels[levels.count - 1].select = number
+                levels[levels.count - 1].isReading = false
+            } else if token.output.0 == "(" {
+                levels.append(Level(isAggregate: Self.aggregates.contains(last)))
+            } else if token.output.0 == ")" {
+                guard levels.count > 1 else { continue }
+                let closed = levels.removeLast()
+                let isWindow = place + 1 < tokens.count && tokens[place + 1].output.0.lowercased() == "over"
+                // One in a condition on rows is of a query around that one.
+                if closed.isAggregate, !isWindow, let owner = levels.last(where: { $0.select != nil && !$0.isReading })?.select { aggregating.insert(owner) }
+            } else if levels[levels.count - 1].select != nil {
+                switch word {
+                case "from": levels[levels.count - 1].isReading = true
+                case "having": levels[levels.count - 1].isReading = false
+                case "by" where last == "group": grouped.insert(levels[levels.count - 1].select!)
+                case "by" where last == "order": levels[levels.count - 1].isReading = false
+                default: break
+                }
+            }
+        }
+        givesOneRow = aggregating.subtracting(grouped)
     }
 }
 
