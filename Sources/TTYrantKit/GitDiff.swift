@@ -92,7 +92,8 @@ public struct GitDiff: Equatable, Sendable {
     /// hunk's line says where it starts in the new text, in plain words.
     public init(from old: String, to new: String, contextLines: Int = 3) {
         func split(_ text: String) -> [String] {
-            var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            // "\r\n" is one Character, and not equal to "\n".
+            var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
             if lines.last == "" { lines.removeLast() }
             return lines
         }

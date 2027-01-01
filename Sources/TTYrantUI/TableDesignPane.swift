@@ -1050,7 +1050,8 @@ final class TableDesignModel {
         }
         let (place, original, made) = (place, design.original, design.table)
         let review = TableDesignReview(
-            name: name, place: whereItIs, isNew: isNew, script: script, warnings: design.warnings + script.warnings)
+            name: name, place: whereItIs, isNew: isNew, script: script, warnings: design.warnings + script.warnings,
+            dialect: driver.dialect)
         review.perform = { willSend in
             try await store.change(
                 place.connection, database: place.database, sql: script.sql, willSend: willSend,

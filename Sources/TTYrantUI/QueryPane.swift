@@ -151,6 +151,15 @@ final class QueryPane: NSObject, Pane {
     /// a tab of any other query.
     private(set) var viewTab: ViewTab?
     private var viewSheet: DialogSheet?
+    /// Run or Explain in a view's tab: its query, and whether it is only explained. The rows and the plan have a tab of their own.
+    var onRunView: ((_ query: String, _ explains: Bool) -> Void)?
+    /// In a view's tab: the one its query last ran in.
+    weak var viewRunTab: QueryPane?
+    /// In that tab: what was put there to run.
+    private var viewRun: ViewRun?
+    /// In a view's tab: what saving would change, under the editor. A new view has nothing to compare with.
+    private var viewChanges: NSHostingView<DefinitionChanges>?
+    private var appearance = Appearance()
 
     /// The text there is nothing to save of: what the file has, or what the
     /// app put in a new tab. Nil when the file is gone or the text is all the
@@ -238,6 +247,8 @@ final class QueryPane: NSObject, Pane {
     private var hasPlacedDivider = false
     private var bar: RowView?
     private var bottomRow: RowView?
+    private var barStrip: ToolbarStrip?
+    private var footerStrip: ToolbarStrip?
     private var resultsStack: StackedView?
 
     var view: NSView { padded }
@@ -381,6 +392,7 @@ final class QueryPane: NSObject, Pane {
         }
         if let (tab, text) = ViewTab.read(settings) { (viewTab, unedited) = (tab, text) }
         wasEdited = isEdited
+        if viewTab != nil { arrangeForView() }
         showViewBar()
         editor.onEdit = { [weak self] in
             self?.editedStateMayHaveChanged()
@@ -404,7 +416,7 @@ final class QueryPane: NSObject, Pane {
     private func sayHint(_ driver: any DatabaseDriver) {
         guard hasPlace else { return say(Self.choosing) }
         if viewTab != nil {
-            return say("Write only the view's query. ⌘↩ runs it and shows its rows, and changes no view. ⌘S saves the view.")
+            return say("Write only the view's query. ⌘↩ runs it in a query tab, and changes no view. ⌘S saves the view.")
         }
         say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query \(driver.dialect.limitsWithTop ? "has a TOP" : "ends in a LIMIT").")
     }
@@ -418,12 +430,18 @@ final class QueryPane: NSObject, Pane {
     func viewDidAttach() {
         // Before the guard: at launch the view has no height yet.
         checkPlace()
-        guard !hasPlacedDivider, split.bounds.height > 0 else { return }
+        placeDivider()
+    }
+
+    private func placeDivider() {
+        guard !hasPlacedDivider, split.subviews.count > 1, split.bounds.height > 0 else { return }
         hasPlacedDivider = true
-        split.setPosition((split.bounds.height * 0.4).rounded(), ofDividerAt: 0)
+        // A definition has more of the height than its changes, as a function's.
+        split.setPosition((split.bounds.height * (viewTab == nil ? 0.4 : 0.62)).rounded(), ofDividerAt: 0)
     }
 
     func apply(_ appearance: Appearance) {
+        self.appearance = appearance
         rowLimit = appearance.databaseRowLimit
         maxRows = appearance.databaseMaxRows
         showsSystemSchemas = appearance.connectionsShowSystemSchemas
@@ -446,6 +464,7 @@ final class QueryPane: NSObject, Pane {
         footer.apply(font: appearance.appFont, text: text.withAlphaComponent(0.7))
         connectionField.font = appearance.font
         showTarget()
+        showViewChanges()
     }
 
     func terminate() {
@@ -531,6 +550,7 @@ final class QueryPane: NSObject, Pane {
             say(Self.choosing)
             return NSSound.beep()
         }
+        if viewTab != nil { return runView(explains: false) }
         followConnectionLine()
         guard let driver, let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing ran"), mayDiscardRows()
         else { return }
@@ -539,6 +559,42 @@ final class QueryPane: NSObject, Pane {
             await self?.run(sql, after: before, on: driver)
         }
         showRunning(true)
+    }
+
+    /// Hands the view's query on, as it is in the editor, to be run in a tab of its own.
+    private func runView(explains: Bool) {
+        guard let driver, readingView == nil else { return NSSound.beep() }
+        do {
+            let query = try QueryText.viewQuery(editor.string, dialect: driver.dialect)
+            sayHint(driver)
+            onRunView?(query, explains)
+        } catch {
+            refuse(ConnectionStore.describe(error))
+            NSSound.beep()
+        }
+    }
+
+    /// What a view's tab gave this one to run, and where.
+    private struct ViewRun {
+        let text: String
+        let target: QueryTarget
+        let schema: String?
+    }
+
+    /// Whether a view's query can run here again: nothing of the user's is in the way, and it is still where the view's tab is.
+    func canRunAgain(for view: QueryPane) -> Bool {
+        guard let viewRun else { return false }
+        return !isBusy && file == nil && tablesWithUnsavedRows.isEmpty && editor.string == viewRun.text && viewRun.target == view.target
+            && target == viewRun.target
+    }
+
+    /// Runs a view's query, or explains it. The text is the app's until it is edited.
+    func run(_ query: String, of view: QueryPane, explains: Bool) {
+        unedited = query
+        editor.rewrite(as: query)
+        editedStateMayHaveChanged()
+        viewRun = ViewRun(text: query, target: view.target, schema: view.viewTab?.schema)
+        if explains { explainStatement(all: true) } else { runAll() }
     }
 
     /// The selection, or the statement at the cursor when there is none, and
@@ -586,16 +642,19 @@ final class QueryPane: NSObject, Pane {
 
     /// Shows how the server would run the selection, or the statement at the
     /// cursor when there is none, without running it.
-    @objc func explain() {
+    @objc func explain() { explainStatement(all: false) }
+
+    private func explainStatement(all: Bool) {
         guard running == nil else { return NSSound.beep() }
         guard hasPlace else {
             say(Self.choosing)
             return NSSound.beep()
         }
+        if viewTab != nil { return runView(explains: true) }
         // The driver of what the connection line says now, without making
         // the tab follow it: that would close a session Explain does not need.
         guard let driver = lineDriver(),
-            let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain"),
+            let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing to explain"),
             mayDiscardRows()
         else { return }
         isPlanning = true
@@ -960,8 +1019,6 @@ final class QueryPane: NSObject, Pane {
     /// the tab runs on from then on. Nil is not known, and changes nothing.
     private func follow(database now: String?, schema current: String?, _ driver: any DatabaseDriver) {
         if driver.databaseField != nil, let now, now != sessionDatabase {
-            // As `clearChoices` has it.
-            if let before = sessionDatabase ?? database, before != now, viewTab?.name == nil { viewTab?.schema = nil }
             sessionDatabase = now
             database = now
             forgetNames()
@@ -1367,7 +1424,7 @@ final class QueryPane: NSObject, Pane {
     private func review(
         _ script: RowScript, _ isInTransaction: Bool, _ place: String, _ rows: [Int], on driver: any DatabaseDriver, _ window: NSWindow
     ) {
-        let review = RowSaveReview(place: place, script: script, isInTransaction: isInTransaction)
+        let review = RowSaveReview(place: place, script: script, isInTransaction: isInTransaction, dialect: driver.dialect)
         review.perform = { [weak self] in
             guard let self else { throw CancellationError() }
             return try await save(script, on: driver)
@@ -1514,10 +1571,10 @@ final class QueryPane: NSObject, Pane {
         show(viewSchemaNotice + QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
     }
 
-    /// Where the view would find other tables than the run did.
+    /// Where a view would find other tables than the run of its query did.
     private var viewSchemaNotice: [QueryText.Part] {
-        guard let viewTab, let driver,
-            let warning = ViewTab.schemaWarning(viewTab.schema, session: sessionSchema, driver)
+        guard let viewRun, editor.string == viewRun.text, let driver,
+            let warning = ViewTab.schemaWarning(viewRun.schema, session: sessionSchema, driver)
         else { return [] }
         return [.init(kind: .notice, text: warning)]
     }
@@ -1961,6 +2018,8 @@ final class QueryPane: NSObject, Pane {
             pane.sql.dialect = pane.driver?.dialect
             if pane.driver == nil { pane.whyNotConnected = "Unavailable" }
             pane.onTitleChange?()
+            // A view's tab runs nothing that would tell it.
+            if pane.viewTab != nil { pane.readSchemas() }
         }
     }
 
@@ -2101,8 +2160,7 @@ final class QueryPane: NSObject, Pane {
 
     var isSavingView: Bool { viewSheet != nil }
 
-    /// Asks for a new view's name, or shows what changed in one there is, and
-    /// saves it once the user says so.
+    /// Shows the statement, and asks for a new view's name, and saves it once the user says so.
     func saveView() {
         guard let viewTab, let savedConnectionID, let connections, let driver, let window = view.window,
             window.attachedSheet == nil, isEdited, readingView == nil
@@ -2120,7 +2178,7 @@ final class QueryPane: NSObject, Pane {
             database: isNew ? (driver.databaseField == nil ? nil : knownDatabase) : viewTab.database,
             schema: isNew ? schema ?? (driver.capabilities.canSetSchema ? nil : viewTab.schema) ?? sessionSchema : viewTab.schema,
             query: query, text: editor.string,
-            savedText: unedited ?? "", driver: driver, store: connections)
+            driver: driver, store: connections)
         viewSheet = DialogSheet.show(
             ViewSaveSheet(model: model), titled: isNew ? "New View" : "Save View", on: window)
         model.onClose = { [weak self] in
@@ -2210,6 +2268,33 @@ final class QueryPane: NSObject, Pane {
                 reload: { [weak self] in self?.reloadView() })
         }
         bar?.needsLayout = true
+        showViewChanges()
+    }
+
+    /// A view's tab has no results: only the editor, what saving would change, and the line under both.
+    private func arrangeForView() {
+        guard let barStrip, let footerStrip else { return }
+        for part in split.subviews.dropFirst() { part.removeFromSuperview() }
+        let content = StackedView(top: StackedView(top: barStrip, bottom: nil, gap: 0, rest: split), bottom: footerStrip, gap: 0)
+        resultsStack = content
+        padded.content = content
+    }
+
+    /// What saving would change, as it is typed. Nothing for a view that is not made yet.
+    private func showViewChanges() {
+        guard viewTab?.name != nil else { return }
+        let colors = EditorColors(appearance)
+        let changes = DefinitionChanges(
+            original: unedited ?? "", text: editor.string, dialect: driver?.dialect, font: appearance.appFont, codeFont: appearance.font,
+            textColor: colors.text, background: appearance.backgroundColor, sqlColors: colors)
+        if let viewChanges { return viewChanges.rootView = changes }
+        let view = NSHostingView(rootView: changes)
+        // The divider says how large it is, not what is in it.
+        view.sizingOptions = []
+        viewChanges = view
+        split.addSubview(view)
+        split.adjustSubviews()
+        placeDivider()
     }
 
     /// Where Save As starts: beside the tab's file, else with the database it
@@ -2339,8 +2424,10 @@ final class QueryPane: NSObject, Pane {
         messages.scrollView.isHidden = true
         let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView, messages.scrollView]))
         resultsTable = table
+        let footerStrip = ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6))
+        self.footerStrip = footerStrip
         // The grid runs to the pane's edges; the rows around it keep the padding.
-        let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
+        let results = StackedView(top: table, bottom: footerStrip, gap: 0)
         bottomRow = bottom
         resultsStack = results
         split.isVertical = false
@@ -2350,6 +2437,7 @@ final class QueryPane: NSObject, Pane {
         split.autosaveName = nil
         // As the designer's and the function editor's: 26 is their icon buttons' height.
         let barStrip = ToolbarStrip(bar, padding: NSSize(width: 8, height: 6), rowHeight: 26, hasLine: true)
+        self.barStrip = barStrip
         let content = StackedView(
             top: barStrip, bottom: nil, gap: 0,
             rest: split)

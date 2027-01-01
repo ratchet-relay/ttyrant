@@ -225,9 +225,8 @@ struct TableChangeSheet: View {
             }
             .disabled(model.phase != .asking)
 
-            Text(model.sql)
+            CodeText(sql: model.sql, dialect: model.driver.dialect)
                 .font(.system(.callout, design: .monospaced))
-                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let failure = model.failure {

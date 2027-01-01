@@ -18,8 +18,10 @@ private struct ViewServer: DatabaseDriver {
     struct State {
         var query = "SELECT 1"
         var ran: [String] = []
+        var explained: [String] = []
         var schemas: [String] = []
         var open = 0
+        var connects = 0
         var failure: DatabaseError?
         var waits = false
         var canSetSchema = true
@@ -33,7 +35,7 @@ private struct ViewServer: DatabaseDriver {
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
     var capabilities: DriverCapabilities {
-        DriverCapabilities(replaceableKinds: [.view], canSetSchema: state.withLock(\.canSetSchema))
+        DriverCapabilities(replaceableKinds: [.view], planning: PlanSupport(parameters: .anyValue), canSetSchema: state.withLock(\.canSetSchema))
     }
     let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -41,7 +43,7 @@ private struct ViewServer: DatabaseDriver {
         kind == .view || kind == .materializedView ? "create \(name)" : nil
     }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
-        state.withLock { $0.open += 1 }
+        state.withLock { ($0.open, $0.connects) = ($0.open + 1, $0.connects + 1) }
         return Connection(database: settings["db"] ?? "app", server: self)
     }
 
@@ -70,6 +72,12 @@ private struct ViewServer: DatabaseDriver {
         func ddl(for object: CatalogObject) async throws -> String { "" }
         func viewDefinition(of view: CatalogObject) async throws -> ViewDefinition {
             ViewDefinition(head: "REPLACE", query: server.state.withLock { $0.query }, tail: "CHECKED")
+        }
+        func restrict(to limits: ReadLimits) async throws {}
+        func setSchemas(_ names: [String]) async throws {}
+        func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
+            server.state.withLock { $0.explained.append(sql) }
+            throw DatabaseError(kind: .query, message: "no plan")
         }
         func close() async { server.state.withLock { $0.open -= 1 } }
     }
@@ -103,11 +111,11 @@ private struct ViewServer: DatabaseDriver {
     }
 
     private func model(
-        _ tab: ViewTab, text: String, saved: String = "SELECT 1"
+        _ tab: ViewTab, text: String
     ) throws -> ViewSaveModel {
         ViewSaveModel(
             tab: tab, connection: "s", database: "app", schema: "shop",
-            query: try QueryText.viewQuery(text, dialect: server.dialect), text: text, savedText: saved, driver: server, store: store)
+            query: try QueryText.viewQuery(text, dialect: server.dialect), text: text, driver: server, store: store)
     }
 
     private func editing(_ query: String = "SELECT 1") -> ViewTab {
@@ -150,8 +158,9 @@ private struct ViewServer: DatabaseDriver {
         model.name = "  "
         model.save()
         #expect(model.phase == .asking && model.showsProblems && model.nameProblem != nil && ran.isEmpty)
-        #expect(model.action == "Create View")
+        #expect(model.action == "Save" && model.sql == nil)
         model.name = " late "
+        #expect(model.sql == "CREATE VIEW shop.late AS\nselect 1\n;\n")
         var saved: [ViewTab] = []
         var closed = 0
         model.onSaved = { saved.append($0) }
@@ -176,11 +185,13 @@ private struct ViewServer: DatabaseDriver {
         #expect(model.canSave && model.name == "late")
     }
 
-    @Test func anEditShowsWhatChangedAndKeepsTheRest() async throws {
+    @Test func anEditShowsWhatItRunsAndKeepsTheRest() async throws {
         let model = try model(editing(), text: "SELECT 2")
+        // There at once, and nothing is read before the user saves.
         model.readIfNeeded()
-        await waitFor { model.phase == .asking }
-        #expect(!model.isOutdated && model.changes.lines.map(\.text) == ["Line 1", "SELECT 1", "SELECT 2"])
+        #expect(model.canSave && server.state.withLock(\.open) == 0)
+        #expect(!model.isOutdated && model.changes.lines.isEmpty && model.action == "Save")
+        #expect(model.sql == "REPLACE\nSELECT 2\nCHECKED\n;\n")
         #expect(!model.canMaterialize && ran.isEmpty)
         var saved: ViewTab?
         model.onSaved = { saved = $0 }
@@ -195,8 +206,10 @@ private struct ViewServer: DatabaseDriver {
         server.state.withLock { $0.query = "THEIRS" }
         let model = try model(editing(), text: "SELECT 2")
         model.readIfNeeded()
-        await waitFor { model.phase == .asking }
-        #expect(model.isOutdated && model.changes.lines.map(\.text) == ["Line 1", "THEIRS", "SELECT 2"])
+        #expect(!model.isOutdated)
+        model.save()
+        await waitFor { model.isOutdated && model.phase == .asking }
+        #expect(ran.isEmpty && model.changes.lines.map(\.text) == ["Line 1", "THEIRS", "SELECT 2"])
         // And again while the sheet is open.
         server.state.withLock { $0.query = "THEIRS TOO" }
         model.save()
@@ -204,6 +217,44 @@ private struct ViewServer: DatabaseDriver {
         #expect(ran.isEmpty)
         model.save()
         await waitFor { ran.count == 1 }
+    }
+
+    /// The tab could not read it after the last save: there is nothing to make the statement from.
+    @Test func aViewWhoseDefinitionIsNotKnownIsReadFirst() async throws {
+        let model = try model(ViewTab(name: "late", database: "app", schema: "shop"), text: "SELECT 2")
+        #expect(model.phase == .reading && model.sql == nil && !model.canSave)
+        model.readIfNeeded()
+        await waitFor { model.phase == .asking }
+        #expect(model.canSave && model.isOutdated && model.sql == "REPLACE\nSELECT 2\nCHECKED\n;\n")
+    }
+
+    /// The tab was moved to a connection it has not asked yet.
+    @Test func aNewViewWhosePlaceIsNotKnownGoesWhereTheServerPutsIt() async throws {
+        server.state.withLock { $0.sessionSchema = "public" }
+        let model = ViewSaveModel(
+            tab: ViewTab(), connection: "s", database: nil, schema: nil, query: "select 1", text: "select 1", driver: server, store: store)
+        model.name = "late"
+        #expect(model.sql == nil && !model.canSave)
+        model.readIfNeeded()
+        await waitFor { model.canSave }
+        #expect(model.sql == "CREATE VIEW public.late AS\nselect 1\n;\n" && model.place == "In app.public on S")
+        var saved: ViewTab?
+        model.onSaved = { saved = $0 }
+        model.save()
+        await waitFor { saved != nil }
+        #expect(saved?.schema == "public" && saved?.database == "app")
+    }
+
+    @Test func aNewViewMovedToAnotherConnectionLearnsItsSchema() async throws {
+        defer { controller.window?.close() }
+        store.save(SavedConnection(id: "t", name: "T", driver: "views", values: ["db": "app"]))
+        server.state.withLock { $0.sessionSchema = "public" }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        let before = server.state.withLock(\.connects)
+        pane.choose(connection: "t")
+        await waitFor { pane.savedConnectionID == "t" && server.state.withLock(\.connects) > before }
+        #expect(ran.isEmpty)
     }
 
     @Test func aSaveCanBeStopped() async throws {
@@ -303,19 +354,117 @@ private struct ViewServer: DatabaseDriver {
         #expect(ViewTab.schemaWarning("shop", session: "dbo", server) == nil)
     }
 
-    @Test func aRunThatMovesTheSessionMovesANewView() async throws {
+    @Test func aRunSaysThatTheViewLooksInAnotherSchema() async throws {
         defer { controller.window?.close() }
         server.state.withLock { ($0.canSetSchema, $0.sessionSchema) = (false, "dbo") }
         controller.newView("s", database: "app", schema: "shop")
         let pane = try #require(controller.activePane as? QueryPane)
         type("select 1", in: pane)
         pane.run()
-        await waitFor { pane.footer.stringValue.contains("“shop”") }
-        #expect(pane.viewTab?.schema == "shop")
-        server.state.withLock { $0.movesTo = "other" }
+        let shown = try #require(pane.viewRunTab)
+        await waitFor { shown.footer.stringValue.contains("“shop”") && !shown.isBusy }
+        // Edited, it is no longer about the view.
+        type("select 2", in: shown)
+        shown.run()
+        await waitFor { ran == ["select 1", "select 2"] && !shown.isBusy }
+        #expect(!shown.footer.stringValue.contains("“shop”"))
+    }
+
+    // MARK: Running
+
+    private var queryPanes: [QueryPane] { controller.layout.panes.compactMap { controller.pane($0) as? QueryPane } }
+
+    @Test func aViewRunsInATabOfItsOwn() async throws {
+        defer { controller.window?.close() }
+        controller.editView("s", database: "app", late)
+        await waitFor { controller.activePane is QueryPane }
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("SELECT 2", in: pane)
         pane.run()
-        await waitFor { pane.database == "other" }
-        #expect(pane.viewTab?.schema == nil)
+        let shown = try #require(pane.viewRunTab)
+        #expect(controller.activePane === shown && shown.viewTab == nil && !pane.isBusy)
+        await waitFor { ran == ["SELECT 2"] && !shown.isBusy }
+        // It is the app's text: nothing to save of it, and the view keeps its change.
+        #expect(!shown.isEdited && shown.database == "app" && shown.schema == "shop" && pane.isEdited)
+
+        // Again in the same one, with what the view's tab has now.
+        type("SELECT 3", in: pane)
+        pane.run()
+        #expect(pane.viewRunTab === shown && (shown.keyView as? NSTextView)?.string == "SELECT 3" && !shown.isEdited)
+        await waitFor { ran == ["SELECT 2", "SELECT 3"] && !shown.isBusy }
+        #expect(queryPanes.count == 2)
+
+        // The user's own text is left alone.
+        type("SELECT mine", in: shown)
+        pane.run()
+        let other = try #require(pane.viewRunTab)
+        #expect(other !== shown && (shown.keyView as? NSTextView)?.string == "SELECT mine" && queryPanes.count == 3)
+        await waitFor { ran.count == 3 && !other.isBusy }
+    }
+
+    @Test func aViewDoesNotRunInATabThatIsBusy() async throws {
+        defer { controller.window?.close() }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        server.state.withLock { $0.waits = true }
+        pane.run()
+        let shown = try #require(pane.viewRunTab)
+        #expect(shown.isBusy)
+        pane.run()
+        #expect(pane.viewRunTab !== shown)
+        server.state.withLock { $0.waits = false }
+        await waitFor { ran.count == 2 }
+    }
+
+    @Test func aViewIsExplainedInTheSameTabItRunsIn() async throws {
+        defer { controller.window?.close() }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("-- why\nselect 1", in: pane)
+        pane.explain()
+        let shown = try #require(pane.viewRunTab)
+        await waitFor { server.state.withLock(\.explained) == ["-- why\nselect 1"] && !shown.isBusy }
+        #expect(ran.isEmpty)
+        pane.run()
+        #expect(pane.viewRunTab === shown)
+        await waitFor { ran == ["-- why\nselect 1"] && !shown.isBusy }
+    }
+
+    @Test func whatIsNoQueryOpensNoTab() throws {
+        defer { controller.window?.close() }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1; drop table t", in: pane)
+        pane.run()
+        #expect(pane.viewRunTab == nil && queryPanes.count == 1 && pane.footer.stringValue.contains("one query"))
+    }
+
+    /// What saving changes is under the editor once there is a view to change, and never any results.
+    @Test func onlyAViewThereIsShowsItsChanges() async throws {
+        defer { controller.window?.close() }
+        func changes(_ pane: QueryPane) -> DefinitionChanges? {
+            func find(_ view: NSView) -> DefinitionChanges? {
+                (view as? NSHostingView<DefinitionChanges>)?.rootView ?? view.subviews.lazy.compactMap(find).first
+            }
+            return find(pane.view)
+        }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        #expect(changes(pane) == nil && !pane.grid.scrollView.isDescendant(of: pane.view) && pane.footer.isDescendant(of: pane.view))
+        controller.saveActiveQuery()
+        let model = try #require(controller.window?.attachedSheet?.shownDialog(ViewSaveSheet.self)?.model)
+        model.name = "late"
+        model.save()
+        await waitFor { pane.title == "late" }
+        #expect(changes(pane)?.original == "select 1" && changes(pane)?.text == "select 1")
+        type("select 2", in: pane)
+        #expect(changes(pane)?.original == "select 1" && changes(pane)?.text == "select 2")
+        // The editor has not been squeezed out by it.
+        let split = try #require(pane.keyView.enclosingScrollView?.superview?.superview as? NSSplitView)
+        split.layoutSubtreeIfNeeded()
+        #expect(split.subviews.count == 2 && split.subviews.allSatisfy { $0.frame.height > 100 })
     }
 
     // MARK: The tab
@@ -357,7 +506,7 @@ private struct ViewServer: DatabaseDriver {
         controller.saveActiveQuery()
         let sheet = try #require(controller.window?.attachedSheet)
         let model = try #require(sheet.shownDialog(ViewSaveSheet.self)?.model)
-        #expect(model.isMaterialized && model.action == "Create Materialized View")
+        #expect(model.isMaterialized && model.action == "Save")
         #expect(pane.viewTab?.head == "CREATE MATERIALIZED VIEW (named when you save) AS")
         model.name = "sums"
         model.save()

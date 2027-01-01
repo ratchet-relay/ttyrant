@@ -366,7 +366,7 @@ struct ExportWizard: View {
             Text("The export runs this query again, on a connection of its own, and writes every row it returns.")
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                Text(model.query.sql)
+                CodeText(sql: model.query.sql, dialect: model.driver.dialect)
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -479,7 +479,7 @@ struct ExportWizard: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
                 Text(model.includesStructure ? "Table" : "Query").gridColumnAlignment(.trailing).foregroundStyle(.secondary)
-                Text(model.includesStructure ? model.insertTable : model.sql)
+                CodeText(sql: model.includesStructure ? model.insertTable : model.sql, dialect: model.driver.dialect)
                     .font(.system(.body, design: .monospaced)).lineLimit(4).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

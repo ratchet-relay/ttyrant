@@ -5,12 +5,12 @@ import SwiftUI
 import TTYrantKit
 
 /// Saving the query of a tab as a view: a new one, which needs a name, or
-/// one there is, whose changes are shown first.
+/// one there is. The statement is shown first.
 @MainActor
 @Observable
 final class ViewSaveModel {
     enum Phase: Equatable {
-        /// Reading the view as it is now.
+        /// Reading the view as it is now, or where a new one goes.
         case reading
         case asking
         case connecting
@@ -31,7 +31,7 @@ final class ViewSaveModel {
     private(set) var failure: String?
     /// Set once the user tried to save: a form just opened does not complain.
     private(set) var showsProblems = false
-    /// From what the view is to what it will be.
+    /// From what the view is to what it will be, when that is not what the tab took it for.
     private(set) var changes = GitDiff()
     /// That names can mean something else in the view than in the tab.
     private(set) var schemaWarning: String?
@@ -39,13 +39,14 @@ final class ViewSaveModel {
     private(set) var isOutdated = false
 
     private let connection: String
-    private let database: String?
-    private let schema: String?
+    private var database: String?
+    private var schema: String?
+    /// Whether the database and the schema are all there is to know of them.
+    private var isPlaceKnown = true
     private let query: String
     private let text: String
-    private let savedText: String
-    /// The view as it was last read here.
-    @ObservationIgnored private var current: ViewDefinition?
+    /// The view as it was last read, by the tab or here.
+    private var current: ViewDefinition?
     @ObservationIgnored private let store: ConnectionStore
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored var onClose: () -> Void = {}
@@ -55,10 +56,10 @@ final class ViewSaveModel {
     @ObservationIgnored var onFailed: (DatabaseError) -> Void = { _ in }
 
     /// `query` is what the view is made of, and `text` all that is in the
-    /// tab, which `savedText` is what there was to start with.
+    /// tab.
     init(
         tab: ViewTab, connection: String, database: String?, schema: String?, query: String, text: String,
-        savedText: String, driver: any DatabaseDriver, store: ConnectionStore
+        driver: any DatabaseDriver, store: ConnectionStore
     ) {
         self.tab = tab
         self.connection = connection
@@ -66,29 +67,35 @@ final class ViewSaveModel {
         self.schema = schema
         self.query = query
         self.text = text
-        self.savedText = savedText
         self.driver = driver
         self.store = store
         isMaterialized = tab.isMaterialized
-        if tab.name != nil { phase = .reading }
+        // Saving looks whether the view is still that. Only without it is the view read first.
+        current = tab.definition
+        if tab.name != nil {
+            if current == nil { phase = .reading }
+        } else if driver.hasSchemas && schema == nil || driver.databaseField != nil && database == nil {
+            isPlaceKnown = false
+            phase = .reading
+        }
     }
 
     var isNew: Bool { tab.name == nil }
     var canMaterialize: Bool { isNew && driver.template(creating: .materializedView, named: "x") != nil }
     var place: String { ViewTab.sentence(database: database, schema: schema, connection: connection, in: store) }
     var canSave: Bool {
-        phase == .asking && (isNew || current != nil)
+        phase == .asking && (isNew ? isPlaceKnown : current != nil)
     }
     var nameProblem: String? {
         isNew && name.allSatisfy(\.isWhitespace) ? "Name is required." : nil
     }
     /// What saving does.
     var action: String {
-        !isNew ? (isMaterialized ? "Drop and Recreate" : "Save Changes") : isMaterialized ? "Create Materialized View" : "Create View"
+        !isNew && isMaterialized ? "Drop and Recreate" : "Save"
     }
     var progress: String? {
         switch phase {
-        case .reading: "Reading the view…"
+        case .reading: isNew ? "Looking up the schema…" : "Reading the view…"
         case .asking: nil
         case .connecting: "Connecting…"
         case .running: "Saving…"
@@ -101,9 +108,9 @@ final class ViewSaveModel {
             name: tab.name ?? name.trimmingCharacters(in: .whitespaces))
     }
 
-    /// For a new one, whose view is not read. The form can be filled in meanwhile.
+    /// Where the view itself is not read. The form can be filled in, and saved, meanwhile.
     private func lookUpSchema() {
-        guard isNew, let schema, !driver.capabilities.canSetSchema else { return }
+        guard phase != .reading, let schema, !driver.capabilities.canSetSchema else { return }
         Task { [weak self, store, connection, database] in
             let session = try? await store.withConnection(connection, database: database) { await $0.currentSchema() }
             guard let self, let session else { return }
@@ -114,7 +121,24 @@ final class ViewSaveModel {
     func readIfNeeded() {
         lookUpSchema()
         guard phase == .reading, task == nil else { return }
-        task = Task { await read() }
+        task = Task { isNew ? await readPlace() : await read() }
+    }
+
+    /// Where a new one goes when the tab does not know: what the server puts it in.
+    private func readPlace() async {
+        do {
+            let (database, schema) = try await store.withConnection(connection, database: database) {
+                (await $0.currentDatabase(), await $0.currentSchema())
+            }
+            if driver.databaseField != nil { self.database = self.database ?? database }
+            if driver.hasSchemas { self.schema = self.schema ?? schema }
+            schemaWarning = ViewTab.schemaWarning(self.schema, session: schema, driver)
+            isPlaceKnown = true
+        } catch {
+            guard !Task.isCancelled else { return }
+            failure = ConnectionStore.describe(error)
+        }
+        phase = .asking
     }
 
     private func read() async {
@@ -129,9 +153,7 @@ final class ViewSaveModel {
             }
             current = read
             isOutdated = read != tab.definition
-            // The user's own text, as last saved, reads better than what the
-            // server made of it: that is for when it is news.
-            changes = GitDiff(from: isOutdated ? read.text(driver.dialect) : savedText, to: text)
+            changes = isOutdated ? GitDiff(from: read.text(driver.dialect), to: text) : GitDiff()
         } catch {
             guard !Task.isCancelled else { return }
             failure = ConnectionStore.describe(error)
@@ -169,6 +191,16 @@ final class ViewSaveModel {
                 await failed(error)
             }
         }
+    }
+
+    /// What saving runs. Nil for a new one without a name or a known place, and for one there is whose definition is not known yet.
+    var sql: String? {
+        guard isNew ? nameProblem == nil && isPlaceKnown : current != nil else { return nil }
+        return statement(with: query)
+    }
+    /// The lines of the change, colored: those that go by their number in the view as it is, the rest by theirs in the tab.
+    var tokens: (old: [Int: [CodeToken]], new: [Int: [CodeToken]]) {
+        (DefinitionChanges.tokens(current?.text(driver.dialect) ?? "", driver.dialect), DefinitionChanges.tokens(text, driver.dialect))
     }
 
     private func statement(with query: String) -> String {
@@ -217,7 +249,7 @@ struct ViewSaveSheet: View {
     var body: some View {
         Dialog(
             title: model.tab.name.map { "Save the changes to “\($0)”?" } ?? "New View", place: model.place,
-            width: model.isNew ? .standard : .code, outcome: model.failure.map { .failure($0) }, progress: model.progress,
+            width: .code, outcome: model.failure.map { .failure($0) }, progress: model.progress,
             action: model.action, canAct: model.canSave, canCancel: model.phase != .stopping, act: { save() },
             cancel: { model.cancel() }
         ) {
@@ -226,7 +258,8 @@ struct ViewSaveSheet: View {
                     .foregroundStyle(Color.part(.warning))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if model.isNew { fields } else { changes }
+            if model.isNew { fields } else { notes }
+            DialogSQL(sql: model.sql ?? "", dialect: model.driver.dialect, height: model.isOutdated ? 180 : 260)
         }
         .onAppear { nameHasFocus = true }
         // Locking the field took the keyboard from it.
@@ -257,7 +290,7 @@ struct ViewSaveSheet: View {
         }
     }
 
-    @ViewBuilder private var changes: some View {
+    @ViewBuilder private var notes: some View {
         if model.isMaterialized {
             Label(
                 "Postgres can't change a materialized view, so this drops and recreates it. Nobody can read it until that is done.",
@@ -271,16 +304,23 @@ struct ViewSaveSheet: View {
                 icon: .warning)
                 .foregroundStyle(Color.part(.warning))
                 .fixedSize(horizontal: false, vertical: true)
+            changes
         }
-        ScrollView {
+    }
+
+    private var changes: some View {
+        let (old, new) = model.tokens
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(model.changes.lines) { line in
-                    DiffLineRow(line: line, tokens: nil, colors: CodeColors(Appearance()), numberWidth: 30, wraps: true)
+                    DiffLineRow(
+                        line: line, tokens: line.new.map { new[$0] ?? [] } ?? line.old.map { old[$0] ?? [] },
+                        colors: ChromeColors.shared.code, numberWidth: 30, wraps: true)
                 }
             }
             .font(.system(.callout, design: .monospaced))
         }
-        .frame(height: 260)
+        .frame(height: 180)
         .background(Color.part(.card), in: RoundedRectangle(cornerRadius: 6))
     }
 }
