@@ -700,6 +700,7 @@ private struct RowServer: DatabaseDriver {
         // No question about them says that they were not saved.
         asked.answer = false
         pane.runAll()
+        await wait { !pane.isBusy }
         pane.discardRows()
         var prompts = QueryPrompts()
         // Never the real question, which would wait for a click.
@@ -764,7 +765,8 @@ private struct RowServer: DatabaseDriver {
         pane.grid.setValue(.text("Bo"), row: 1, column: 1)
         asked.answer = false
         pane.runAll()
-        #expect(!pane.isBusy && pane.grid.edits?.count == 1)
+        await wait { !pane.isBusy }
+        #expect(pane.grid.edits?.count == 1)
         pane.choose(database: "other")
         await wait { !pane.isBusy }
         #expect(pane.grid.edits?.count == 1 && pane.connectedDatabase == "app")
