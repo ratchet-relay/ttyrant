@@ -329,6 +329,52 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.footer.onClick == nil)
     }
 
+    /// What the last run said is not about the one that starts. Its rows stay until there are new ones.
+    @Test func aRunThatStartsTakesTheLastOnesMessagesAway() async {
+        let pane = pane(["connection": "t"])
+        func hold() async {
+            log.isHeld = true
+            (pane.keyView as? NSTextView)?.string = "hold"
+            pane.run()
+            await wait { pane.footer.stringValue.hasPrefix("Running") }
+            #expect(pane.isBusy && pane.messages.text.isEmpty)
+        }
+        func letGo() async {
+            log.isHeld = false
+            await settle(pane)
+        }
+        await run("fail", in: pane)
+        pane.footer.onClick?()
+        #expect(!pane.messages.scrollView.isHidden)
+        // With nothing to run, all of it stays, and so does what is picked.
+        let (said, line) = (pane.messages.text, pane.footer.stringValue)
+        await run("  ", in: pane)
+        #expect(said.contains("oops") && pane.messages.text == said && pane.footer.stringValue == line)
+        #expect(!pane.messages.scrollView.isHidden && !pane.viewSwitch.isHidden)
+
+        await hold()
+        #expect(pane.messages.scrollView.isHidden && pane.viewSwitch.isHidden)
+        #expect(!pane.grid.scrollView.isHidden && (pane.grid.scrollView.documentView as? NSTableView)?.numberOfRows == 1)
+        await letGo()
+
+        // Without rows to go back to, the messages' place is only emptied. The next ones are there as ever.
+        await run("print", in: pane)
+        await hold()
+        #expect(!pane.messages.scrollView.isHidden && pane.viewSwitch.isHidden)
+        await letGo()
+        #expect(pane.messages.scrollView.isHidden)
+
+        // An error that was not of a run goes too.
+        await run("rows", in: pane)
+        pane.choose(schema: "denied")
+        await wait { !pane.messages.text.isEmpty }
+        await settle(pane)
+        await hold()
+        #expect(pane.messages.scrollView.isHidden && (pane.grid.scrollView.documentView as? NSTableView)?.numberOfRows == 1)
+        await letGo()
+        pane.terminate()
+    }
+
     /// Why a plan may not be the tab's own is first in the line, and in full with the messages, beside the plan.
     @Test func whatAPlanDoesNotSeeIsReadInFull() async {
         let pane = pane(["connection": "t"])
