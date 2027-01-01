@@ -231,6 +231,18 @@ import TTYrantKit
 
     // MARK: Return
 
+    /// Or Select All in a large script waits for a copy of it, and for Writing Tools to count its words.
+    @Test(arguments: Editor.allCases)
+    func macOSDoesNotReadWhatIsSelected(_ kind: Editor) {
+        let editor = Shown(kind).view
+        #expect(editor.writingToolsBehavior == .none && editor.inlinePredictionType == .no && !editor.isAutomaticTextCompletionEnabled)
+        // The one that AppKit calls, by its name there.
+        let asked = #selector(NSTextCheckingClient.annotatedSubstring(forProposedRange:actualRange:))
+        #expect(class_getMethodImplementation(type(of: editor), asked) != class_getMethodImplementation(NSTextView.self, asked))
+        editor.string = "select 1"
+        #expect(editor.textToCheck(in: NSRange(location: 0, length: 8), actualRange: nil) == nil)
+    }
+
     @Test(arguments: Editor.allCases)
     func returnKeepsTheIndentation(_ kind: Editor) {
         let editor = Shown(kind)

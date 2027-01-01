@@ -39,6 +39,9 @@ final class CodeTextView: NSTextView {
         isGrammarCheckingEnabled = false
         isAutomaticLinkDetectionEnabled = false
         isAutomaticDataDetectionEnabled = false
+        isAutomaticTextCompletionEnabled = false
+        inlinePredictionType = .no
+        writingToolsBehavior = .none
         smartInsertDeleteEnabled = false
         textContainerInset = NSSize(width: 6, height: 4)
         scrollSideways(in: scroll)
@@ -48,6 +51,12 @@ final class CodeTextView: NSTextView {
         scroll.borderType = .noBorder
         lineNumbers = isToRead ? nil : LineNumbers(for: self, in: scroll)
     }
+
+    /// What AppKit checks the spelling of: nothing. It asks at each change of the selection, even when that is off,
+    /// and to copy megabytes of selected text with its attributes takes most of a second. It is of
+    /// `NSTextCheckingClient`, which `NSTextView` does not say that it is, so there is nothing to override by name.
+    @objc(annotatedSubstringForProposedRange:actualRange:)
+    func textToCheck(in range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
 
     override func setFrameSize(_ size: NSSize) {
         let old = frame.size
