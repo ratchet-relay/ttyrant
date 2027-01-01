@@ -160,6 +160,8 @@ struct InsertStyle {
     var refused: Set<String>?
     /// The columns whose values the server has written as SQL already.
     var written: Set<String> = []
+    /// The table that gets the rows first, when a script around them has them go on from there.
+    var rowsTable: String?
     /// What a batch begins with, after the first.
     var batchStart = ""
 
@@ -179,7 +181,7 @@ struct InsertStyle {
 
     func head(_ columns: [QueryResult.Column]) -> String {
         let names = columns.filter(writes).map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
-        return "INSERT INTO \(table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
+        return "INSERT INTO \(rowsTable ?? table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
     }
 
     func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
@@ -257,7 +259,7 @@ final class ExportWriter {
                 }
             }
         }
-        let identities = rowsWritten == 0 ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
+        let identities = rowsWritten == 0 && style.rowsTable == nil ? columns.filter { $0.isIdentity && style.writes($0) }.map(\.name) : []
         if !identities.isEmpty, let around = style.driver.givingIdentities(to: style.table, columns: identities) {
             text += (hasText ? "\n" : "") + around.before + "\n"
             hasText = true

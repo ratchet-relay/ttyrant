@@ -97,6 +97,18 @@ struct SQLServerTableWriter {
         }.map { Self.quoted($0["name"]) }
     }
 
+    /// The same with their types, for a temporary table: that database has none of a user's types. A value of a user's own class is its bytes.
+    var columnsOfRows: [String] {
+        let taken = Set(columnsToCopy)
+        return parts.ownColumns.filter { taken.contains(Self.quoted($0["name"])) }.map { column in
+            var plain = column
+            if column["type_schema"] != nil || column["type_name"] == "sysname" { plain["type_name"] = column["base_name"] }
+            (plain["type_schema"], plain["xml_collection"]) = (nil, nil)
+            let isOwnClass = column["type_schema"] != nil && column["base_name"] == nil
+            return "\(Self.quoted(column["name"])) \(isOwnClass ? "varbinary(max)" : type(plain))" + (column["collation_name"].map { " COLLATE \($0)" } ?? "") + " NULL"
+        }
+    }
+
     /// Without the parentheses the server puts around every expression: `((0))` is `0`.
     static func bare(_ expression: String) -> String {
         var text = expression[...]
@@ -468,15 +480,15 @@ struct SQLServerTableWriter {
         if let escalation = parts.table["lock_escalation_desc"], escalation != "TABLE" { script.add("ALTER TABLE \(name) SET (LOCK_ESCALATION = \(escalation))") }
     }
 
-    /// One that is off, and so can have rows in it that it would refuse.
-    private func takesRepeats(_ index: Record) -> Bool { Self.isOn(index, "is_unique") && Self.isOn(index, "is_disabled") && kind(index) == .nonclustered }
+    /// One that is off, and so the table can have rows that it would refuse: repeated values, or ones too long for it.
+    private func isOffForRows(_ index: Record) -> Bool { Self.isOn(index, "is_disabled") && kind(index) == .nonclustered }
     private var indexesBeforeRows: [Record] {
-        isInMemory ? [] : plainIndexes.filter { [.clustered, .clusteredColumnstore].contains(kind($0)) || takesRepeats($0) }
+        isInMemory ? [] : plainIndexes.filter { [.clustered, .clusteredColumnstore].contains(kind($0)) || isOffForRows($0) }
     }
 
     /// Those to one of the table's own that is off. They are made while it is on, and are switched off with it.
     private var keysBeforeRows: [Record] {
-        let off = Set((isInMemory ? [] : ownIndexes.filter(takesRepeats)).compactMap { $0["index_id"] })
+        let off = Set((isInMemory ? [] : ownIndexes.filter(isOffForRows)).compactMap { $0["index_id"] })
         return parts.foreignKeys.filter { $0["schema_name"] == parts.schema && $0["table_name"] == parts.name && off.contains($0["key_index_id"] ?? "") }
     }
 
@@ -486,7 +498,7 @@ struct SQLServerTableWriter {
         indexesBeforeRows.compactMap(statement).forEach { script.add($0) }
         guard !isInMemory else { return }
         for key in keysBeforeRows { if let reference = reference(key) { add(key, reference, to: &script) } }
-        for index in ownIndexes where takesRepeats(index) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
+        for index in ownIndexes where isOffForRows(index) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
     }
 
     /// The indexes, the constraints that are added later, the comments and the triggers: for a view as well, which has some of them.
@@ -506,7 +518,7 @@ struct SQLServerTableWriter {
                 script.add("EXEC sys.\(procedure) \(text(SQLServerConnection.qualified(schema, bound))), \(text(name + "." + Self.quoted(column["name"])))")
             }
         }
-        for index in written where Self.isOn(index, "is_disabled") && !(isAfterRows && takesRepeats(index)) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
+        for index in written where Self.isOn(index, "is_disabled") && !(isAfterRows && isOffForRows(index)) { script.add("ALTER INDEX \(Self.quoted(index["name"])) ON \(name) DISABLE") }
 
         let place = [("SCHEMA", parts.schema), (parts.isView ? "VIEW" : "TABLE", parts.name)]
         // A view's own is with its definition.

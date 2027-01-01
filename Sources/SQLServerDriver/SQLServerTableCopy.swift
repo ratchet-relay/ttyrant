@@ -29,21 +29,13 @@ extension SQLServerConnection {
         text.contains("$(") ? "-- Load this file with sqlcmd -x. Without that, sqlcmd changes names or expressions in it that look like its variables.\n" : ""
     }
 
-    /// Has the foreign keys that the rows could not go in with off until all are there: a key to the table itself, as a row can refer to
-    /// a later one, and one whose rows were never checked, as they can refer to nothing.
+    /// A row can refer to a later one by a key to the table itself, and the server checks that key at the end of each statement. So the rows
+    /// go to a temporary table first, and from there all at once. Then no key has to be switched off, which would take the right to alter the
+    /// table, lock it for everybody and need a transaction. The server refuses what it would refuse from anybody, and then takes none of them.
     ///
-    /// What is done is up to the table the rows go to, when the file runs. A key that is off there stays off, one the server trusts is
-    /// checked again, and one with rows that refer to nothing is only off where the server does not trust it there either. A login that may
-    /// not alter the table still gets the rows in, if the keys let it.
-    ///
-    /// A key to the table itself that the server does not trust would take anything when it is on again. So the rows that refer to nothing are
-    /// counted before and after, and more of them are refused, unless the key of that name is not trusted where the rows are from either. To
-    /// have the server check the key before the rows is no way: where that fails, it ends the transaction.
-    ///
-    /// All of it is one transaction, so that a load that fails leaves the keys as they were. `sqlcmd` goes on after an error, and what comes
-    /// then must not be loaded alone: the list of keys is gone with the transaction, and without it nothing runs. A memory-optimized table
-    /// cannot be altered in a transaction. It goes without, and a list that is left of a load that failed is used by the next one.
-    /// A file that stops at a syntax error leaves its transaction open. The next one in the session knows it by a table made in it.
+    /// `sqlcmd` goes on after an error. With a batch of rows missing, none are to be loaded.
+    /// It also runs nothing more at all where an INSERT of several rows fails and its batch goes on. So the INSERT is the last in its own, or
+    /// what fails is caught, for the session to take identities of other tables again.
     func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows {
         let parts = try await parts(of: table)
         let sight = try await sight(of: parts)
@@ -51,84 +43,31 @@ extension SQLServerConnection {
         var script = try writer.aroundRows()
         script.before = Self.variableNote(([target] + parts.ownColumns.compactMap { $0["name"] }).joined(separator: "\n"))
             + (sight.notes + writer.periodNotes).map { "-- \($0)\n" }.joined()
-        func text(_ value: String) -> String { SQLServerDriver.quoted(value, prefix: "N") }
-        func isOwn(_ key: Record) -> Bool { key["schema_name"] == parts.schema && key["table_name"] == parts.name }
-        func names(_ keys: [Record]) -> String { keys.compactMap { $0["name"] }.map(text).joined(separator: ", ") }
-        let unchecked = parts.foreignKeys.filter { $0["is_disabled"] != "1" && $0["is_not_trusted"] == "1" }
-        let others = unchecked.filter { !isOwn($0) }
-        // One that is not for replication is never trusted, and says nothing of its rows by that.
-        let exempt = unchecked.filter { isOwn($0) && $0["is_not_for_replication"] != "1" }
-        guard !others.isEmpty || parts.foreignKeys.contains(where: isOwn) else { return script }
-        let (list, load, object) = ("#ttyrant_keys", "#ttyrant_load", "OBJECT_ID(\(text(target)))")
-        func isThere(_ table: String) -> String { "OBJECT_ID(N'tempdb..\(table)')" }
-        let isOther = others.isEmpty ? "" : " OR (k.is_not_trusted = 1 AND k.name IN (\(names(others))))"
-        let isCounted = "k.is_not_trusted = 1 AND k.referenced_object_id = k.parent_object_id" + (exempt.isEmpty ? "" : " AND k.name NOT IN (\(names(exempt)))")
-        func alter(_ words: String) -> String { "\(text("ALTER TABLE \(target) ")) + \(words) + N' CONSTRAINT ' + QUOTENAME(name) + N';'" }
-        /// Something for each column of a key, one after the other.
-        func each(_ sql: String) -> String {
-            """
-            (SELECT \(sql) FROM sys.foreign_key_columns c
-                    JOIN sys.columns f ON f.object_id = c.parent_object_id AND f.column_id = c.parent_column_id
-                    JOIN sys.columns t ON t.object_id = c.referenced_object_id AND t.column_id = c.referenced_column_id
-                    WHERE c.constraint_object_id = k.object_id FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)')
-            """
-        }
-        if !unchecked.isEmpty {
-            script.before += "-- Rows can refer to nothing by \(unchecked.compactMap { $0["name"] }.joined(separator: ", ").split(whereSeparator: \.isNewline).joined(separator: " ")): the server does not trust it where they are from.\n"
-        }
-        script.batchStart = "IF \(isThere(list)) IS NULL SET NOEXEC ON;\n"
-        // The second time, the count has the first one taken from it.
+        guard parts.foreignKeys.contains(where: { $0["schema_name"] == parts.schema && $0["table_name"] == parts.name }) else { return script }
+        let (rows, columns) = ("#ttyrant_rows", writer.columnsToCopy.joined(separator: ", "))
+        let identity = parts.ownColumns.first { $0["seed"] != nil }?["name"].flatMap { SQLServerDriver().givingIdentities(to: target, columns: [$0]) }
+        var insert = "INSERT INTO \(target) (\(columns))\nSELECT \(columns) FROM \(rows);"
+        if let identity { insert = "BEGIN TRY\n\(identity.before)\n\(insert)\n\(identity.after)\nEND TRY\nBEGIN CATCH\n\(identity.after)\nTHROW;\nEND CATCH;" }
+        script.rowsTable = rows
+        script.batchStart = "IF @@ERROR <> 0 SET NOEXEC ON;\n"
         script.before += """
-            -- All rows are loaded, or none. Foreign keys that could be in the way are off until the end.
-            IF @@TRANCOUNT > 0 AND \(isThere(load)) IS NOT NULL ROLLBACK TRANSACTION;
-            SET XACT_ABORT ON;
-            IF ISNULL(OBJECTPROPERTY(\(object), 'TableIsMemoryOptimized'), 0) = 0
-            BEGIN
-                BEGIN TRANSACTION;
-                IF \(isThere(load)) IS NULL CREATE TABLE \(load) (id int);
-            END;
-            IF \(isThere(list)) IS NULL
-                CREATE TABLE \(list) (parent int, name sysname COLLATE DATABASE_DEFAULT, is_not_trusted bit, lost bigint, counting nvarchar(max) COLLATE DATABASE_DEFAULT);
-            INSERT INTO \(list) SELECT k.parent_object_id, k.name, k.is_not_trusted, 0, CASE WHEN \(isCounted) THEN
-                N'UPDATE \(list) SET lost = (SELECT COUNT_BIG(*) FROM ' + \(text(target)) + N' f WHERE NOT EXISTS (SELECT * FROM ' + \(text(target)) + N' t WHERE 1 = 1'
-                + \(each("N' AND t.' + QUOTENAME(t.name) + N' = f.' + QUOTENAME(f.name)"))
-                + N')' + \(each("N' AND f.' + QUOTENAME(f.name) + N' IS NOT NULL'"))
-                + N') - lost WHERE parent = ' + CONVERT(nvarchar(20), k.parent_object_id) + N' AND name = N' + QUOTENAME(k.name, N'''') + N';' END
-            FROM sys.foreign_keys k
-            WHERE k.parent_object_id = \(object) AND k.is_disabled = 0 AND HAS_PERMS_BY_NAME(\(text(target)), 'OBJECT', 'ALTER') = 1
-                AND (k.referenced_object_id = k.parent_object_id\(isOther))
-                AND (HAS_PERMS_BY_NAME(\(text(target)), 'OBJECT', 'SELECT') = 1 OR NOT (\(isCounted)));
+            -- Rows can refer to later ones, so they are put together here first and go to the table all at once.
+            IF OBJECT_ID(N'tempdb..\(rows)') IS NOT NULL DROP TABLE \(rows);
             GO
-            \(script.batchStart)DECLARE @off nvarchar(max) = N'';
-            UPDATE \(list) SET lost = 0;
-            SELECT @off += ISNULL(counting, N'') + \(alter("N'NOCHECK'")) FROM \(list) WHERE parent = \(object);
-            EXEC (@off);
+            CREATE TABLE \(rows) (
+                \(writer.columnsOfRows.joined(separator: ",\n    "))
+            );
             GO
             \(script.batchStart)
             """
         script.after = """
             GO
 
-            \(script.batchStart)DECLARE @count nvarchar(max) = N'', @on nvarchar(max) = N'', @unchecked nvarchar(max) = N'';
-            SELECT @count += ISNULL(counting, N''), @on += \(alter("CASE is_not_trusted WHEN 1 THEN N'WITH NOCHECK CHECK' ELSE N'WITH CHECK CHECK' END")),
-                @unchecked += \(alter("N'WITH NOCHECK CHECK'")) FROM \(list) WHERE parent = \(object);
-            BEGIN TRY
-                EXEC (@count);
-                IF EXISTS (SELECT * FROM \(list) WHERE parent = \(object) AND lost > 0)
-                    THROW 50000, N'Rows of this file refer to rows that are not there, by a foreign key of the table to itself.', 1;
-                EXEC (@on);
-            END TRY
-            BEGIN CATCH
-                IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
-                ELSE BEGIN EXEC (@unchecked); DROP TABLE \(list); END;
-                THROW;
-            END CATCH;
-            DROP TABLE \(list);
-            IF \(isThere(load)) IS NOT NULL DROP TABLE \(load);
-            IF @@TRANCOUNT > 0 COMMIT TRANSACTION;
-            SET XACT_ABORT OFF;
+            \(script.batchStart)\(insert)
             GO
             SET NOEXEC OFF;
+            GO
+            IF OBJECT_ID(N'tempdb..\(rows)') IS NOT NULL DROP TABLE \(rows);
 
             """
         return script
@@ -204,12 +143,11 @@ extension SQLServerConnection {
 
     private func sight(of parts: Parts) async throws -> Sight {
         let name = SQLServerDriver.quoted(Self.qualified(parts.schema, parts.name), prefix: "N")
-        // Of an object and a column there is that right since SQL Server 2022. An older one says NULL.
+        // Of a column there is that right since SQL Server 2022, with what is granted and denied above it. An older one says NULL.
         let results = try await read(
             """
             select c.name from sys.masked_columns c where c.object_id = object_id(\(name)) and c.is_masked = 1
-              and isnull(has_perms_by_name(null, 'DATABASE', 'UNMASK'), 0) = 0 and isnull(has_perms_by_name(\(name), 'OBJECT', 'UNMASK'), 0) = 0
-              and isnull(has_perms_by_name(\(name), 'OBJECT', 'UNMASK', quotename(c.name), 'COLUMN'), 0) = 0
+              and coalesce(has_perms_by_name(\(name), 'OBJECT', 'UNMASK', quotename(c.name), 'COLUMN'), has_perms_by_name(null, 'DATABASE', 'UNMASK'), 0) = 0
             order by c.column_id;
             select count(case when p.predicate_type_desc = 'FILTER' then 1 end), count(*) from sys.security_predicates p join sys.security_policies s on s.object_id = p.object_id
             where p.target_object_id = object_id(\(name)) and s.is_enabled = 1;
@@ -265,6 +203,8 @@ extension SQLServerConnection {
         let names = try await read("select o.name from sys.objects o where o.schema_id = schema_id(\(SQLServerDriver.quoted(parts.schema, prefix: "N")))")
         var taken = Set((names.first?.rows ?? []).compactMap { $0[0]?.lowercased() })
         taken.insert(copy.name.lowercased())
+        // A key is an index too, and a table has the name of each only once.
+        taken.formUnion(parts.indexes.filter { $0["constraint_name"] == nil }.compactMap { $0["name"]?.lowercased() })
         func rename(_ records: inout [Record], _ key: String) {
             for index in records.indices {
                 guard let old = records[index][key] else { continue }
@@ -326,6 +266,8 @@ extension SQLServerConnection {
         script.endBatch()
         if let period {
             let name = Self.qualified(parts.schema, copy.name)
+            // The server rounds the start of a period, so that of a row just changed can be up to half a second ahead, which it refuses here.
+            if parts.columns.contains(where: { $0["name"] == period.start && $0["scale"] != "7" }) { script.add("WAITFOR DELAY '00:00:01'") }
             script.add("ALTER TABLE \(name) ADD PERIOD FOR SYSTEM_TIME (\(Self.bracketed(period.start)), \(Self.bracketed(period.end)))")
             for column in period.hidden { script.add("ALTER TABLE \(name) ALTER COLUMN \(Self.bracketed(column)) ADD HIDDEN") }
             script.endBatch()

@@ -200,7 +200,7 @@ extension SQLServerConnection {
                 left join sys.data_spaces l on l.data_space_id = t.lob_data_space_id
                 where t.object_id = @id;
 
-                select c.*, coalesce(t.name, b.name) type_name, case when t.is_user_defined = 1 then ts.name end type_schema,
+                select c.*, coalesce(t.name, b.name) type_name, b.name base_name, case when t.is_user_defined = 1 then ts.name end type_schema,
                        case when t.user_type_id is null then 1 else 0 end type_is_hidden,
                        case when c.default_object_id <> isnull(t.default_object_id, 0) then bd.name end bound_default, bds.name bound_default_schema,
                        case when c.rule_object_id <> isnull(t.rule_object_id, 0) then br.name end bound_rule, brs.name bound_rule_schema, dc.name default_name,

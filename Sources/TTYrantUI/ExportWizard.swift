@@ -273,7 +273,7 @@ final class ExportWizardModel {
         if let table {
             around = try await table.includesStructure
                 ? connection.ddlAroundRows(of: table.object) : connection.scriptAroundRows(of: table.object, into: style.table)
-            style.batchStart = around.batchStart
+            (style.batchStart, style.rowsTable) = (around.batchStart, around.rowsTable)
             let name = QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
             let refused = try await connection.columnsRefusingValues(in: name) ?? []
             let columns = try await connection.describe(table.object).columns.filter {
