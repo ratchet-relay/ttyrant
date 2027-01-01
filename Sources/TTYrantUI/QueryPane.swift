@@ -146,9 +146,9 @@ final class QueryPane: NSObject, Pane {
     private var shownCap = RowCap(count: Appearance.defaultDatabaseRowLimit, reason: .query)
 
     /// The saved query it is, or nil for a tab never saved.
-    private(set) var file: SavedQuery?
+    private(set) var file: SavedQuery? { didSet { knownEdited = nil } }
     /// The file from elsewhere on the disk that it has open instead, if any.
-    private(set) var openedFile: SQLFile?
+    private(set) var openedFile: SQLFile? { didSet { knownEdited = nil } }
     private var hasFile: Bool { file != nil || openedFile != nil }
     /// What a file must not be larger than to be opened, from the settings.
     private var maxFileMegabytes = Appearance.defaultDatabaseMaxFileMegabytes
@@ -160,16 +160,38 @@ final class QueryPane: NSObject, Pane {
     /// The text there is nothing to save of: what the file has, or what the
     /// app put in a new tab. Nil when the file is gone or the text is all the
     /// user's.
-    private var unedited: String?
+    private var unedited: String? { didSet { knownEdited = nil } }
     /// The state the title was last told with.
     private var wasEdited = false
 
     /// Closing the tab would lose text: it differs from its file's, or was
     /// typed into a tab never saved.
     var isEdited: Bool {
-        if !hasFile, editor.string.allSatisfy(\.isWhitespace) { return false }
-        return editor.string != unedited
+        if let knownEdited, knownEdited.version == editor.version { return knownEdited.isEdited }
+        let isEdited = findWhetherEdited()
+        knownEdited = (editor.version, isEdited)
+        return isEdited
     }
+    /// The answer for one version of the text. It is asked for all the time,
+    /// by every title and every save of the state, and a text can be long.
+    private var knownEdited: (version: Int, isEdited: Bool)?
+
+    private func findWhetherEdited() -> Bool {
+        if !hasFile, editor.string.allSatisfy(\.isWhitespace) { return false }
+        guard let unedited, let storage = editor.textStorage, storage.length == unedited.utf16.count else { return true }
+        return !storage.mutableString.isEqual(to: unedited)
+    }
+
+    /// The text as the state saves it: the same string until it changes, as
+    /// comparing one with itself takes no time however long it is.
+    private var textToSave: String {
+        if let savedText, savedText.version == editor.version { return savedText.text }
+        var text = editor.string
+        text.makeContiguousUTF8()
+        savedText = (editor.version, text)
+        return text
+    }
+    private var savedText: (version: Int, text: String)?
 
     /// What the tab runs on, its title until it has a file.
     private var source = "Query"
@@ -304,18 +326,21 @@ final class QueryPane: NSObject, Pane {
     }
 
     private static func settings(for file: SQLFile) -> [String: String] {
-        ["openedPath": file.url.path, "openedEncoding": file.encoding.rawValue]
+        var settings = ["openedPath": file.url.path, "openedEncoding": file.encoding.rawValue]
+        settings["openedDigest"] = file.digest
+        return settings
     }
 
     private static func openedFile(in settings: [String: String]) -> SQLFile? {
         guard let path = settings["openedPath"] else { return nil }
         return SQLFile(
-            url: URL(fileURLWithPath: path), encoding: settings["openedEncoding"].flatMap(SQLFile.Encoding.init) ?? .utf8)
+            url: URL(fileURLWithPath: path), encoding: settings["openedEncoding"].flatMap(SQLFile.Encoding.init) ?? .utf8,
+            digest: settings["openedDigest"])
     }
 
     var savedSettings: [String: String]? {
         var settings = connectionToSave
-        settings["text"] = editor.string
+        settings["text"] = textToSave
         if let file { settings.merge(Self.settings(for: file)) { $1 } }
         if let openedFile { settings.merge(Self.settings(for: openedFile)) { $1 } }
         if unedited != nil, !isEdited { settings[Self.uneditedKey] = "true" }
@@ -394,8 +419,12 @@ final class QueryPane: NSObject, Pane {
             if isUnedited, let unedited { editor.string = unedited }
         } else if let opened = Self.openedFile(in: settings) {
             openedFile = opened
-            // One that has grown too large since keeps the text it had.
-            if let now = try? SQLFile.read(opened.url, megabytes: appearance.databaseMaxFileMegabytes) {
+            // One that has grown too large since keeps the text it had. So
+            // does one with edits whose file is another now: it still knows
+            // the file as it was, so that saving asks.
+            if let now = try? SQLFile.read(opened.url, megabytes: appearance.databaseMaxFileMegabytes),
+                isUnedited || now.file.digest == opened.digest
+            {
                 (openedFile, unedited) = now
                 if isUnedited { editor.string = now.text }
             }
@@ -403,6 +432,7 @@ final class QueryPane: NSObject, Pane {
             unedited = editor.string
         }
         if let (tab, text) = ViewTab.read(settings) { (viewTab, unedited) = (tab, text) }
+        knownEdited = nil
         wasEdited = isEdited
         showViewBar()
         editor.onEdit = { [weak self] in
@@ -2316,11 +2346,9 @@ final class QueryPane: NSObject, Pane {
     /// it since this tab read it.
     private func write(to opened: SQLFile, _ prompts: QueryPrompts) -> Bool {
         let text = editor.string
-        if opened.exists, unedited == nil || (try? SQLFile.read(opened.url).text) != unedited {
-            guard mayReplaceChanged(opened.name, prompts) else { return false }
-        }
+        if opened.hasChanged, !mayReplaceChanged(opened.name, prompts) { return false }
         do {
-            try opened.write(text)
+            openedFile = try opened.write(text)
         } catch {
             prompts.failed("“\(opened.name)” could not be saved.", error.localizedDescription)
             return false

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A file of SQL from anywhere on the disk, open in a query tab. Unlike a
@@ -57,11 +58,24 @@ public struct SQLFile: Hashable, Sendable {
 
     public let url: URL
     public let encoding: Encoding
+    /// Of all its bytes when it was last read or written here, to tell
+    /// whether something else has written it since. Nil when not known.
+    public let digest: String?
 
-    public init(url: URL, encoding: Encoding) {
+    public init(url: URL, encoding: Encoding, digest: String? = nil) {
         self.url = url
         self.encoding = encoding
+        self.digest = digest
     }
+
+    private init(url: URL, encoding: Encoding, holding data: Data) {
+        self.init(
+            url: url, encoding: encoding, digest: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+    }
+
+    /// Whether it is there with other bytes than this knows of, be it only
+    /// another encoding.
+    public var hasChanged: Bool { exists && (digest == nil || (try? Self.read(url).file.digest) != digest) }
 
     public var name: String { url.lastPathComponent }
     public var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
@@ -83,16 +97,22 @@ public struct SQLFile: Hashable, Sendable {
         guard let text = String(data: data.dropFirst(encoding.mark.count), encoding: encoding.ofText),
             !text.utf8.contains(0), encoding.data(text) == data
         else { throw Problem.notText }
-        return (SQLFile(url: url, encoding: encoding), text)
+        return (SQLFile(url: url, encoding: encoding, holding: data), text)
     }
 
     /// Writes it in one step over what is there, whose permissions and other
-    /// attributes stay. Where a link leads is written, not the link.
-    public func write(_ text: String) throws {
+    /// attributes stay. Where a link leads is written, not the link. Returns
+    /// the file as it is then.
+    @discardableResult
+    public func write(_ text: String) throws -> SQLFile {
         guard let data = encoding.data(text) else { throw Problem.cannotEncode }
         let files = FileManager.default
-        let target = url.resolvingSymlinksInPath()
-        guard files.fileExists(atPath: target.path) else { return try data.write(to: target, options: .atomic) }
+        let target = try Self.target(of: url)
+        let written = SQLFile(url: url, encoding: encoding, holding: data)
+        guard files.fileExists(atPath: target.path) else {
+            try data.write(to: target, options: .atomic)
+            return written
+        }
         // Putting a new file in its place would get around its being locked for writing.
         guard files.isWritableFile(atPath: target.path) else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
@@ -102,5 +122,17 @@ public struct SQLFile: Hashable, Sendable {
         let new = folder.appendingPathComponent(target.lastPathComponent)
         try data.write(to: new)
         _ = try files.replaceItemAt(target, withItemAt: new)
+        return written
+    }
+
+    /// Where a link leads, also when nothing is there any more:
+    /// `resolvingSymlinksInPath` gives the link itself then.
+    private static func target(of url: URL) throws -> URL {
+        var target = url.resolvingSymlinksInPath()
+        for _ in 0..<32 {
+            guard let next = try? FileManager.default.destinationOfSymbolicLink(atPath: target.path) else { return target }
+            target = URL(fileURLWithPath: next, relativeTo: target.deletingLastPathComponent()).resolvingSymlinksInPath()
+        }
+        throw POSIXError(.ELOOP)
     }
 }

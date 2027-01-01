@@ -75,6 +75,17 @@ import Testing
         #expect(try files.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o640)
         #expect(getxattr(url.path, "com.example.note", nil, 0, 0, 0) == 1)
 
+        // A link to nothing has its file made again, and stays a link.
+        let far = folder.appendingPathComponent("far.sql")
+        try files.createSymbolicLink(atPath: far.path, withDestinationPath: "link2.sql")
+        try files.createSymbolicLink(atPath: folder.appendingPathComponent("link2.sql").path, withDestinationPath: "made.sql")
+        try SQLFile(url: far, encoding: .utf8).write("again")
+        #expect(try files.destinationOfSymbolicLink(atPath: far.path) == "link2.sql")
+        #expect(try String(contentsOf: folder.appendingPathComponent("made.sql"), encoding: .utf8) == "again")
+        let loop = folder.appendingPathComponent("loop.sql")
+        try files.createSymbolicLink(atPath: loop.path, withDestinationPath: "loop.sql")
+        #expect(throws: (any Error).self) { try SQLFile(url: loop, encoding: .utf8).write("x") }
+
         try files.setAttributes([.posixPermissions: 0o440], ofItemAtPath: url.path)
         #expect(throws: (any Error).self) { try SQLFile.read(url).file.write("no") }
         #expect(try String(contentsOf: url, encoding: .utf8) == "new")

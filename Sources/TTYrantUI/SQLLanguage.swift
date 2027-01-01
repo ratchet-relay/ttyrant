@@ -143,6 +143,10 @@ extension EditorLanguage {
     }
 }
 
+/// The longest text that is helped with as it is typed, in UTF-16 units:
+/// each key has all of it read again. Asking for completions still works.
+private let longestToHelp = 1_000_000
+
 @MainActor
 final class SQLHinter: CodeHinter {
     let context: SQLContext
@@ -150,7 +154,7 @@ final class SQLHinter: CodeHinter {
     init(_ context: SQLContext) { self.context = context }
 
     func hint(at cursor: Int, in text: String) -> CodeHint? {
-        guard context.assistance().hintsParameters, let dialect = context.dialect, let names = context.names() else { return nil }
+        guard text.utf16.count <= longestToHelp, context.assistance().hintsParameters, let dialect = context.dialect, let names = context.names() else { return nil }
         return SQLParameterHint.at(cursor, in: text, dialect: dialect, names: names).map(CodeHint.init)
     }
 }
@@ -162,6 +166,7 @@ final class SQLCompleter: CodeCompleter {
     init(_ context: SQLContext) { self.context = context }
 
     func complete(_ request: CodeRequest, later: @escaping @MainActor (CodeAnswer) -> Void) -> CodeAnswer {
+        guard request.isAsked || request.text.utf16.count <= longestToHelp else { return .notHere }
         // A letter opens the list, and anything changes one that is open.
         let opens = request.typed.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." || context.dialect?.nameMarks.contains($0) == true }
         if !request.isAsked, !request.isListOpen {

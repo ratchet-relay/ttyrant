@@ -99,7 +99,7 @@ struct DatabasesPane: View {
             Text("Query Editor")
         } footer: {
             Text(
-                "Database objects are schemas, tables, columns and your own functions. Parameter hints show what a function takes while you write a call to it."
+                "Database objects are schemas, tables, columns and your own functions. Parameter hints show what a function takes while you write a call to it. In more than a million characters of SQL, neither appears by itself."
             )
         }
     }

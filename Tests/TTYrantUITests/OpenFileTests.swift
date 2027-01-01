@@ -248,4 +248,51 @@ private struct RecordingServer: DatabaseDriver {
         #expect(orphan.save(window.queryPrompts))
         #expect(try SQLFile.read(url).file.encoding == .utf16LittleEndian)
     }
+
+    @Test func aFileChangedWhileTheAppWasClosedIsNotOverwrittenUnasked() throws {
+        defer { finish() }
+        let url = try write("select 1")
+        let pane = window.newQueryTab(connection: "s")
+        #expect(pane.open(url, window.queryPrompts))
+        try type("mine", in: pane)
+        let settings = try #require(pane.savedSettings)
+        func again() -> QueryPane { QueryPane(settings: settings, appearance: Appearance(), connections: store) }
+        // As it was, there is nothing to ask.
+        #expect(again().save(window.queryPrompts) && answers.asked.isEmpty)
+
+        _ = try write("theirs")
+        let restored = again()
+        #expect(restored.isEdited && text(restored) == "mine")
+        #expect(!restored.save(window.queryPrompts) && answers.asked == ["replace"])
+        // Nor is it forgotten over another launch.
+        let later = QueryPane(settings: try #require(restored.savedSettings), appearance: Appearance(), connections: store)
+        #expect(!later.save(window.queryPrompts) && answers.asked == ["replace", "replace"])
+        #expect(try String(contentsOf: url, encoding: .utf8) == "theirs")
+    }
+
+    @Test func aFileWhoseEncodingChangedIsNotOverwrittenUnasked() throws {
+        defer { finish() }
+        let url = folder.appendingPathComponent("wide.sql")
+        try (Data([0xFF, 0xFE]) + #require("select 1".data(using: .utf16LittleEndian))).write(to: url)
+        let pane = window.newQueryTab(connection: "s")
+        #expect(pane.open(url, window.queryPrompts))
+        _ = try write("select 1", "wide.sql")
+        try type("select 2", in: pane)
+        #expect(!pane.save(window.queryPrompts) && answers.asked == ["replace"])
+        #expect(try String(contentsOf: url, encoding: .utf8) == "select 1")
+    }
+
+    @Test func longTextIsCompletedOnlyWhenAsked() {
+        defer { finish() }
+        let context = SQLContext(
+            dialect: server.dialect, marksMacroValues: false, assistance: { EditorAssistance(Appearance()) }, names: { nil })
+        func offers(_ text: String, isAsked: Bool) -> Bool {
+            let request = CodeRequest(
+                text: text, cursor: text.utf16.count, version: 0, typed: "l", asks: isAsked, isAsked: isAsked, isListOpen: false)
+            if case .found = SQLCompleter(context).complete(request, later: { _ in }) { return true }
+            return false
+        }
+        let long = String(repeating: "select 1;\n", count: 100_001) + "sel"
+        #expect(offers("sel", isAsked: false) && !offers(long, isAsked: false) && offers(long, isAsked: true))
+    }
 }
