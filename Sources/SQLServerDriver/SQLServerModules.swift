@@ -135,12 +135,128 @@ extension SQLServerConnection {
     private func replacement(_ object: CatalogObject) async throws -> (text: String, module: Record) {
         guard !isBefore2016 else { throw DatabaseError(kind: .query, message: "A \(object.kind.rawValue) can be edited on SQL Server 2016 and newer only.") }
         let module = try await module(object).module
-        let (schema, name) = (module["schema_name"] ?? "", module["name"] ?? "")
-        guard let named = SQLServerScript.renamed(module["definition"] ?? "", to: (schema, name), kinds: Self.words(for: object.kind)),
-            let text = SQLServerModule.replacing(named)
-        else { throw DatabaseError(kind: .query, message: "The name of \(name) was not found in its definition, so it cannot be edited here.") }
-        return (text.trimmingCharacters(in: .whitespacesAndNewlines), module)
+        guard let text = Self.replacement(module, object.kind, named: module["name"] ?? "") else {
+            throw DatabaseError(
+                kind: .query, message: "The name of \(module["name"] ?? "") was not found in its definition, so it cannot be edited here.")
+        }
+        return (text, module)
     }
+
+    private static func replacement(_ module: Record, _ kind: CatalogObject.Kind, named name: String) -> String? {
+        SQLServerScript.renamed(module["definition"] ?? "", to: (module["schema_name"] ?? "", name), kinds: words(for: kind))
+            .flatMap(SQLServerModule.replacing)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The name in the text of a module is changed too: it is saved again under the new one, in one transaction with the renaming. An
+    /// encrypted one and one of an assembly have no text to correct.
+    func script(renaming object: CatalogObject, to name: String) async throws -> String? {
+        guard object.kind == .view || object.kind.isRoutine else { return nil }
+        func refusal(_ message: String) -> DatabaseError { DatabaseError(kind: .query, message: message) }
+        // Before anything else is read, so that a later change is seen.
+        let before = isBefore2016 ? nil : try await state(of: object)
+        let module = try await module(object, takesHidden: true).module
+        guard try await !callsItself(object) else {
+            throw refusal("It calls itself, and would go on calling \(object.name), which would be gone.")
+        }
+        guard module["definition"] != nil else { return nil }
+        guard let before else { throw refusal("A \(object.kind.rawValue) can be renamed on SQL Server 2016 and newer only.") }
+        guard (module["signatures"] ?? "0") == "0" else {
+            throw refusal("It is signed, and renaming it would lose the signature, with the permissions that gives it.")
+        }
+        guard let text = Self.replacement(module, object.kind, named: name) else {
+            throw refusal("Its name was not found in its definition, which would keep the old one.")
+        }
+        // The script would be split there, and the rest would run by itself.
+        guard !SQLScript.hasSeparator(text, dialect: .sqlServer) else {
+            throw refusal("Its definition has a line that is only GO, which would end it there.")
+        }
+        var indexes: [String] = []
+        if object.kind == .view {
+            var parts = try await parts(of: object)
+            // Throws under the name it has now.
+            _ = try SQLServerTableWriter(parts).viewIndexes()
+            parts.about["name"] = name
+            indexes = try SQLServerTableWriter(parts).viewIndexes()
+        }
+        let settings = SQLServerScript.unusualSettings(module).map { "SET \($0) OFF;\n" }.joined()
+        func check(_ found: String, is expected: String, _ message: String) -> String {
+            "IF \(found) <> '\(expected)' THROW 50000, \(SQLServerDriver.quoted(message, prefix: "N")), 1;\n"
+        }
+        let batches = [
+            settings + "BEGIN TRANSACTION;\n",
+            // The renaming locks it, so nothing changes it after the check.
+            try SQLServerDriver().statement(renaming: object, to: name) + ";\n"
+                + check(Self.contents(of: before.id), is: before.contents, "It was changed while it was being renamed. Try again."),
+            text + "\n",
+            // So is the user that `EXECUTE AS SELF` means, which would be whoever renames it.
+            check(
+                Self.user(of: before.id), is: before.user,
+                "It runs as the user who made it, by EXECUTE AS SELF, and would run as you. Put that user's name there first.")
+            // A `SELECT *` is worked out again, and what was granted would cover a new column.
+            + check(
+                Self.columns(of: before.id), is: before.columns,
+                "Its columns would change, as what it reads from has changed since it was made. Refresh it first, with sp_refreshsqlmodule."),
+        ]
+        return (batches + indexes + ["COMMIT;\n"]).joined(separator: "GO\n")
+    }
+
+    private static func hash(_ values: String) -> String { "convert(varchar(64), hashbytes('SHA2_256', concat(convert(nvarchar(max), N''), \(values))), 2)" }
+
+    /// A hash of a module's text and settings, its signatures and its indexes.
+    private static func contents(of id: String) -> String {
+        hash(
+            """
+            (select definition, uses_ansi_nulls, uses_quoted_identifier from sys.sql_modules where object_id = \(id) for json path), \
+            (select count(*) from sys.crypt_properties where class = 1 and major_id = \(id)), \
+            (select index_id, name, type, is_disabled from sys.indexes where object_id = \(id) order by index_id for json path), \
+            (select index_id, column_id, key_ordinal, is_descending_key, is_included_column from sys.index_columns where object_id = \(id) \
+            order by index_id, index_column_id for json path)
+            """)
+    }
+
+    /// A hash of the columns a view or a function gives.
+    private static func columns(of id: String) -> String {
+        hash(
+            """
+            (select column_id, name, user_type_id, max_length, precision, scale, collation_name, is_nullable from sys.columns \
+            where object_id = \(id) order by column_id for json path), ''
+            """)
+    }
+
+    /// The user a module runs as; empty for its caller.
+    private static func user(of id: String) -> String {
+        "isnull((select convert(varchar(20), execute_as_principal_id) from sys.sql_modules where object_id = \(id)), '')"
+    }
+
+    private func state(of object: CatalogObject) async throws -> (id: String, contents: String, columns: String, user: String) {
+        let found = try await read(
+            Self.finding(object) + "select @id id, \(Self.contents(of: "@id")) contents, \(Self.columns(of: "@id")) columns, \(Self.user(of: "@id")) runs_as where @id is not null;")
+        guard let record = found.first.map(Self.records)?.first else { throw Self.missing(object) }
+        guard let id = record["id"], let contents = record["contents"], let columns = record["columns"] else { throw Self.unreadable }
+        return (id, contents, columns, record["runs_as"] ?? "")
+    }
+
+    /// Whether its code names it, as the server has it: not what is in a string. A name without a schema is looked for in its own
+    /// first. `sys.sql_expression_dependencies` has the same, but only for `db_owner`.
+    private func callsItself(_ object: CatalogObject) async throws -> Bool {
+        let sql = Self.finding(object) + """
+            select d.referenced_entity_name from sys.all_objects o
+              cross apply sys.dm_sql_referenced_entities(quotename(schema_name(o.schema_id)) + N'.' + quotename(o.name), N'OBJECT') d
+            where o.object_id = @id and d.referenced_class = 1 and d.referenced_minor_id = 0
+              and (d.referenced_id = @id or (d.referenced_id is null and d.referenced_server_name is null
+                and isnull(nullif(d.referenced_database_name, N''), db_name()) = db_name()
+                and isnull(nullif(d.referenced_schema_name, N''), schema_name(o.schema_id)) = schema_name(o.schema_id)
+                and d.referenced_entity_name = o.name));
+            """
+        do {
+            return try await read(sql).contains { !$0.rows.isEmpty }
+        } catch let error as DatabaseError where error.code == Self.columnsNotFound {
+            return error.resultsBefore.contains { !$0.rows.isEmpty }
+        }
+    }
+
+    /// The code uses something that is not there, so its columns are not listed. What it names is, before this is said.
+    private static let columnsNotFound = "2020"
 
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
         let (text, module) = try await replacement(object)

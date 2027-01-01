@@ -59,9 +59,9 @@ public protocol DatabaseDriver: Sendable {
     /// something: what the database itself refuses is for it to say.
     func script(for draft: TableDraft) throws -> TableScript
 
-    /// The statement that gives a table another name, where it is. Throws for
-    /// a name the server would not refuse but change.
-    func statement(renaming table: CatalogObject, to name: String) throws -> String
+    /// The statement that gives an object of `DriverCapabilities.renamableKinds` another name, where it is.
+    /// Throws for a name the server would not refuse but change.
+    func statement(renaming object: CatalogObject, to name: String) throws -> String
 
     /// The statement that makes a database. `options` has what was chosen of
     /// `DriverCapabilities.databaseOptions`, by id; the server's default
@@ -131,8 +131,8 @@ extension DatabaseDriver {
     public func script(for draft: TableDraft) throws -> TableScript {
         throw DatabaseError(kind: .query, message: "\(name) tables cannot be designed here.")
     }
-    public func statement(renaming table: CatalogObject, to name: String) throws -> String {
-        dialect.statement(renaming: table, to: name)
+    public func statement(renaming object: CatalogObject, to name: String) throws -> String {
+        dialect.statement(renaming: object, to: name)
     }
     public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
         "CREATE DATABASE \(dialect.identifier(name))"
@@ -239,6 +239,11 @@ public protocol DatabaseConnection: Sendable {
     /// finding out later would be too late. Leaves the database as it was.
     /// The position of an error is one in `definition`.
     func prepare(changing routine: CatalogObject, from original: RoutineDefinition, to definition: String) async throws
+
+    /// What gives an object another name where `DatabaseDriver.statement(renaming:to:)` would leave something
+    /// with the old one, all or nothing once the connection is closed; nil where that statement is enough. Throws
+    /// where something would be lost.
+    func script(renaming object: CatalogObject, to name: String) async throws -> String?
 
     /// A table's DDL in two, for its rows to go between. A partitioned table
     /// comes with its partitions, which its rows need somewhere to go.
@@ -350,6 +355,7 @@ extension DatabaseConnection {
         _ = try await run(sql, rowLimit: 1)
     }
     public func columnsRefusingValues(in table: String) async throws -> Set<String>? { nil }
+    public func script(renaming object: CatalogObject, to name: String) async throws -> String? { nil }
     public var database: String? { nil }
     public var place: ServerPlace? { nil }
     public func databases() async throws -> [String] { [] }
@@ -763,10 +769,12 @@ public struct SQLDialect: Equatable, Sendable {
         self.statementsWithBegin = statementsWithBegin
     }
 
-    /// The statement that gives a table another name, where it is.
-    public func statement(renaming table: CatalogObject, to name: String) -> String {
-        let old = [table.schema, table.name].compactMap { $0 }.map(identifier).joined(separator: ".")
-        return "ALTER \(table.kind.rawValue.uppercased()) \(old) RENAME TO \(identifier(name))"
+    /// The statement that gives an object another name, where it is. A function is named with its arguments:
+    /// others can share its name.
+    public func statement(renaming object: CatalogObject, to name: String) -> String {
+        let old = [object.schema, object.name].compactMap { $0 }.map(identifier).joined(separator: ".")
+            + (object.signature.map { "(\($0))" } ?? "")
+        return "ALTER \(object.kind.rawValue.uppercased()) \(old) RENAME TO \(identifier(name))"
     }
 
     /// An identifier as it is written: bare when it is a plain word that is

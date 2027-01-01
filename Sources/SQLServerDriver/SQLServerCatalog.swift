@@ -297,8 +297,9 @@ extension SQLServerConnection {
 
     // MARK: Definitions
 
-    /// A view, a function or a procedure as the catalog has it, and its parameters. Throws for one without a definition to show.
-    func module(_ object: CatalogObject) async throws -> (module: Record, parameters: [Record]) {
+    /// A view, a function or a procedure as the catalog has it, and its parameters. Throws for one without a definition to show, but
+    /// with `takesHidden` only where the login may not see it, and not where there is none to see.
+    func module(_ object: CatalogObject, takesHidden: Bool = false) async throws -> (module: Record, parameters: [Record]) {
         guard Self.kinds.values.contains(object.kind) else { throw DatabaseError(kind: .query, message: "SQL Server has no \(object.kind.rawValue)s.") }
         let results = try await read(
             Self.finding(object) + """
@@ -311,7 +312,8 @@ extension SQLServerConnection {
         ).map(Self.records)
         guard results.count == 2 else { throw Self.unreadable }
         guard let module = results[0].first else { throw Self.missing(object) }
-        guard module["definition"] != nil else {
+        let isHidden = module["is_assembly"] == "1" || module["is_encrypted"] == "1"
+        guard module["definition"] != nil || (takesHidden && isHidden) else {
             let reason =
                 module["is_assembly"] == "1"
                 ? "is code of an assembly, and has no SQL to show" : module["is_encrypted"] == "1" ? "is encrypted: the server does not give its definition"

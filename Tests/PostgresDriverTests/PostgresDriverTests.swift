@@ -2674,6 +2674,85 @@ struct PostgresRenameTests {
         for sql in ["drop schema rename_here cascade"] { try await run(sql) }
         await connection.close()
     }
+
+    /// Functions that share a name are told apart, and what was granted stays.
+    @Test func viewsAndRoutinesAreRenamed() async throws {
+        let driver = PostgresDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        for sql in [
+            "drop schema if exists rename_others cascade", "create schema rename_others",
+            "create view rename_others.v as select 1 a", "create materialized view rename_others.m as select 1 a",
+            #"create function rename_others."Sum"(a int, variadic b text[] default '{}', out c int) language sql as 'select 1'"#,
+            #"create function rename_others."Sum"(a text) returns int language sql as 'select 2'"#,
+            "create procedure rename_others.p(a int, inout b int) language sql as 'select 1'",
+            "grant select on rename_others.v, rename_others.m to public",
+            "revoke execute on all routines in schema rename_others from public",
+            "grant execute on all routines in schema rename_others to pg_monitor",
+        ] { try await run(sql) }
+        func nodes() async throws -> [CatalogNode] { try await connection.catalog().first { $0.name == "rename_others" }?.children ?? [] }
+        func granted() async throws -> [[String?]] {
+            try await connection.run(
+                """
+                select oid::text, relacl::text from pg_class where relnamespace = 'rename_others'::regnamespace
+                union all select oid::text, proacl::text from pg_proc where pronamespace = 'rename_others'::regnamespace order by 1
+                """, rowLimit: 10).first?.rows ?? []
+        }
+        let (before, grants) = (try await nodes(), try await granted())
+        #expect(before.count == 5 && grants.count == 5)
+        for node in before where node.signature != "a text" {
+            let object = try #require(CatalogObject(node, schema: "rename_others"))
+            #expect(driver.capabilities.renamableKinds.contains(object.kind))
+            #expect(try await connection.script(renaming: object, to: "New \(node.name)") == nil)
+            try await run(try driver.statement(renaming: object, to: "New \(node.name)"))
+        }
+        try await run(
+            """
+            create type rename_others.mood as enum ('good');
+            create function rename_others.walk(n int, m rename_others.mood) returns int language plpgsql as
+            $$ begin return case when n > 0 then rename_others.walk(n - 1, m) else 0 end; end $$
+            """)
+        // The tree has the type with its schema, also where the session would not need it.
+        let node = try #require(try await nodes().first { $0.name == "walk" })
+        let walk = try #require(CatalogObject(node, schema: "rename_others"))
+        #expect(walk.signature == "n integer, m rename_others.mood")
+        try await run("set search_path = rename_others")
+        await #expect { try await connection.script(renaming: walk, to: "other") } throws: {
+            ($0 as? DatabaseError)?.message.contains("its own name") == true
+        }
+        try await run("reset search_path")
+        let gone = CatalogObject(kind: .function, schema: "rename_others", name: "walk", signature: "n integer")
+        await #expect { try await connection.script(renaming: gone, to: "other") } throws: {
+            ($0 as? DatabaseError)?.message.contains("There is no function") == true
+        }
+        try await run("drop function rename_others.walk; drop type rename_others.mood")
+        let after = Set(try await nodes().map { "\($0.kind) \($0.name)(\($0.signature ?? ""))" })
+        #expect(after == Set(before.map { "\($0.kind) \($0.signature == "a text" ? "" : "New ")\($0.name)(\($0.signature ?? ""))" }))
+        #expect(try await granted() == grants)
+        try await run("drop schema rename_others cascade")
+        await connection.close()
+    }
+}
+
+@Suite struct PostgresOwnNameTests {
+    @Test(arguments: [
+        ("select walk(n - 1)", true), ("SELECT Walk (1)", true), (#"select "walk"(1)"#, true), ("select here.walk(1)", true),
+        (#"select "here" . walk(1)"#, true), ("select walk.n + 1", true), ("select walk /* n */ (1)", true),
+        ("select there.walk(1)", false), ("select sidewalk(1), walk_on(1)", false), (#"select "Walk"(1)"#, false), ("select 'walk(1)'", false),
+        ("select 1 -- walk(1)", false), ("select id from walk where walk.id = 1", false), ("select walk from t", false),
+        ("insert into walk (n) values (1)", false), ("INSERT INTO here.walk (n) select 1", false), ("with walk (n) as (select 1) select n from walk", false),
+        ("with a as (select 1), walk (n) as materialized ((select 1)) select 1", false), ("create temp table walk (n int)", false),
+        ("create index on walk (n)", false), ("select * from t as walk (n)", false),
+        ("insert into walk (n) select walk(1)", true), ("select * from walk(1) as (n int)", true), ("select * from t join walk(1) on true", true),
+        ("select walk(1) as n", true), ("with walk (n) as (select walk(1)) select 1", true), ("select into_walk, walk(1)", true),
+    ]) func aCallOfItselfIsFound(_ code: String, _ isUsed: Bool) {
+        #expect(PostgresConnection.uses(code, routine: "walk", schema: "here", arguments: ["n"]) == isUsed)
+    }
+
+    @Test func aNameWithCapitalsNeedsItsQuotes() {
+        #expect(PostgresConnection.uses(#"select "My ""Sum"(1)"#, routine: "My \"Sum", schema: "s", arguments: []))
+        #expect(!PostgresConnection.uses("select sum(1)", routine: "Sum", schema: "s", arguments: []))
+    }
 }
 
 /// Making and dropping databases on a server.

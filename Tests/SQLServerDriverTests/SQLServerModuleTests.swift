@@ -257,6 +257,211 @@ struct SQLServerModuleTests {
         }
     }
 
+    /// As the app does it: on a connection of its own, which is closed after.
+    private func rename(_ server: String, _ connection: any DatabaseConnection, _ object: CatalogObject, to name: String) async throws {
+        var settings = Servers.settings(server)
+        settings["database"] = await connection.currentDatabase()
+        let own = try await driver.connect(settings)
+        do {
+            let sql = try await own.script(renaming: object, to: name) ?? driver.statement(renaming: object, to: name)
+            _ = try await own.run(sql, rowLimit: 1)
+            #expect(await !own.isInTransaction())
+        } catch {
+            await own.close()
+            throw error
+        }
+        await own.close()
+    }
+
+    /// The text the server keeps has the new name too, and what was granted stays.
+    @Test(arguments: Servers.all) func aModuleIsRenamedWithItsText(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for (kind, old) in [
+                (.view, "v"), (.view, "quoted_view"), (.procedure, "p"), (.procedure, "quoted"), (.function, "scalar"), (.function, "listed"),
+                (.function, "filled"),
+            ] as [(CatalogObject.Kind, String)] {
+                let new = "new ]'\(old)"
+                func facts(_ name: String) async throws -> [String?]? {
+                    try await connection.run(
+                        """
+                        select object_id, uses_quoted_identifier, uses_ansi_nulls,
+                          (select count(*) from sys.database_permissions p where p.major_id = m.object_id and p.class = 1),
+                          (select count(*) from sys.extended_properties e where e.major_id = m.object_id and e.class = 1)
+                        from sys.sql_modules m where object_id = object_id(\(SQLServerDriver.quoted(SQLServerConnection.qualified("sales", name), prefix: "N")))
+                        """, rowLimit: 1).first?.rows.first
+                }
+                let before = try #require(try await facts(old))
+                try await rename(server, connection, object(kind, old), to: new)
+                #expect(try await facts(new) == before, "\(old)")
+                #expect(try await facts(old) == nil, "\(old)")
+                let text = try await value(connection, "select definition from sys.sql_modules where object_id = \(before[0] ?? "")")
+                #expect(text?.contains("[sales].[new ]]'\(old)]") == true, "\(text ?? "")")
+            }
+            #expect(try await value(connection, "select sales.[new ]]'scalar](2)") == "4")
+        }
+    }
+
+    @Test(arguments: Servers.all) func aRenamedViewKeepsItsIndexes(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            let before = try await connection.describe(object(.view, "indexed")).indexes
+            try await rename(server, connection, object(.view, "indexed"), to: "by id")
+            #expect(before.count == 2)
+            var after = try await connection.describe(object(.view, "by id")).indexes
+            for index in after.indices {
+                after[index].definition = after[index].definition?.replacingOccurrences(of: "[sales].[by id]", with: "[sales].[indexed]")
+            }
+            #expect(after == before)
+        }
+    }
+
+    /// There is no text to correct.
+    @Test(arguments: Servers.all) func anEncryptedModuleIsRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for (kind, name) in [(.procedure, "secret"), (.view, "secret_view")] as [(CatalogObject.Kind, String)] {
+                #expect(try await connection.script(renaming: object(kind, name), to: "other_\(name)") == nil)
+                try await rename(server, connection, object(kind, name), to: "other_\(name)")
+            }
+            #expect(try await value(connection, "exec sales.other_secret") == "1")
+            #expect(try await value(connection, "select a from sales.other_secret_view") == "1")
+        }
+    }
+
+    /// A taken name, one that others are bound to, and one whose text the server does not take again.
+    @Test(arguments: Servers.all) func aRefusedRenameLeavesTheOldOne(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for batch in [
+                "create view sales.base with schemabinding as select id from sales.t", "create view sales.bound with schemabinding as select id from sales.base",
+                "create table sales.gone (a int)", "create view sales.broken as select a from sales.gone", "drop table sales.gone",
+            ] { _ = try await connection.run(batch, rowLimit: 1) }
+            for (old, new) in [("v", "t"), ("base", "other"), ("broken", "other")] {
+                let text = "select definition from sys.sql_modules where object_id = object_id('sales.\(old)')"
+                let before = try #require(try await value(connection, text))
+                await #expect(throws: DatabaseError.self, "\(old)") { try await rename(server, connection, object(.view, old), to: new) }
+                #expect(try await value(connection, text) == before)
+            }
+            #expect(try await value(connection, "select object_id('sales.other')") == nil)
+        }
+    }
+
+    /// `GO` is a name to the server, and the end of a batch to a script.
+    @Test(arguments: Servers.all) func aModuleWithALineThatIsOnlyGoIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                "declare @made nvarchar(max) = N'create proc sales.cut as select * from sales.t' + nchar(10) + N'GO' + nchar(10) + N'delete from sales.t'; exec (@made)",
+                rowLimit: 1)
+            await #expect { try await rename(server, connection, object(.procedure, "cut"), to: "other") } throws: {
+                ($0 as? DatabaseError)?.message.contains("only GO") == true
+            }
+            #expect(try await value(connection, "select count(*) from sales.t") == "2")
+            #expect(try await value(connection, "select object_id('sales.other')") == nil)
+        }
+    }
+
+    @Test(arguments: Servers.all) func aChangeMadeDuringARenameIsKept(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for (kind, name, change) in [
+                (.procedure, "p", "alter proc sales.p @id int, @total int output as set @total = @id + 2"),
+                (.view, "indexed", "create index ix_late on sales.indexed (n desc)"),
+            ] as [(CatalogObject.Kind, String, String)] {
+                var settings = Servers.settings(server)
+                settings["database"] = await connection.currentDatabase()
+                let own = try await driver.connect(settings)
+                let sql = try #require(try await own.script(renaming: object(kind, name), to: "other"))
+                _ = try await connection.run(change, rowLimit: 1)
+                await #expect { try await own.run(sql, rowLimit: 1) } throws: { ($0 as? DatabaseError)?.message.contains("was changed while") == true }
+                await own.close()
+            }
+            #expect(try await value(connection, "select definition from sys.sql_modules where object_id = object_id('sales.p')")?.contains("+ 2") == true)
+            #expect(try await connection.describe(object(.view, "indexed")).indexes.count == 3)
+            #expect(try await value(connection, "select object_id('sales.other')") == nil)
+        }
+    }
+
+    @Test(arguments: Servers.all) func aModuleThatCallsItselfIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for batch in [
+                "create proc sales.walk @n int as if @n > 0 begin set @n -= 1; exec sales.walk @n end",
+                "create proc sales.short @n int as if @n > 0 exec short 0", "create proc sales.hidden with encryption as exec sales.hidden",
+                "create function sales.fact (@n int) returns int as begin return case when @n < 2 then 1 else @n * sales.fact(@n - 1) end end",
+                "create proc dbo.p as exec sales.p 1, 2", "create proc sales.lost as select * from sales.nothere; exec sales.lost",
+            ] { _ = try await connection.run(batch, rowLimit: 1) }
+            for (kind, name) in [(.procedure, "walk"), (.procedure, "short"), (.procedure, "hidden"), (.procedure, "lost"), (.function, "fact")] as [(CatalogObject.Kind, String)] {
+                await #expect("\(name)") { try await rename(server, connection, object(kind, name), to: "other") } throws: {
+                    ($0 as? DatabaseError)?.message.contains("calls itself") == true
+                }
+            }
+            // One of the same name in another schema is not itself.
+            try await rename(server, connection, object(.procedure, "p", "dbo"), to: "other")
+        }
+    }
+
+    /// One who is not the owner of the database may not read all of its catalog.
+    @Test(arguments: Servers.all) func aLoginThatMayChangeAModuleMayRenameIt(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                "create user editor without login; grant alter on schema::sales to editor; grant create view, create procedure to editor", rowLimit: 1)
+            _ = try await connection.run("create proc sales.walk as exec sales.walk", rowLimit: 1)
+            _ = try await connection.run("execute as user = 'editor'", rowLimit: 1)
+            for (kind, name) in [(.procedure, "p"), (.view, "v")] as [(CatalogObject.Kind, String)] {
+                let sql = try #require(try await connection.script(renaming: object(kind, name), to: "new_\(name)"))
+                _ = try await connection.run(sql, rowLimit: 1)
+            }
+            await #expect { try await connection.script(renaming: object(.procedure, "walk"), to: "other") } throws: {
+                ($0 as? DatabaseError)?.message.contains("calls itself") == true
+            }
+            _ = try await connection.run("revert", rowLimit: 1)
+            #expect(try await value(connection, "select count(*) from sys.objects where name in ('new_p', 'new_v')") == "2")
+        }
+    }
+
+    /// Everybody who may call it would run its code as whoever renamed it.
+    @Test(arguments: Servers.all) func aModuleThatWouldRunAsAnotherUserIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for batch in [
+                "create user maker without login; grant alter on schema::sales to maker; grant create procedure to maker", "execute as user = 'maker'",
+                "create proc sales.theirs with execute as self as select user_name()", "revert",
+                "create proc sales.mine with execute as self as select user_name()",
+                "create proc sales.named with execute as 'maker' as select user_name()",
+            ] { _ = try await connection.run(batch, rowLimit: 1) }
+            await #expect { try await rename(server, connection, object(.procedure, "theirs"), to: "other") } throws: {
+                ($0 as? DatabaseError)?.message.contains("EXECUTE AS SELF") == true
+            }
+            #expect(try await value(connection, "exec sales.theirs") == "maker")
+            for name in ["mine", "named"] { try await rename(server, connection, object(.procedure, name), to: "new_\(name)") }
+            #expect(try await value(connection, "exec sales.new_named") == "maker")
+        }
+    }
+
+    /// Who may read the view would see a column that was added since.
+    @Test(arguments: Servers.all) func aViewThatWouldGetOtherColumnsIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for batch in [
+                "create view sales.everything as select * from sales.t", "create function sales.every () returns table as return (select * from sales.t)",
+                "alter table sales.t add salary int",
+            ] { _ = try await connection.run(batch, rowLimit: 1) }
+            for (kind, name) in [(.view, "everything"), (.function, "every")] as [(CatalogObject.Kind, String)] {
+                let count = "select count(*) from sys.columns where object_id = object_id('sales.\(name)')"
+                await #expect("\(name)") { try await rename(server, connection, object(kind, name), to: "other") } throws: {
+                    ($0 as? DatabaseError)?.message.contains("columns would change") == true
+                }
+                #expect(try await value(connection, count) == "2")
+                _ = try await connection.run("exec sp_refreshsqlmodule 'sales.\(name)'", rowLimit: 1)
+                try await rename(server, connection, object(kind, name), to: "new_\(name)")
+            }
+        }
+    }
+
+    @Test(arguments: Servers.all) func aSignedModuleIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                "create certificate signer encryption by password = 'Any-Str0ng-pass' with subject = 'x'\nGO\n"
+                    + "add signature to sales.p by certificate signer with password = 'Any-Str0ng-pass'", rowLimit: 1)
+            await #expect { try await rename(server, connection, object(.procedure, "p"), to: "q") } throws: {
+                ($0 as? DatabaseError)?.message.contains("signed") == true
+            }
+        }
+    }
+
     @Test(arguments: Servers.all) func aCursorIsCalledAsOne(_ server: String) async throws {
         try await withDatabase(server, Self.setup) { connection in
             _ = try await connection.run(

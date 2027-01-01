@@ -58,7 +58,8 @@ public struct PostgresDriver: DatabaseDriver {
     public var capabilities: DriverCapabilities {
         DriverCapabilities(
             truncateOptions: [.restartIdentity, .cascade], dropOptions: [.cascade],
-            refreshOptions: [.concurrently], replaceableKinds: [.view, .materializedView], hasTransactionalDDL: true,
+            refreshOptions: [.concurrently], replaceableKinds: [.view, .materializedView],
+            renamableKinds: [.table, .foreignTable, .view, .materializedView, .function, .procedure], hasTransactionalDDL: true,
             canDesignTables: true, identityTypes: ["smallint", "integer", "bigint"],
             collatedTypes: ["text", "character", "bpchar", "name", "citext"],
             columnTypes: [

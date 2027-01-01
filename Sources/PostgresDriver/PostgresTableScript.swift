@@ -7,9 +7,9 @@ extension PostgresDriver {
     }
 
     /// The server cuts a longer name short, and only gives a notice of it.
-    public func statement(renaming table: CatalogObject, to name: String) throws -> String {
+    public func statement(renaming object: CatalogObject, to name: String) throws -> String {
         try checkLength(of: name)
-        return dialect.statement(renaming: table, to: name)
+        return dialect.statement(renaming: object, to: name)
     }
 
     public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {

@@ -974,6 +974,68 @@ extension PostgresConnection {
         return Self.script([definition] + [comment].compactMap { $0 })
     }
 
+    /// Writes nothing of its own. Code kept as a string goes on using the old name, so a routine that calls itself keeps that. The
+    /// server follows the names in a `BEGIN ATOMIC` body by itself.
+    func script(renaming object: CatalogObject, to name: String) async throws -> String? {
+        guard object.kind.isRoutine else { return nil }
+        return try await reading {
+            // As the tree reads them: the types in its arguments have their schemas.
+            let found = try self.withFullNames(find: {
+                try object.schema ?? self.rows("select pg_catalog.current_schema()").first?[0] ?? ""
+            }) { schema in
+                try self.rows(
+                    """
+                    select p.prosrc, n.nspname, array_to_json(p.proargnames), l.lanname
+                    from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+                    where n.nspname = \(Self.literal(schema)) and p.proname = \(Self.literal(object.name))
+                      \(object.signature.map { "and pg_get_function_identity_arguments(p.oid) = \(Self.literal($0))" } ?? "")
+                    """)
+            }
+            guard !found.isEmpty else { throw Self.missing(object) }
+            for row in found where ["sql", "plpgsql"].contains(row[3]) {
+                let arguments = try row[2].map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+                guard !Self.uses(row[0] ?? "", routine: object.name, schema: row[1] ?? "", arguments: arguments) else {
+                    throw DatabaseError(
+                        kind: .query, message: "Its code uses its own name, and would go on looking for \(object.name), which would be gone.")
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Whether code calls `routine`, or names one of its arguments with it, as `routine.argument`. Not what is in a string or a comment.
+    /// Another routine with the same name counts too: which one a call means is for the server to work out. A table or a `WITH` query of
+    /// the name, with a list of its columns, does not.
+    static func uses(_ code: String, routine: String, schema: String, arguments: [String]) -> Bool {
+        var units = Array(code.utf16)
+        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment].contains(token.kind) {
+            // A string is not a space: `a 'b' (` is no call of `a`.
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) { units[index] = token.kind == .comment ? 0x20 : 0x02 }
+        }
+        /// As it can be written: in quotes, or bare in any case where the server would make it this one.
+        func pattern(_ name: String) -> String {
+            let quoted = NSRegularExpression.escapedPattern(for: "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"")
+            guard name == name.lowercased() else { return quoted }
+            return "(?:\(quoted)|(?<![\\w$\"])(?i:\(NSRegularExpression.escapedPattern(for: name)))(?![\\w$\"]))"
+        }
+        let own = pattern(routine)
+        let bare = String(decoding: units, as: UTF16.self) as NSString
+        func matches(_ pattern: String, _ options: NSRegularExpression.Options = []) -> [NSRange] {
+            ((try? NSRegularExpression(pattern: pattern, options: options))?.matches(in: bare as String, range: NSRange(location: 0, length: bare.length)) ?? [])
+                .map(\.range)
+        }
+        let named = arguments.filter { !$0.isEmpty }.map(pattern)
+        if !named.isEmpty, !matches("(?<!\\.)\(own)\\s*\\.\\s*(?:\(named.joined(separator: "|")))").isEmpty { return true }
+        let called = "(?:\(pattern(schema))\\s*\\.\\s*|(?<!\\.)(?<!\\.\\s))\(own)\\s*\\("
+        // Where a table's columns are listed: `INSERT INTO t (a)`, `CREATE TABLE t (a int)`, `REFERENCES t (a)`, `AS t (a)`,
+        // `CREATE INDEX ON t (a)`, and `WITH t (a) AS (SELECT`. `FROM f(1) AS (a int)` is a call.
+        let tables = matches("\\b(?:into|table|exists|references|copy|analyze|as|index\\b[^;()]*\\bon)\\s+\(called)", .caseInsensitive)
+            + matches(
+                "\(called)[^()]*\\)\\s*as\\s*(?:(?:not\\s+)?materialized\\s*)?\\(\\s*(?:\\(|(?:select|with|insert|update|delete|merge|values|table)\\b)",
+                .caseInsensitive)
+        return matches(called).contains { call in !tables.contains { NSIntersectionRange($0, call).length == call.length } }
+    }
+
     static func commentLiteral(_ text: String) -> String {
         text.utf8.contains(UInt8(ascii: "\\")) ? literal(text) : "'" + text.escaping(["'": "''"]) + "'"
     }

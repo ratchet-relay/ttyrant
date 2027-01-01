@@ -262,7 +262,7 @@ private struct OneTableDriver: DatabaseDriver {
     /// A table's row has the same field.
     @Test func aTableIsRenamedInItsRow() async throws {
         var renamed: [String] = []
-        model.onRenameTable = { renamed.append("\($0) \($1 ?? "") \($2.schema ?? "").\($2.name) \($3)"); return true }
+        model.onRename = { renamed.append("\($0) \($1 ?? "") \($2.schema ?? "").\($2.name) \($3)"); return true }
         let row = try #require(model.rows.first { $0.id == "s/app/shop/Tables/orders" })
         model.beginRenaming(row, CatalogObject(kind: .table, schema: "shop", name: "orders"))
         func editor() -> NSTextView? { window.firstResponder as? NSTextView }

@@ -44,7 +44,7 @@ public struct SQLServerDriver: DatabaseDriver {
     public var dialect: SQLDialect { .sqlServer }
     public var capabilities: DriverCapabilities {
         DriverCapabilities(
-            replaceableKinds: [.view], hasTransactionalDDL: true, canDesignTables: true,
+            replaceableKinds: [.view], renamableKinds: [.table, .view, .function, .procedure], hasTransactionalDDL: true, canDesignTables: true,
             identityTypes: ["tinyint", "smallint", "int", "bigint", "decimal", "numeric"],
             collatedTypes: ["char", "varchar", "nchar", "nvarchar", "text", "ntext"],
             columnTypes: [
@@ -105,12 +105,13 @@ public struct SQLServerDriver: DatabaseDriver {
     /// The longest name there can be, in UTF-16 units.
     static let longestName = 128
 
-    /// `sp_rename` takes the new name as it is, and cuts one that is too long.
-    public func statement(renaming table: CatalogObject, to name: String) throws -> String {
+    /// `sp_rename` takes the new name as it is, and cuts one that is too long. It leaves the old one in the text of a
+    /// module: see `SQLServerConnection.script(renaming:to:)`.
+    public func statement(renaming object: CatalogObject, to name: String) throws -> String {
         guard name.utf16.count <= Self.longestName else {
             throw DatabaseError(kind: .query, message: "The name is too long: SQL Server takes \(Self.longestName) characters.")
         }
-        let old = SQLServerConnection.qualified(table.schema, table.name)
+        let old = SQLServerConnection.qualified(object.schema, object.name)
         return "EXEC sp_rename \(Self.quoted(old, prefix: "N")), \(Self.quoted(name, prefix: "N")), N'OBJECT'"
     }
 

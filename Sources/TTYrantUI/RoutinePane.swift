@@ -258,7 +258,8 @@ final class RoutineModel {
                     }
                     return try await $0.routine(routine)
                 }
-                guard let self else { return }
+                // Renamed meanwhile, it is read again.
+                guard let self, self.place.routine.name == place.routine.name else { return }
                 var notice = notice
                 // Said to be saved, but not here.
                 if notice == saved, driver?.capabilities.hasOverloads == true, read.sql == original.sql {
@@ -275,7 +276,7 @@ final class RoutineModel {
                 phase = .ready
                 self.notice = notice
             } catch {
-                guard let self else { return }
+                guard let self, self.place.routine.name == place.routine.name else { return }
                 if let notice {
                     isHalfApplied = false
                     isUnreadable = true
@@ -301,6 +302,22 @@ final class RoutineModel {
     /// Whether two names can be one. Where the case may not count, `prepare` asks the database.
     private func isSame(_ one: String, _ other: String) -> Bool {
         one == other || (driver?.dialect.bareNamesKeepCase == true && one.caseInsensitiveCompare(other) == .orderedSame)
+    }
+
+    /// It has another name now, and is read again under that one, by a tab
+    /// not looked at yet once it is. Edits made while the statement ran are
+    /// kept in view, but were made to what has the old name.
+    func routineWasRenamed(to name: String) {
+        let (wasEdited, wasRead) = (isEdited, phase != .waiting)
+        place.routine.name = name
+        if wasEdited {
+            notice = Notice(
+                text: "The \(kind) was renamed to “\(name)” during these changes. Copy them, and reload to go on with it.", isWarning: true)
+        } else if wasRead {
+            phase = .waiting
+            load()
+        }
+        onChange()
     }
 
     /// Back to what the database has, once the user agrees to lose the edits.

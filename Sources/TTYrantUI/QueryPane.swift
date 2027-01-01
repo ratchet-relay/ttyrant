@@ -2445,6 +2445,21 @@ final class QueryPane: NSObject, Pane {
         onTitleChange?()
     }
 
+    /// The view has another name now, and is read again under that one. Edits
+    /// made while the statement ran are kept: saving them reads it first.
+    func viewWasRenamed(to name: String) {
+        let wasEdited = isEdited
+        readingView?.cancel()
+        readingView = nil
+        viewTab?.name = name
+        // It has the old name.
+        viewTab?.definition = nil
+        if wasEdited { say("The view was renamed to “\(name)” during these changes.") } else { reloadView() }
+        showViewBar()
+        showTarget()
+        onTitleChange?()
+    }
+
     /// Reads the view again, or empties the tab of a new one.
     func reloadView() {
         guard let viewTab, readingView == nil, running == nil, viewSheet == nil else { return NSSound.beep() }
