@@ -77,25 +77,31 @@ struct DialogSQL: View {
         ScrollViewReader { scroll in
             ScrollView {
                 CodeText(sql: sql, dialect: dialect, mark: mark)
-                    .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(alignment: .topLeading) { end }
+                    .font(.system(.callout, design: .monospaced))
                     .padding(10)
-                    .id(0)
             }
             .onChange(of: mark) { _, mark in
-                if let mark { scroll.scrollTo(0, anchor: UnitPoint(x: 0, y: Self.depth(of: mark, in: sql))) }
+                guard mark != nil else { return }
+                // Once it is laid out where the mark is now.
+                Task { scroll.scrollTo(Self.end, anchor: .center) }
             }
         }
         .frame(height: height)
         .background(Color.part(.card), in: RoundedRectangle(cornerRadius: 6))
     }
 
-    /// How far down a place is, by its line: 0 in the first and 1 in the last.
-    static func depth(of mark: NSRange, in sql: String) -> Double {
-        let text = sql as NSString
-        func lines(_ end: Int) -> Int { text.substring(to: end).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count - 1 }
-        let last = lines(text.length)
-        return last == 0 ? 0 : Double(lines(mark.location)) / Double(last)
+    private static let end = "end of the mark"
+
+    /// What to scroll to: the last line of the text up to the end of the mark, which wraps as the text itself does.
+    private var end: some View {
+        Text(mark.map { (sql as NSString).substring(to: NSMaxRange($0)) } ?? "")
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hidden()
+            .overlay(alignment: .bottom) { Color.clear.frame(height: 14).id(Self.end) }
+            .accessibilityHidden(true)
     }
 }

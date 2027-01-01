@@ -30,7 +30,39 @@ import TTYrantKit
         #expect(String(shown.characters) == sql)
         #expect(shown.runs.filter { $0.underlineStyle != nil }.map { String(shown[$0.range].characters) } == ["nope"])
         #expect(shown.runs.filter { $0.backgroundColor != nil }.map { String(shown[$0.range].characters) }.joined() == "  nope\n")
-        #expect(DialogSQL.depth(of: mark, in: sql) == 0.5 && DialogSQL.depth(of: mark, in: "one line, nope") == 0)
+    }
+
+    /// Lines that wrap are higher than one, so the line's number does not say where it is.
+    @Test(arguments: [(long: 10, short: 30), (long: -10, short: 30), (long: 0, short: 30), (long: 1, short: 0), (long: 0, short: 0)])
+    func theMarkIsScrolledTo(long: Int, short: Int) async throws {
+        let wide = Array(repeating: "select " + String(repeating: "something, ", count: 30) + "x", count: abs(long)).joined(separator: "\n")
+        let narrow = Array(repeating: "select 1", count: short).joined(separator: "\n")
+        // Long lines before the mark, after it, none, and the mark in the only one.
+        let sql = short == 0 ? String(repeating: "something, ", count: long * 250) + "nope" : long < 0 ? "\(narrow)\nnope\n\(wide)" : "\(wide)\nnope\n\(narrow)"
+        let script = TableScript(statements: [sql], isAtomic: false)
+        let review = TableDesignReview(name: "x", place: "", isNew: false, script: script, warnings: [], dialect: dialect)
+        let before = String(script.sql[..<script.sql.range(of: "nope")!.upperBound])
+        review.perform = { $0(); throw DatabaseError(kind: .query, message: "Invalid", position: before.count - 3) }
+        let window = TableDesignReviewSheet.window(review)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.layoutIfNeeded()
+        func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+        let scroll = try #require(window.contentView.flatMap(find))
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        func height(_ text: String) -> CGFloat {
+            NSAttributedString(string: text, attributes: [.font: font]).boundingRect(
+                with: NSSize(width: scroll.contentSize.width - 20, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
+        }
+        let bottom = 10 + height(before)
+        func isShown() -> Bool {
+            window.layoutIfNeeded()
+            let visible = scroll.documentVisibleRect
+            return review.failure != nil && visible.minY <= bottom - height("x") && visible.maxY >= bottom
+        }
+        review.run()
+        await waitUntil(isShown)
+        #expect(isShown(), "\(scroll.documentVisibleRect), and the mark ends at \(bottom)")
     }
 
     @Test func aRefusedScriptIsMarkedUntilItRunsAgain() async {
