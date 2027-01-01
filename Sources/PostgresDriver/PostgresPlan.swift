@@ -745,12 +745,15 @@ enum PostgresPlan {
 
         /// How often a step that keeps its rows has to get them anew: each time
         /// that something it reads changes. The plan does not say so.
-        private func timesFilled(_ node: Node) -> Double {
-            guard node.runs > 1 else { return node.runs }
+        private func timesFilled(_ node: Node) -> Double { timesFilled(node, for: node, runs: node.runs) }
+
+        /// The same, where `reader` knows what changes and how often.
+        private func timesFilled(_ node: Node, for reader: Node, runs: Double) -> Double {
+            guard runs > 1 else { return runs }
             // A filter on groups is checked each time, and the groups are kept.
             let names = node.children.reduce(into: node.ownNamesRead(without: node.isHashed ? "Filter" : nil)) { $0.formUnion($1.namesRead) }
-            let changes = names.compactMap { node.changes[$0] } + node.changingValues.filter { node.reads($0.key) }.map(\.value)
-            return min(changes.max() ?? 1, node.runs)
+            let changes = names.compactMap { reader.changes[$0] } + reader.changingValues.filter { node.reads($0.key) }.map(\.value)
+            return min(changes.max() ?? 1, runs)
         }
 
         /// How often a `Memoize` has to get rows that it does not have. The
@@ -776,9 +779,10 @@ enum PostgresPlan {
             }
             subquery.rewinds = !users.contains { subquery.takes(from: $0, asSubquery: true) }
             if uses.contains(where: { $0?.isHashed == true }) {
-                // Its hash is made, and only looked into after that.
+                // Its hash is made, and only looked into after that. Each step
+                // makes its own, such as the scans of a table's partitions.
                 subquery.timesRead = subquery.runs
-                subquery.runs = timesFilled(subquery)
+                subquery.runs = users.reduce(0) { $0 + timesFilled(subquery, for: $1, runs: $1.runs) }
                 subquery.runsInside = subquery.runs
             } else {
                 // It is read each time, but made only when something changes.

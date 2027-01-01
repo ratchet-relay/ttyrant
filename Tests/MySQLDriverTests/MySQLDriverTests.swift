@@ -2585,7 +2585,15 @@ struct MySQLPlanTests {
             for sql in [
                 "select sum((select max(total) from o where o.customer = c.id)) m from c",
                 "select count(*) from c where (select max(total) from o where o.customer = c.id) > 5",
+                "select a, sum((select count(*) from o where o.customer = c.id)) from c group by a",
             ] { #expect(isRun(try await steps(sql).first { $0.table == "o" }, each), "\(sql)") }
+
+            // The table made for `not in` is kept, unless it depends on the row itself.
+            plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total not in (select d.id from d)) from c")
+            #expect(isRun(plan.first { $0.table == "d" }, 1...1) && (plan.first { $0.table == "d" }?.ownCost ?? 1) < 0.3)
+            #expect(isRun(plan.first { $0.table == "o" }, each))
+            plan = try await steps("select c.id, (select count(*) from o where o.customer = c.id and o.total not in (select d.id + 0 from d where d.c > c.a)) from c")
+            #expect((plan.first { $0.table == "d" }?.timesRun ?? 0) > 1000)
 
             // The table after a subquery's rows has its own cost only.
             plan = try await steps("select c.*, d.* from c join d on d.c = c.id where c.id in (select customer from o where total > 98)")

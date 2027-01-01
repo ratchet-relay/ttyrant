@@ -3080,6 +3080,8 @@ struct PostgresPlanTests {
             create table big (id int primary key, c int, v int, t text);
             insert into big select g, g % 1000, g % 977, case when g % 2000 = 0 then 'abc' || g else 'x' || g end from generate_series(1, 200000) g;
             create index big_c on big (c);
+            -- So that its sample is the whole table, and not another part of it in each run.
+            alter table big alter c set statistics 1000;
             create table ev (id int, v int) partition by hash (id);
             create table ev0 partition of ev for values with (modulus 3, remainder 0);
             create table ev1 partition of ev for values with (modulus 3, remainder 1);
@@ -3114,6 +3116,7 @@ struct PostgresPlanTests {
                 ("hashed in a subquery", "", "select c.id, (select count(*) from o where o.customer = c.id and o.product not in (select id from p2 where id % 7 = 1)) from c"),
                 ("hashed in a lateral", "", "select c.id, l.n from c, lateral (select count(*) n from o where o.customer = c.id and o.product not in (select id from p2 where id % 7 = 1)) l where c.a = 3"),
                 ("partitions sorted", "", "select id, (select count(*) from o where o.customer = ev.id) n from ev order by n"),
+                ("partitions hashed", "", "select * from ev where v not in (select id from p2)"),
                 ("union sorted", "", "select * from (select id, (select count(*) from o where o.customer = c.id) n from c union all select id, (select count(*) from o where o.customer = p.id) from p) x order by n"),
                 ("memoize beside others", "", "with w as materialized (select c, count(*) n from big group by c) select o.id, big.v, (select max(n) from w) from o join big on big.id = o.product where o.total < 50"),
                 ("sorted not in", "set work_mem = '64kB'", "select * from c where id + 10000000 not in (select id from p2 order by id)"),
@@ -3154,7 +3157,7 @@ struct PostgresPlanTests {
                         #expect(loops == 1 || runs >= 1000, "\(name): \(step.name) \(runs) of \(loops)")
                     } else {
                         // Here the server knows how many rows there are.
-                        let isExact = ["partitions sorted", "union sorted", "beside an aggregate", "wide rows", "bitmap filter"].contains(name)
+                        let isExact = ["partitions sorted", "partitions hashed", "union sorted", "beside an aggregate", "wide rows", "bitmap filter"].contains(name)
                         let slack = isExact ? 1.15 : 3.3
                         #expect((loops / slack...loops * slack).contains(runs), "\(name): \(step.name) \(runs) of \(loops)")
                     }

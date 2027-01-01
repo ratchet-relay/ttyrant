@@ -397,7 +397,10 @@ enum MySQLPlan {
             let read = Parts(members.filter { !$0.key.contains("subqueries") }.map { member in
                 var inner = around
                 if member.key == "materialized_from_subquery", let subquery = member.value.object {
-                    inner = Around(runs: runs(of: subquery, forRows: around.rowsBefore, in: around, isTable: true))
+                    // One for `in (select …)` is made once. It says that it depends on the query
+                    // around where that query does; one that does itself is not made a table.
+                    let isMadeOnce = node["table_name"]?.string == "<materialized_subquery>"
+                    inner = Around(runs: isMadeOnce ? 1 : runs(of: subquery, forRows: around.rowsBefore, in: around, isTable: true))
                 }
                 return parts(of: member.key, member.value, inner)
             })
@@ -406,7 +409,8 @@ enum MySQLPlan {
                 return each.flatMap { value -> [QueryPlan.Step] in
                     guard let subquery = value.object else { return [] }
                     // It runs for each group, and the plan does not say how many there are.
-                    let isForGroups = isGrouping && member.key != "group_by_subqueries"
+                    // One inside an aggregate runs for each row.
+                    let isForGroups = isGrouping && member.key != "group_by_subqueries" && !isAggregated(subquery)
                     let rows = isForGroups ? nil : ofResult(member.key, subquery, around) ?? rows(testedBy: node, read, around)
                     return parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
                 }
@@ -420,9 +424,14 @@ enum MySQLPlan {
         /// where it is for each row read.
         private func ofResult(_ key: String, _ subquery: PlanJSON.Object, _ around: Around) -> Double? {
             guard ["select_list_subqueries", "having_subqueries", "order_by_subqueries"].contains(key), let selects, let select = around.select,
-                selects.givesOneRow.contains(select), !MySQLPlan.selects(in: .object(subquery)).contains(where: selects.aggregated.contains)
+                selects.givesOneRow.contains(select), !isAggregated(subquery)
             else { return nil }
             return around.runs
+        }
+
+        private func isAggregated(_ subquery: PlanJSON.Object) -> Bool {
+            guard let selects else { return false }
+            return MySQLPlan.selects(in: .object(subquery)).contains(where: selects.aggregated.contains)
         }
 
         /// How often a subquery runs in all. One that depends on a row of the
