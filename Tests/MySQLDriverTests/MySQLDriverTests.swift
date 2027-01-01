@@ -2428,9 +2428,14 @@ struct MySQLPlanTests {
         try await connection.run(sql, rowLimit: 1).last?.rows.first?.first ?? nil
     }
 
+    /// The server guesses a table's rows from 20 pages picked at random, and
+    /// can be off by several times. `orders` has it read more than there are.
     private let orders = [
         "create table digits (d int)", "insert into digits values (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)",
-        "create table orders (id int primary key, customer int, email varchar(50), key orders_customer (customer), key orders_email (email))",
+        """
+        create table orders (id int primary key, customer int, email varchar(50), key orders_customer (customer), key orders_email (email))
+            stats_sample_pages = 1000
+        """,
         """
         insert into orders select n, n % 500, concat('u', n) from
             (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 n from digits a, digits b, digits c, digits e) numbers
@@ -2761,9 +2766,9 @@ struct MySQLPlanTests {
                 try await looker.statistics(of: CatalogObject(kind: kind, name: name))
             }
             let counted = try await statistics("orders")
-            // The server counts a few pages picked at random.
             let before = try #require(counted.rowCount)
-            #expect((5000...20000).contains(before) && (counted.bytes ?? 0) > 500_000)
+            #expect((5000...20000).contains(before))
+            #expect((counted.bytes ?? 0) > 500_000)
             #expect(try await statistics("seen", .view) == TableStatistics())
             // Read before it grew, and not from what the server kept then.
             _ = try await writer.run("select TABLE_ROWS from information_schema.TABLES where TABLE_NAME = 'orders'", rowLimit: 9)
@@ -2794,7 +2799,9 @@ struct MySQLPlanTests {
             let (bare, old, bought) = (list.rows[0].values, list.rows[2].values, list.rows[3].values)
             #expect(bare[0] == "InnoDB" && bare[1] == "0" && bare[5] == "utf8mb4_bin" && bare[6] == "40")
             #expect(old[0] == "MyISAM")
-            #expect((5000...20000).contains(Int(bought[1] ?? "") ?? 0) && (Int(bought[2] ?? "") ?? 0) > 500_000)
+            let (rows, bytes) = (Int(bought[1] ?? "") ?? 0, Int(bought[2] ?? "") ?? 0)
+            #expect((5000...20000).contains(rows))
+            #expect(bytes > 500_000)
             #expect(list.rows.allSatisfy { $0.values[7]?.contains(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/) == true })
         }
     }
