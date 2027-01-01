@@ -27,6 +27,7 @@ final class TableMaintenanceModel {
     /// Where the table is, such as `In app.public on Production`.
     let place: String
     let sql: String
+    let dialect: SQLDialect
     private(set) var phase = Phase.connecting
     private(set) var messages: [ServerMessage] = []
     private(set) var failure: String?
@@ -45,6 +46,7 @@ final class TableMaintenanceModel {
         self.maintenance = maintenance
         self.table = table
         self.place = place
+        self.dialect = dialect
         sql = maintenance.sql(QueryText.qualified(table.name, schema: table.schema, in: dialect))
     }
 
@@ -54,6 +56,9 @@ final class TableMaintenanceModel {
     }
     var isOver: Bool { [.succeeded, .warned, .denied, .failed].contains(phase) }
     /// The statement and all the server said to it.
+    var coloredReport: AttributedString {
+        CodeText.colored(report, SQLSyntax(dialect: dialect).read(sql), ChromeColors.shared.code)
+    }
     var report: String {
         ([sql] + messages.map(\.text) + [failure].compactMap { $0 }).joined(separator: "\n\n")
     }
@@ -137,7 +142,8 @@ struct TableMaintenanceSheet: View {
             }
 
             ScrollView {
-                Text(verbatim: model.report)
+                Text(model.coloredReport)
+                    .foregroundStyle(Color.part(.text))
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

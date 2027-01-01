@@ -605,6 +605,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
 
+    /// Asks for a file and puts its text in the active query tab.
+    func openFileInActiveQuery() {
+        guard let pane = activePane as? QueryPane, pane.opensFiles else { return NSSound.beep() }
+        guard let url = queryPrompts.chooseFile() else { return }
+        pane.open(url, queryPrompts)
+    }
+
     /// Shows the plan of the active query tab's statement.
     func explainActiveQuery() {
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }
@@ -731,6 +738,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 && tab.database == database
         }
         return found.map { reveal($0.key) } ?? false
+    }
+
+    /// Runs the query of a view's tab in a query tab: the one it last ran in, in whatever window, unless that was closed or is
+    /// now the user's own.
+    private func run(view pane: QueryPane, _ query: String, explains: Bool) {
+        if let shown = pane.viewRunTab, shown.canRunAgain(for: pane),
+            (app?.allWindows(first: self) ?? [self]).contains(where: { $0.reveal(shown) }) {
+            return shown.run(query, of: pane, explains: explains)
+        }
+        guard let settings = pane.settingsForAnotherTab else { return NSSound.beep() }
+        let shown = openQueryTab(settings)
+        pane.viewRunTab = shown
+        shown.run(query, of: pane, explains: explains)
+    }
+
+    /// Brings a pane forward, if it is in this window.
+    private func reveal(_ pane: QueryPane) -> Bool {
+        panes.first { $0.value === pane }.map { reveal($0.key) } ?? false
     }
 
     private func open(_ tab: ViewTab, text: String?, on connection: String) {
@@ -984,6 +1009,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         pane.onClose = { [weak self] in self?.remove(id) }
         if let query = pane as? QueryPane {
             query.onStatusChange = { [weak self] in self?.showCommandStatus() }
+            query.onRunView = { [weak self, weak query] in
+                if let query { self?.run(view: query, $0, explains: $1) }
+            }
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
             query.onNeedsNames = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: $2) }
         }

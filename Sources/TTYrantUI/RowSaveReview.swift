@@ -17,6 +17,7 @@ final class RowSaveReview {
 
     let place: String
     let script: RowScript
+    let dialect: SQLDialect?
     /// The tab has a transaction open, which the changes become part of. A
     /// save that fails can end it: the next one is then for good.
     private(set) var isInTransaction: Bool
@@ -31,9 +32,10 @@ final class RowSaveReview {
     @ObservationIgnored var onFailed: (RowSaveError) -> Void = { _ in }
     @ObservationIgnored var onClose: () -> Void = {}
 
-    init(place: String, script: RowScript, isInTransaction: Bool) {
+    init(place: String, script: RowScript, isInTransaction: Bool, dialect: SQLDialect?) {
         self.place = place
         self.script = script
+        self.dialect = dialect
         self.isInTransaction = isInTransaction
     }
 
@@ -113,9 +115,15 @@ struct RowSaveSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(model.script.statements.enumerated()), id: \.offset) { _, statement in
-                        Text(statement.sql + ";")
-                            .foregroundStyle(statement.change == model.failed ? Color.part(.failure) : Color.part(.text))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Group {
+                            // The one that failed is all in red, to be found among many.
+                            if statement.change == model.failed {
+                                Text(statement.sql + ";").foregroundStyle(Color.part(.failure))
+                            } else {
+                                CodeText(sql: statement.sql + ";", dialect: model.dialect)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .font(.system(.callout, design: .monospaced))

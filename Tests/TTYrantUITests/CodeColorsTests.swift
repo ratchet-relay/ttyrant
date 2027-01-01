@@ -53,6 +53,18 @@ import TTYrantKit
         #expect(editor.string.hex == appearance.ansiHexes[2] && editor.typeName.hex == appearance.ansiHexes[14])
     }
 
+    /// Some themes have comments as dark as the panel. A dialog hides nothing of what will run.
+    @Test(arguments: [true, false]) func codeThatWillRunIsNeverHardToSee(isDark: Bool) throws {
+        for theme in Theme.builtIns {
+            let colors = appearance(theme, isDark: isDark).colors
+            let (panel, code) = (colors.background(of: .panel), CodeColors(colors, on: .panel, contrast: 4.5))
+            for kind in CodeToken.Kind.allCases {
+                let rgb = try #require(NSColor(code.color(kind)).hex.flatMap(RGB.init(hex:)))
+                #expect(rgb.contrast(with: panel) >= 4.5, "\(theme.name) \(kind) \(rgb.hex)")
+            }
+        }
+    }
+
     /// A theme's own colors stay as they are where they belong.
     @Test(arguments: [true, false]) func codeKeepsTheThemesColorsOnPanelsLikeTheTerminal(isDark: Bool) {
         for theme in Theme.builtIns {

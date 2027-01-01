@@ -41,7 +41,8 @@ final class AgentSearchSource: SearchSource {
             let git = store.git[agent.paneID]
             var titles = store.pulls.mapValues(\.title)
             if let pull = git?.pull { titles[pull.url] = pull.title }
-            let record = SessionRecord(agent, branch: git?.branchName, titles: titles.filter { !$0.value.isEmpty })
+            let record = SessionRecord(
+                agent, branch: git?.branchName, branchPull: git?.pull?.url, titles: titles.filter { !$0.value.isEmpty })
             let place = git?.branch ?? agent.directory.map { TerminalWindowController.fromHome($0) }
             return Entry(
                 pane: agent.paneID, record: record,

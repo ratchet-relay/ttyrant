@@ -61,14 +61,12 @@ final class ConnectionsPanelModel: HistoryPanel {
     }
 
     /// What New offers in a folder: tables where the driver can design
-    /// them, else what it has a statement for, and nothing in a system schema.
-    func creatable(
-        in folder: CatalogFolder, database: String? = nil, schema: String?, on id: String
-    ) -> [CatalogObject.Kind] {
-        guard let driver = driver(of: id), schema.map(driver.isSystemSchema) != true else { return [] }
+    /// them, else what it has a statement for, and nothing in a schema or a
+    /// database that is the server's own.
+    func creatable(in folder: CatalogFolder, database: String?, schema: String?, on id: String) -> [CatalogObject.Kind] {
+        guard let driver = driver(of: id), canChangeTables(database: database, schema: schema, on: id) else { return [] }
         return folder.kinds.filter {
-            if $0 == .table, driver.capabilities.canDesignTables { return database.map(driver.isSystemDatabase) != true }
-            return driver.template(creating: $0, named: "x") != nil
+            ($0 == .table && driver.capabilities.canDesignTables) || driver.template(creating: $0, named: "x") != nil
         }
     }
 
@@ -106,8 +104,8 @@ final class ConnectionsPanelModel: HistoryPanel {
             && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
-    /// Whether Truncate, Drop and Refresh Data are offered, on functions too: not in a schema or a database
-    /// that is the server's own.
+    /// Whether New, Truncate, Drop and Refresh Data are offered, on functions too: not in a schema or a
+    /// database that is the server's own.
     func canChangeTables(database: String?, schema: String?, on id: String) -> Bool {
         guard let driver = driver(of: id) else { return false }
         return database.map(driver.isSystemDatabase) != true && schema.map(driver.isSystemSchema) != true

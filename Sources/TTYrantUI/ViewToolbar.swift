@@ -11,7 +11,7 @@ struct ViewToolbarHead: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            SaveButton(help: name == nil ? "Name the view, then save it (⌘S)" : "Show what changed, then save it (⌘S)", action: save)
+            SaveButton(help: name == nil ? "Name the view, then save it (⌘S)" : "Show the SQL, then run it (⌘S)", action: save)
                 .disabled(!canSave)
             Divider().frame(height: 18).padding(.horizontal, 4)
             if let name {

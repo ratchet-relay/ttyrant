@@ -146,30 +146,66 @@ final class QueryPane: NSObject, Pane {
     private var shownCap = RowCap(count: Appearance.defaultDatabaseRowLimit, reason: .query)
 
     /// The saved query it is, or nil for a tab never saved.
-    private(set) var file: SavedQuery?
+    private(set) var file: SavedQuery? { didSet { knownEdited = nil } }
+    /// The file from elsewhere on the disk that it has open instead, if any.
+    private(set) var openedFile: SQLFile? { didSet { knownEdited = nil } }
+    private var hasFile: Bool { file != nil || openedFile != nil }
+    /// What a file must not be larger than to be opened, from the settings.
+    private var maxFileMegabytes = Appearance.defaultDatabaseMaxFileMegabytes
     /// The view whose query it holds, made or still to be made, or nil for
     /// a tab of any other query.
     private(set) var viewTab: ViewTab?
     private var viewSheet: DialogSheet?
+    /// Run or Explain in a view's tab: its query, and whether it is only explained. The rows and the plan have a tab of their own.
+    var onRunView: ((_ query: String, _ explains: Bool) -> Void)?
+    /// In a view's tab: the one its query last ran in.
+    weak var viewRunTab: QueryPane?
+    /// In that tab: what was put there to run.
+    private var viewRun: ViewRun?
+    /// In a view's tab: what saving would change, under the editor. A new view has nothing to compare with.
+    private var viewChanges: NSHostingView<DefinitionChanges>?
+    private var appearance = Appearance()
 
     /// The text there is nothing to save of: what the file has, or what the
     /// app put in a new tab. Nil when the file is gone or the text is all the
     /// user's.
-    private var unedited: String?
+    private var unedited: String? { didSet { knownEdited = nil } }
     /// The state the title was last told with.
     private var wasEdited = false
 
     /// Closing the tab would lose text: it differs from its file's, or was
     /// typed into a tab never saved.
     var isEdited: Bool {
-        if file == nil, editor.string.allSatisfy(\.isWhitespace) { return false }
-        return editor.string != unedited
+        if let knownEdited, knownEdited.version == editor.version { return knownEdited.isEdited }
+        let isEdited = findWhetherEdited()
+        knownEdited = (editor.version, isEdited)
+        return isEdited
     }
+    /// The answer for one version of the text. It is asked for all the time,
+    /// by every title and every save of the state, and a text can be long.
+    private var knownEdited: (version: Int, isEdited: Bool)?
+
+    private func findWhetherEdited() -> Bool {
+        if !hasFile, editor.string.allSatisfy(\.isWhitespace) { return false }
+        guard let unedited, let storage = editor.textStorage, storage.length == unedited.utf16.count else { return true }
+        return !storage.mutableString.isEqual(to: unedited)
+    }
+
+    /// The text as the state saves it: the same string until it changes, as
+    /// comparing one with itself takes no time however long it is.
+    private var textToSave: String {
+        if let savedText, savedText.version == editor.version { return savedText.text }
+        var text = editor.string
+        text.makeContiguousUTF8()
+        savedText = (editor.version, text)
+        return text
+    }
+    private var savedText: (version: Int, text: String)?
 
     /// What the tab runs on, its title until it has a file.
     private var source = "Query"
     /// The file's name, with a dot before it while there are changes to save.
-    var title: String { (viewTab?.title ?? file?.name).map { (isEdited ? "• " : "") + $0 } ?? source }
+    var title: String { (viewTab?.title ?? file?.name ?? openedFile?.name).map { (isEdited ? "• " : "") + $0 } ?? source }
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
     /// What the window's status bar says of the tab is something else now.
@@ -238,6 +274,8 @@ final class QueryPane: NSObject, Pane {
     private var hasPlacedDivider = false
     private var bar: RowView?
     private var bottomRow: RowView?
+    private var barStrip: ToolbarStrip?
+    private var footerStrip: ToolbarStrip?
     private var resultsStack: StackedView?
 
     var view: NSView { padded }
@@ -298,10 +336,25 @@ final class QueryPane: NSObject, Pane {
         return SavedQuery(connection: connection, database: database, name: name)
     }
 
+    private static func settings(for file: SQLFile) -> [String: String] {
+        var settings = ["openedPath": file.url.path, "openedEncoding": file.encoding.rawValue]
+        settings["openedDigest"] = file.digest
+        return settings
+    }
+
+    private static func openedFile(in settings: [String: String]) -> SQLFile? {
+        guard let path = settings["openedPath"] else { return nil }
+        // Without being told what it is, `URL` looks at the disk, which may not answer.
+        return SQLFile(
+            url: URL(fileURLWithPath: path, isDirectory: false), encoding: settings["openedEncoding"].flatMap(SQLFile.Encoding.init) ?? .utf8,
+            digest: settings["openedDigest"])
+    }
+
     var savedSettings: [String: String]? {
         var settings = connectionToSave
-        settings["text"] = editor.string
+        settings["text"] = textToSave
         if let file { settings.merge(Self.settings(for: file)) { $1 } }
+        if let openedFile { settings.merge(Self.settings(for: openedFile)) { $1 } }
         if unedited != nil, !isEdited { settings[Self.uneditedKey] = "true" }
         if let viewTab { settings.merge(viewTab.settings(unedited: unedited)) { $1 } }
         return settings
@@ -376,11 +429,18 @@ final class QueryPane: NSObject, Pane {
             unedited = try? connections?.queries.text(of: file)
             // With nothing of its own to lose, it shows the file as it is now.
             if isUnedited, let unedited { editor.string = unedited }
+        } else if let opened = Self.openedFile(in: settings) {
+            openedFile = opened
+            // Until the file is read, what it had when the tab was saved.
+            if isUnedited { unedited = editor.string }
         } else if isUnedited {
             unedited = editor.string
         }
         if let (tab, text) = ViewTab.read(settings) { (viewTab, unedited) = (tab, text) }
+        if let openedFile { readAgain(openedFile, isUnedited: isUnedited, megabytes: appearance.databaseMaxFileMegabytes) }
+        knownEdited = nil
         wasEdited = isEdited
+        if viewTab != nil { arrangeForView() }
         showViewBar()
         editor.onEdit = { [weak self] in
             self?.editedStateMayHaveChanged()
@@ -404,7 +464,7 @@ final class QueryPane: NSObject, Pane {
     private func sayHint(_ driver: any DatabaseDriver) {
         guard hasPlace else { return say(Self.choosing) }
         if viewTab != nil {
-            return say("Write only the view's query. ⌘↩ runs it and shows its rows, and changes no view. ⌘S saves the view.")
+            return say("Write only the view's query. ⌘↩ runs it in a query tab, and changes no view. ⌘S saves the view.")
         }
         say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query \(driver.dialect.limitsWithTop ? "has a TOP" : "ends in a LIMIT").")
     }
@@ -418,14 +478,21 @@ final class QueryPane: NSObject, Pane {
     func viewDidAttach() {
         // Before the guard: at launch the view has no height yet.
         checkPlace()
-        guard !hasPlacedDivider, split.bounds.height > 0 else { return }
+        placeDivider()
+    }
+
+    private func placeDivider() {
+        guard !hasPlacedDivider, split.subviews.count > 1, split.bounds.height > 0 else { return }
         hasPlacedDivider = true
-        split.setPosition((split.bounds.height * 0.4).rounded(), ofDividerAt: 0)
+        // A definition has more of the height than its changes, as a function's.
+        split.setPosition((split.bounds.height * (viewTab == nil ? 0.4 : 0.62)).rounded(), ofDividerAt: 0)
     }
 
     func apply(_ appearance: Appearance) {
+        self.appearance = appearance
         rowLimit = appearance.databaseRowLimit
         maxRows = appearance.databaseMaxRows
+        maxFileMegabytes = appearance.databaseMaxFileMegabytes
         showsSystemSchemas = appearance.connectionsShowSystemSchemas
         for picker in pickers { picker.font = appearance.appFont }
         let assistance = EditorAssistance(appearance)
@@ -446,6 +513,7 @@ final class QueryPane: NSObject, Pane {
         footer.apply(font: appearance.appFont, text: text.withAlphaComponent(0.7))
         connectionField.font = appearance.font
         showTarget()
+        showViewChanges()
     }
 
     func terminate() {
@@ -531,6 +599,7 @@ final class QueryPane: NSObject, Pane {
             say(Self.choosing)
             return NSSound.beep()
         }
+        if viewTab != nil { return runView(explains: false) }
         followConnectionLine()
         guard let driver, let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing ran"), mayDiscardRows()
         else { return }
@@ -539,6 +608,42 @@ final class QueryPane: NSObject, Pane {
             await self?.run(sql, after: before, on: driver)
         }
         showRunning(true)
+    }
+
+    /// Hands the view's query on, as it is in the editor, to be run in a tab of its own.
+    private func runView(explains: Bool) {
+        guard let driver, readingView == nil else { return NSSound.beep() }
+        do {
+            let query = try QueryText.viewQuery(editor.string, dialect: driver.dialect)
+            sayHint(driver)
+            onRunView?(query, explains)
+        } catch {
+            refuse(ConnectionStore.describe(error))
+            NSSound.beep()
+        }
+    }
+
+    /// What a view's tab gave this one to run, and where.
+    private struct ViewRun {
+        let text: String
+        let target: QueryTarget
+        let schema: String?
+    }
+
+    /// Whether a view's query can run here again: nothing of the user's is in the way, and it is still where the view's tab is.
+    func canRunAgain(for view: QueryPane) -> Bool {
+        guard let viewRun else { return false }
+        return !isBusy && file == nil && tablesWithUnsavedRows.isEmpty && editor.string == viewRun.text && viewRun.target == view.target
+            && target == viewRun.target
+    }
+
+    /// Runs a view's query, or explains it. The text is the app's until it is edited.
+    func run(_ query: String, of view: QueryPane, explains: Bool) {
+        unedited = query
+        editor.rewrite(as: query)
+        editedStateMayHaveChanged()
+        viewRun = ViewRun(text: query, target: view.target, schema: view.viewTab?.schema)
+        if explains { explainStatement(all: true) } else { runAll() }
     }
 
     /// The selection, or the statement at the cursor when there is none, and
@@ -586,16 +691,19 @@ final class QueryPane: NSObject, Pane {
 
     /// Shows how the server would run the selection, or the statement at the
     /// cursor when there is none, without running it.
-    @objc func explain() {
+    @objc func explain() { explainStatement(all: false) }
+
+    private func explainStatement(all: Bool) {
         guard running == nil else { return NSSound.beep() }
         guard hasPlace else {
             say(Self.choosing)
             return NSSound.beep()
         }
+        if viewTab != nil { return runView(explains: true) }
         // The driver of what the connection line says now, without making
         // the tab follow it: that would close a session Explain does not need.
         guard let driver = lineDriver(),
-            let (sql, before) = chosenStatement(all: false, on: driver, unclear: "Nothing to explain"),
+            let (sql, before) = chosenStatement(all: all, on: driver, unclear: "Nothing to explain"),
             mayDiscardRows()
         else { return }
         isPlanning = true
@@ -960,8 +1068,6 @@ final class QueryPane: NSObject, Pane {
     /// the tab runs on from then on. Nil is not known, and changes nothing.
     private func follow(database now: String?, schema current: String?, _ driver: any DatabaseDriver) {
         if driver.databaseField != nil, let now, now != sessionDatabase {
-            // As `clearChoices` has it.
-            if let before = sessionDatabase ?? database, before != now, viewTab?.name == nil { viewTab?.schema = nil }
             sessionDatabase = now
             database = now
             forgetNames()
@@ -1367,7 +1473,7 @@ final class QueryPane: NSObject, Pane {
     private func review(
         _ script: RowScript, _ isInTransaction: Bool, _ place: String, _ rows: [Int], on driver: any DatabaseDriver, _ window: NSWindow
     ) {
-        let review = RowSaveReview(place: place, script: script, isInTransaction: isInTransaction)
+        let review = RowSaveReview(place: place, script: script, isInTransaction: isInTransaction, dialect: driver.dialect)
         review.perform = { [weak self] in
             guard let self else { throw CancellationError() }
             return try await save(script, on: driver)
@@ -1514,10 +1620,10 @@ final class QueryPane: NSObject, Pane {
         show(viewSchemaNotice + QueryText.footer(result, cap: shownCap, elapsed: elapsed, messages: said), leadsToMessages: true)
     }
 
-    /// Where the view would find other tables than the run did.
+    /// Where a view would find other tables than the run of its query did.
     private var viewSchemaNotice: [QueryText.Part] {
-        guard let viewTab, let driver,
-            let warning = ViewTab.schemaWarning(viewTab.schema, session: sessionSchema, driver)
+        guard let viewRun, editor.string == viewRun.text, let driver,
+            let warning = ViewTab.schemaWarning(viewRun.schema, session: sessionSchema, driver)
         else { return [] }
         return [.init(kind: .notice, text: warning)]
     }
@@ -1961,6 +2067,8 @@ final class QueryPane: NSObject, Pane {
             pane.sql.dialect = pane.driver?.dialect
             if pane.driver == nil { pane.whyNotConnected = "Unavailable" }
             pane.onTitleChange?()
+            // A view's tab runs nothing that would tell it.
+            if pane.viewTab != nil { pane.readSchemas() }
         }
     }
 
@@ -2053,22 +2161,94 @@ final class QueryPane: NSObject, Pane {
         showViewBar()
         guard isEdited != wasEdited else { return }
         wasEdited = isEdited
-        if file != nil || viewTab != nil { onTitleChange?() }
+        if hasFile || viewTab != nil { onTitleChange?() }
+    }
+
+    /// Whether a file can be opened in it: not in the editor of a view.
+    var opensFiles: Bool { viewTab == nil }
+
+    /// Puts a file's text in the tab, in place of what it has, and runs none
+    /// of it. The tab is that file from then on. A file that cannot be read
+    /// changes nothing, and neither does calling it off when asked about
+    /// unsaved text. False then.
+    @discardableResult
+    func open(_ url: URL, _ prompts: QueryPrompts) -> Bool {
+        guard opensFiles else { return false }
+        do {
+            var (opened, text) = try SQLFile.read(url, megabytes: maxFileMegabytes)
+            if isEdited {
+                guard offerToSaveText(prompts) else { return false }
+                // That may have been saved to this same file.
+                (opened, text) = try SQLFile.read(url, megabytes: maxFileMegabytes)
+            }
+            show(text, of: opened)
+            return true
+        } catch {
+            prompts.failed("“\(url.lastPathComponent)” could not be opened.", error.localizedDescription)
+            return false
+        }
+    }
+
+    /// The read of a restored tab's file, for tests to wait on.
+    private(set) var readingFile: Task<Void, Never>?
+
+    /// Reads the file of a restored tab, on a thread of its own: every tab
+    /// is made while the app launches, and a mount that stopped answering
+    /// would hold all of it. Nothing is taken from the file once the tab has
+    /// other text or another file.
+    private func readAgain(_ opened: SQLFile, isUnedited: Bool, megabytes: Int) {
+        let version = editor.version
+        readingFile = Task { [weak self] in
+            let read = await withCheckedContinuation { done in
+                Thread.detachNewThread { done.resume(returning: try? SQLFile.read(opened.url, megabytes: megabytes)) }
+            }
+            guard let self, editor.version == version, openedFile == opened else { return }
+            // By the digests: two texts with accents written in different ways count as the same.
+            if let read, isUnedited, read.file.digest != opened.digest {
+                show(read.text, of: read.file)
+            } else if let read, isUnedited || read.file.digest == opened.digest {
+                (openedFile, unedited) = read
+            } else if isUnedited {
+                // Gone, or too large now: the text here is all there is.
+                unedited = nil
+            }
+            // With edits and another file than it was, it still knows the
+            // old one, so that saving asks.
+            editedStateMayHaveChanged()
+        }
+    }
+
+    private func show(_ text: String, of opened: SQLFile) {
+        clearErrorMark()
+        editor.closeCompletions()
+        editor.string = text
+        // What was typed before is at places this text does not have.
+        editor.undoManager?.removeAllActions()
+        editor.setSelectedRange(NSRange())
+        editor.scrollRangeToVisible(NSRange())
+        messages.forgetPlaces()
+        (file, openedFile, unedited) = (nil, opened, text)
+        wasEdited = false
+        onTitleChange?()
     }
 
     /// Saves to the tab's file, or asks for one when it has none. False when
     /// it was not saved.
     @discardableResult
     func save(_ prompts: QueryPrompts) -> Bool {
+        if let openedFile { return write(to: openedFile, prompts) }
         guard let file, let queries = connections?.queries else { return saveAs(prompts) }
         // Something else wrote the file since this tab read it.
         if queries.exists(file), (try? queries.text(of: file)) != unedited || unedited == nil {
-            guard prompts.replace(
-                "“\(file.name)” has changed since this tab read it.",
-                "Saving replaces what is in the file with what is in this tab.")
-            else { return false }
+            guard mayReplaceChanged(file.name, prompts) else { return false }
         }
         return write(to: file, prompts)
+    }
+
+    private func mayReplaceChanged(_ name: String, _ prompts: QueryPrompts) -> Bool {
+        prompts.replace(
+            "“\(name)” has changed since this tab read it.",
+            "Saving replaces what is in the file with what is in this tab.")
     }
 
     /// Asks for a name and saves there; the tab is that query from then on.
@@ -2091,7 +2271,11 @@ final class QueryPane: NSObject, Pane {
         if !unsavedRows.isEmpty, !prompts.discardRows(Self.discarding(unsavedRows), Self.fate(of: unsavedRows)) { return false }
         guard isEdited else { return true }
         if let viewTab { return prompts.discardDesign(viewTab.title) }
-        return switch prompts.closing(file?.name ?? title, file != nil) {
+        return offerToSaveText(prompts)
+    }
+
+    private func offerToSaveText(_ prompts: QueryPrompts) -> Bool {
+        switch prompts.closing(file?.name ?? openedFile?.name ?? title, hasFile) {
         case .save: save(prompts)
         case .saveAs: saveAs(prompts)
         case .dontSave: true
@@ -2101,8 +2285,7 @@ final class QueryPane: NSObject, Pane {
 
     var isSavingView: Bool { viewSheet != nil }
 
-    /// Asks for a new view's name, or shows what changed in one there is, and
-    /// saves it once the user says so.
+    /// Shows the statement, and asks for a new view's name, and saves it once the user says so.
     func saveView() {
         guard let viewTab, let savedConnectionID, let connections, let driver, let window = view.window,
             window.attachedSheet == nil, isEdited, readingView == nil
@@ -2120,7 +2303,7 @@ final class QueryPane: NSObject, Pane {
             database: isNew ? (driver.databaseField == nil ? nil : knownDatabase) : viewTab.database,
             schema: isNew ? schema ?? (driver.capabilities.canSetSchema ? nil : viewTab.schema) ?? sessionSchema : viewTab.schema,
             query: query, text: editor.string,
-            savedText: unedited ?? "", driver: driver, store: connections)
+            driver: driver, store: connections)
         viewSheet = DialogSheet.show(
             ViewSaveSheet(model: model), titled: isNew ? "New View" : "Save View", on: window)
         model.onClose = { [weak self] in
@@ -2210,16 +2393,44 @@ final class QueryPane: NSObject, Pane {
                 reload: { [weak self] in self?.reloadView() })
         }
         bar?.needsLayout = true
+        showViewChanges()
+    }
+
+    /// A view's tab has no results: only the editor, what saving would change, and the line under both.
+    private func arrangeForView() {
+        guard let barStrip, let footerStrip else { return }
+        for part in split.subviews.dropFirst() { part.removeFromSuperview() }
+        let content = StackedView(top: StackedView(top: barStrip, bottom: nil, gap: 0, rest: split), bottom: footerStrip, gap: 0)
+        resultsStack = content
+        padded.content = content
+    }
+
+    /// What saving would change, as it is typed. Nothing for a view that is not made yet.
+    private func showViewChanges() {
+        guard viewTab?.name != nil else { return }
+        let colors = EditorColors(appearance)
+        let changes = DefinitionChanges(
+            original: unedited ?? "", text: editor.string, dialect: driver?.dialect, font: appearance.appFont, codeFont: appearance.font,
+            textColor: colors.text, background: appearance.backgroundColor, sqlColors: colors)
+        if let viewChanges { return viewChanges.rootView = changes }
+        let view = NSHostingView(rootView: changes)
+        // The divider says how large it is, not what is in it.
+        view.sizingOptions = []
+        viewChanges = view
+        split.addSubview(view)
+        split.adjustSubviews()
+        placeDivider()
     }
 
     /// Where Save As starts: beside the tab's file, else with the database it
     /// runs on, as far as that is known.
     private func destination(_ connections: ConnectionStore) -> QueryPrompts.Destination {
         if let file { return .init(connection: file.connection, database: file.database, name: file.name) }
+        let name = openedFile?.url.deletingPathExtension().lastPathComponent ?? ""
         guard let id = savedConnectionID, connections.saved.connection(id) != nil else {
-            return .init(connection: nil, database: nil, name: "")
+            return .init(connection: nil, database: nil, name: name)
         }
-        return .init(connection: id, database: database ?? connectedDatabase ?? connections.ownDatabase(of: id), name: "")
+        return .init(connection: id, database: database ?? connectedDatabase ?? connections.ownDatabase(of: id), name: name)
     }
 
     private func write(to query: SavedQuery, _ prompts: QueryPrompts) -> Bool {
@@ -2233,7 +2444,24 @@ final class QueryPane: NSObject, Pane {
             prompts.failed("“\(query.name)” could not be saved.", error.localizedDescription)
             return false
         }
-        file = query
+        (file, openedFile) = (query, nil)
+        unedited = text
+        wasEdited = false
+        onTitleChange?()
+        return true
+    }
+
+    /// Writes the file it has open, asking first when something else wrote
+    /// it since this tab read it.
+    private func write(to opened: SQLFile, _ prompts: QueryPrompts) -> Bool {
+        let text = editor.string
+        if opened.hasChanged, !mayReplaceChanged(opened.name, prompts) { return false }
+        do {
+            openedFile = try opened.write(text)
+        } catch {
+            prompts.failed("“\(opened.name)” could not be saved.", error.localizedDescription)
+            return false
+        }
         unedited = text
         wasEdited = false
         onTitleChange?()
@@ -2339,8 +2567,10 @@ final class QueryPane: NSObject, Pane {
         messages.scrollView.isHidden = true
         let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: LayeredView([grid.scrollView, planOutline.scrollView, messages.scrollView]))
         resultsTable = table
+        let footerStrip = ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6))
+        self.footerStrip = footerStrip
         // The grid runs to the pane's edges; the rows around it keep the padding.
-        let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
+        let results = StackedView(top: table, bottom: footerStrip, gap: 0)
         bottomRow = bottom
         resultsStack = results
         split.isVertical = false
@@ -2350,6 +2580,7 @@ final class QueryPane: NSObject, Pane {
         split.autosaveName = nil
         // As the designer's and the function editor's: 26 is their icon buttons' height.
         let barStrip = ToolbarStrip(bar, padding: NSSize(width: 8, height: 6), rowHeight: 26, hasLine: true)
+        self.barStrip = barStrip
         let content = StackedView(
             top: barStrip, bottom: nil, gap: 0,
             rest: split)

@@ -330,9 +330,9 @@ extension ConnectionsPanelModel {
         }
     }
 
-    /// Every kind that can be made in a schema.
-    func creatable(inSchema schema: String, on id: String) -> [CatalogObject.Kind] {
-        CatalogFolder.allCases.flatMap { creatable(in: $0, schema: schema, on: id) }
+    /// Every kind that can be made in a schema, or in a database without them.
+    func creatable(inSchema schema: String?, database: String?, on id: String) -> [CatalogObject.Kind] {
+        CatalogFolder.allCases.flatMap { creatable(in: $0, database: database, schema: schema, on: id) }
     }
 
     static func copy(_ text: String) {

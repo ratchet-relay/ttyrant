@@ -123,6 +123,14 @@ struct QueryPrompts {
     var saveAs: @MainActor (Destination, ConnectionStore, NSWindow?, @escaping (SavedQuery) -> Bool) -> SavedQuery? = {
         Self.askSaveAs($0, in: $1, on: $2, accepts: $3)
     }
+    /// Asks for a file to open. Any can be chosen: SQL goes by many
+    /// extensions, and what is not text is refused when it is read.
+    var chooseFile: @MainActor () -> URL? = {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a SQL file."
+        panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
     /// A tab with changes to a table, a view or a function that were not
     /// applied is closing: the name of what it changes.
     /// True to lose them.

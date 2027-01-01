@@ -587,6 +587,19 @@ private struct RowServer: DatabaseDriver {
         finish()
     }
 
+    /// What is typed in a cell is a change too, before the typing ends.
+    @Test func aViewDoesNotRunWhereACellIsBeingTypedIn() async throws {
+        let view = QueryPane(settings: ["connection": "s"], appearance: Appearance(), connections: store)
+        defer { view.terminate() }
+        pane.run("select * from people", of: view, explains: false)
+        await wait { !pane.isBusy && pane.grid.edits != nil }
+        #expect(pane.canRunAgain(for: view))
+        pane.grid.edit(row: 0, column: 1)
+        type("Al")
+        #expect(!pane.canRunAgain(for: view) && pane.grid.edits?.count == 1)
+        finish()
+    }
+
     @Test func nothingIsUndoneUnderTheReview() async throws {
         await run()
         let review = try #require(await review())

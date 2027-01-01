@@ -928,6 +928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openWindow()
             }
         case .newQueryTab: (activeController ?? openWindow()).newQueryTabHere()
+        case .openFile: activeController?.openFileInActiveQuery()
         case .saveQuery: activeController?.saveActiveQuery()
         case .saveQueryAs: activeController?.saveActiveQuery(asNew: true)
         case .explainQuery: activeController?.explainActiveQuery()
@@ -1247,7 +1248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, .newShortcut, nil, .quit]))
-        main.addItem(menu("File", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, .explainQuery, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
+        main.addItem(menu("File", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .openFile, .saveQuery, .saveQueryAs, .explainQuery, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .showContextMenu, .clear]))
         main.addItem(menu("View", [.search, nil, .goBack, .goForward, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))
         main.addItem(toolsMenu())
@@ -1314,7 +1315,7 @@ extension AppDelegate: NSMenuDelegate {
 
 extension AppDelegate: NSMenuItemValidation {
     /// Every item stays enabled but Check for Updates…, which a build that
-    /// does not update itself turns off, saving a query, whose keys go on to
+    /// does not update itself turns off, opening a file in a query tab and saving one, whose keys go on to
     /// the terminal when no query tab is active, and Back and Forward at the
     /// ends of the history, whose keys do not; the broadcast item is
     /// checked while the selected tab's bar is open.
@@ -1322,6 +1323,7 @@ extension AppDelegate: NSMenuItemValidation {
         switch item.representedObject as? String {
         case ActionID.broadcastInput.rawValue:
             item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
+        case ActionID.openFile.rawValue: return (activeController?.activePane as? QueryPane)?.opensFiles == true
         case ActionID.saveQuery.rawValue, ActionID.saveQueryAs.rawValue:
             let pane = activeController?.activePane
             // A view is saved as itself, not as a query.

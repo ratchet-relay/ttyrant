@@ -842,18 +842,18 @@ private struct FakeDriver: DatabaseDriver {
 
     @Test func createOffersWhatTheDriverCanMake() {
         let postgres = model(PostgresDriver()), mysql = model(MySQLDriver())
-        #expect(postgres.creatable(in: .tables, schema: "public", on: "s") == [.table])
-        #expect(postgres.creatable(in: .tables, schema: "pg_catalog", on: "s").isEmpty)
-        #expect(postgres.creatable(in: .views, schema: "public", on: "s") == [.view, .materializedView])
-        #expect(postgres.creatable(in: .functions, schema: "public", on: "s") == [.function, .procedure])
-        #expect(postgres.creatable(in: .views, schema: "pg_catalog", on: "s").isEmpty)
+        #expect(postgres.creatable(in: .tables, database: "app", schema: "public", on: "s") == [.table])
+        #expect(postgres.creatable(in: .tables, database: "app", schema: "pg_catalog", on: "s").isEmpty)
+        #expect(postgres.creatable(in: .views, database: "app", schema: "public", on: "s") == [.view, .materializedView])
+        #expect(postgres.creatable(in: .functions, database: "app", schema: "public", on: "s") == [.function, .procedure])
+        #expect(postgres.creatable(in: .views, database: "app", schema: "pg_catalog", on: "s").isEmpty)
         #expect(mysql.creatable(in: .tables, database: "app", schema: nil, on: "s") == [.table])
         #expect(mysql.creatable(in: .tables, database: "mysql", schema: nil, on: "s").isEmpty)
         let orders = CatalogObject(kind: .table, name: "orders")
         #expect(mysql.canDesign(orders, database: "app", on: "s") && !mysql.canDesign(orders, database: "sys", on: "s"))
         #expect(!postgres.canDesign(CatalogObject(kind: .foreignTable, schema: "public", name: "far"), database: "app", on: "s"))
-        #expect(mysql.creatable(in: .views, schema: nil, on: "s") == [.view])
-        #expect(mysql.creatable(in: .functions, schema: nil, on: "s") == [.function, .procedure])
+        #expect(mysql.creatable(in: .views, database: "app", schema: nil, on: "s") == [.view])
+        #expect(mysql.creatable(in: .functions, database: "app", schema: nil, on: "s") == [.function, .procedure])
     }
 }
 

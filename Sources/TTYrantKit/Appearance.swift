@@ -136,6 +136,11 @@ public struct Appearance: Equatable, Sendable {
     public var databaseMaxRows = Appearance.defaultDatabaseMaxRows
     public static let defaultDatabaseMaxRows = 100_000
     public static let databaseMaxRowsRange = 1...10_000_000
+    /// The largest file a query tab opens, in megabytes: all of its text is
+    /// in the editor, and in the saved state.
+    public var databaseMaxFileMegabytes = Appearance.defaultDatabaseMaxFileMegabytes
+    public static let defaultDatabaseMaxFileMegabytes = 10
+    public static let databaseMaxFileMegabytesRange = 1...1_000
     /// Whether the query editor helps as a query is typed. Off, it does none
     /// of it, whatever the two below say; they keep their values.
     public var databaseCompletes = true
@@ -402,6 +407,13 @@ public struct Appearance: Equatable, Sendable {
                     problems.append("database.maxRows must be between 1 and 10000000.")
                 }
             }
+            if let megabytes = database["maxFileMegabytes"] as? Int {
+                if Self.databaseMaxFileMegabytesRange.contains(megabytes) {
+                    databaseMaxFileMegabytes = megabytes
+                } else {
+                    problems.append("database.maxFileMegabytes must be between 1 and 1000.")
+                }
+            }
             if let completes = database["autocomplete"] as? Bool { databaseCompletes = completes }
             if let objects = database["autocompleteObjects"] as? Bool { databaseCompletesObjects = objects }
             if let hints = database["parameterHints"] as? Bool { databaseHintsParameters = hints }
@@ -572,6 +584,7 @@ public struct Appearance: Equatable, Sendable {
         copy.databaseIdleMinutes = Self.defaultDatabaseIdleMinutes
         copy.databaseRowLimit = Self.defaultDatabaseRowLimit
         copy.databaseMaxRows = Self.defaultDatabaseMaxRows
+        copy.databaseMaxFileMegabytes = Self.defaultDatabaseMaxFileMegabytes
         copy.databaseCompletes = defaults.databaseCompletes
         copy.databaseCompletesObjects = defaults.databaseCompletesObjects
         copy.databaseHintsParameters = defaults.databaseHintsParameters
@@ -648,6 +661,9 @@ public struct Appearance: Equatable, Sendable {
         if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes { database["idleMinutes"] = databaseIdleMinutes }
         if databaseRowLimit != Self.defaultDatabaseRowLimit { database["rowLimit"] = databaseRowLimit }
         if databaseMaxRows != Self.defaultDatabaseMaxRows { database["maxRows"] = databaseMaxRows }
+        if databaseMaxFileMegabytes != Self.defaultDatabaseMaxFileMegabytes {
+            database["maxFileMegabytes"] = databaseMaxFileMegabytes
+        }
         if databaseCompletes != defaults.databaseCompletes { database["autocomplete"] = databaseCompletes }
         if databaseCompletesObjects != defaults.databaseCompletesObjects {
             database["autocompleteObjects"] = databaseCompletesObjects

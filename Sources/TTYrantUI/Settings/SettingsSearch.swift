@@ -95,7 +95,7 @@ enum SettingsIndex {
         named(.databases, "Idle Connections", ["Close a connection that sits unused", "After"]),
         named(.databases, "Results", ["Rows when the query has no LIMIT", "Most rows, whatever the LIMIT"]),
         named(.databases, "Query Editor", [
-            "Autocomplete as you type", "Suggest database objects", "Show parameter hints",
+            "Autocomplete as you type", "Suggest database objects", "Show parameter hints", "Largest file to open",
         ]),
         named(.databases, "Connections Panel", ["Open the connection's own database", "List system schemas"]),
         named(.codeEditor, "SQL", ["Indent with", "Width"]),
