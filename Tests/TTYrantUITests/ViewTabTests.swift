@@ -289,6 +289,8 @@ private struct ViewServer: DatabaseDriver {
             await waitFor { model.canSave }
             model.save()
             await waitFor { model.failure == "Invalid" }
+            // The dialog has all of it, and marks also what is not in the editor.
+            #expect(model.mark.map { (sql as NSString).substring(with: $0) } == statement && model.sql == sql)
             #expect(editor.problems.shown.map { (editor.string as NSString).substring(with: $0.range) } == marked)
             model.cancel()
         }

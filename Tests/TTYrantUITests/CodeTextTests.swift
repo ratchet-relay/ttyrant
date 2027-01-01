@@ -23,6 +23,34 @@ import TTYrantKit
         #expect(found["12"] == ChromeColors.shared.code.number && found["-- why"] == ChromeColors.shared.code.comment)
     }
 
+    @Test func whereTheDatabasePointsIsMarked() throws {
+        let sql = "select 'é😀',\n  nope\nfrom x"
+        let mark = (sql as NSString).range(of: "nope")
+        let shown = CodeText(sql: sql, dialect: dialect, mark: mark).shown
+        #expect(String(shown.characters) == sql)
+        #expect(shown.runs.filter { $0.underlineStyle != nil }.map { String(shown[$0.range].characters) } == ["nope"])
+        #expect(shown.runs.filter { $0.backgroundColor != nil }.map { String(shown[$0.range].characters) }.joined() == "  nope\n")
+        #expect(DialogSQL.depth(of: mark, in: sql) == 0.5 && DialogSQL.depth(of: mark, in: "one line, nope") == 0)
+    }
+
+    @Test func aRefusedScriptIsMarkedUntilItRunsAgain() async {
+        let script = TableScript(statements: ["select 1", "select nope"], isAtomic: true)
+        let review = TableDesignReview(name: "x", place: "", isNew: false, script: script, warnings: [], noun: "function", dialect: dialect)
+        let position = script.sql.distance(from: script.sql.startIndex, to: script.sql.range(of: "nope")!.lowerBound) + 1
+        review.perform = { willSend in
+            willSend()
+            throw DatabaseError(kind: .query, message: "Invalid", position: position)
+        }
+        review.run()
+        await waitUntil { review.failure != nil }
+        #expect(review.mark.map { (script.sql as NSString).substring(with: $0) } == "nope")
+        review.perform = { _ in throw DatabaseError(kind: .query, message: "Elsewhere") }
+        review.run()
+        #expect(review.mark == nil)
+        await waitUntil { review.failure == "Elsewhere" }
+        #expect(review.mark == nil)
+    }
+
     /// Without a dialect nothing says what a word is.
     @Test func sqlOfNoDialectIsPlain() {
         #expect(CodeText(sql: "select 1", dialect: nil).tokens.isEmpty)
