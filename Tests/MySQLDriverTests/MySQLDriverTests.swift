@@ -2554,6 +2554,24 @@ struct MySQLPlanTests {
             plan = try await steps("select * from c join o on o.customer = c.id")
             #expect((plan.first { $0.table == "o" }?.totalRows ?? 0) > 40000)
 
+            // So does what comes first in a subquery that runs again.
+            plan = try await steps("select c.id, (select count(*) from (select * from o where o.customer = c.id order by total limit 3) t) from c")
+            #expect(isRun(plan.first { $0.table == "o" }, each) && (plan.first { $0.table == "o" }?.ownCost ?? 0) > 0.5)
+
+            // The rows a subquery gives a join are not known, but those of the join are.
+            plan = try await steps("select c.id, (select max(o2.total) from o o2 where o2.customer = c.id) from c where c.id in (select customer from o where total > 50)")
+            #expect(plan.filter { $0.table == "o" }.contains { isRun($0, 400...1100) })
+
+            // How many groups there are is not known, nor how often this runs.
+            for sql in [
+                "select a, count(*), (select max(total) from o where o.customer = c.a) from c group by a",
+                "select a, count(*) from c group by a having (select max(total) from o where o.customer = c.a) > 5",
+                "select a, count(*) from c group by a order by (select max(total) from o where o.customer = c.a)",
+            ] {
+                let read = try await steps(sql).first { $0.table == "o" }
+                #expect(read != nil && read?.timesRun == nil && read?.ownCost == nil, "\(sql)")
+            }
+
             // The table after a subquery's rows has its own cost only.
             plan = try await steps("select c.*, d.* from c join d on d.c = c.id where c.id in (select customer from o where total > 98)")
             #expect(plan.max { ($0.ownCost ?? 0) < ($1.ownCost ?? 0) }?.table == "o")

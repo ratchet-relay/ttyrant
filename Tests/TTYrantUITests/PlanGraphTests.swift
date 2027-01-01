@@ -188,6 +188,40 @@ import Testing
         #expect(abs(clip.bounds.origin.y - moved) < 2)
     }
 
+    @Test func aFittedGraphIsFittedAgainForAnotherFont() throws {
+        func enlarge(_ pane: PlanPane) {
+            pane.apply(font: .systemFont(ofSize: 20), text: .white, background: .black, fill: .darkGray)
+            pane.layoutSubtreeIfNeeded()
+        }
+        let small = pane(width: 1000), before = small.graphScroll.magnification
+        enlarge(small)
+        #expect(small.graphScroll.magnification < before)
+        let large = pane(QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: scans(99, "a") + [
+            .init(.scan, name: "Seq Scan", table: "worst", ownCost: 90),
+        ])]))
+        enlarge(large)
+        #expect(large.graphView.visibleRect.intersects(try #require(large.graphView.graph.frames[100])))
+        // One that the user has zoomed keeps its zoom.
+        let zoomed = pane(width: 1000)
+        zoomed.graphView.onDrag?()
+        enlarge(zoomed)
+        #expect(zoomed.graphScroll.magnification == before)
+    }
+
+    @Test func voiceOverFindsAStepWhereItIsDrawn() throws {
+        let pane = pane(QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: scans(100, "a"))]))
+        let window = window(pane), view = pane.graphView
+        #expect(pane.graphScroll.magnification < 1)
+        let children = try #require(view.accessibilityChildren() as? [NSAccessibilityElement])
+        for origin in [0.0, 900] {
+            view.scroll(NSPoint(x: 0, y: origin))
+            for id in [0, 1, 50] {
+                let drawn = window.convertToScreen(view.convert(try #require(view.graph.frames[id]), to: nil))
+                #expect(children[id].accessibilityFrame() == drawn && drawn.width < view.graph.metrics.node.width)
+            }
+        }
+    }
+
     /// The server gives the rows of one lookup, and no number of runs.
     @Test func theInnerTableOfAJoinShowsAllItsRows() {
         let inner = QueryPlan.Step(.indexLookup, name: "ref", table: "o", rowCount: 50, totalRows: 50_090)

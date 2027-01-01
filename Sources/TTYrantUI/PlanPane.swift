@@ -110,7 +110,10 @@ final class PlanPane: NSView {
         for button in [zoomOutButton, zoomInButton] { button.style(text: text) }
         costliest.apply(font: font, text: text)
         outline.apply(font: font, text: text, background: background)
+        let size = graphView.graph.size
         graphView.apply(font: font, text: text, background: background)
+        // Another font makes other boxes, which are to be fitted again.
+        if graphView.graph.size != size { fittedSize = .zero }
         graphScroll.backgroundColor = background
         detailScroll.backgroundColor = background
         detailText.backgroundColor = background

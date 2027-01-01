@@ -2919,7 +2919,7 @@ struct PostgresPlanTests {
 
     /// A hash that takes a value from the loop's row is filled for each of them.
     @Test func aHashIsFilledAgainForTheLoopItTakesAValueFrom() throws {
-        func times(_ filter: String, type: String = "Hash") throws -> [Double?] {
+        func times(_ filter: String) throws -> [Double?] {
             try steps("""
                 {"Node Type": "Nested Loop", "Plan Rows": 40, "Plans": [
                   {"Node Type": "Seq Scan", "Alias": "Far", "Parent Relationship": "Outer", "Plan Rows": 40},
@@ -2927,7 +2927,7 @@ struct PostgresPlanTests {
                     {"Node Type": "Seq Scan", "Alias": "near", "Parent Relationship": "Outer", "Plan Rows": 5},
                     {"Node Type": "Hash Join", "Parent Relationship": "Inner", "Plan Rows": 1, "Plans": [
                       {"Node Type": "Seq Scan", "Alias": "x", "Parent Relationship": "Outer", "Plan Rows": 1},
-                      {"Node Type": "\(type)", "Parent Relationship": "Inner", "Plan Rows": 9, "Plans": [
+                      {"Node Type": "Hash", "Parent Relationship": "Inner", "Plan Rows": 9, "Plans": [
                         {"Node Type": "Seq Scan", "Alias": "own", "Parent Relationship": "Outer", "Plan Rows": 9, "Filter": "\(filter)"}]}]}]}]}
                 """).suffix(2).map(\.timesRun)
         }
@@ -2935,7 +2935,20 @@ struct PostgresPlanTests {
         #expect(try times(#"(own.a = \"Far\".a)"#) == [40, 40])
         #expect(try times("(own.a > 5)") == [nil, nil])
         #expect(try times("(own.a = 'near.a')") == [nil, nil])
-        #expect(try times("(own.a = near.a)", type: "Memoize") == [nil, nil])
+    }
+
+    /// As PostgreSQL 19 names them.
+    @Test func aSubqueryCanHaveAName() throws {
+        let steps = try steps("""
+            {"Node Type": "Seq Scan", "Alias": "a", "Plan Rows": 30, "Output": ["(SubPlan expr_2)", "(SubPlan expr_20)"], "Plans": [
+              {"Node Type": "Hash Join", "Parent Relationship": "SubPlan", "Subplan Name": "SubPlan expr_2", "Plan Rows": 1, "Plans": [
+                {"Node Type": "Index Scan", "Alias": "b", "Parent Relationship": "InitPlan", "Subplan Name": "InitPlan expr_1", "Plan Rows": 1,
+                 "Index Cond": "(b.c = a.c)"},
+                {"Node Type": "Seq Scan", "Alias": "d", "Parent Relationship": "Outer", "Plan Rows": 1},
+                {"Node Type": "Hash", "Parent Relationship": "Inner", "Plan Rows": 1, "Plans": [
+                  {"Node Type": "Seq Scan", "Alias": "e", "Parent Relationship": "Outer", "Plan Rows": 1, "Filter": "(e.k = (InitPlan expr_1).col1)"}]}]}]}
+            """)
+        #expect(steps.map(\.timesRun) == [nil, 30, 30, 30, 30, 30])
     }
 
     @Test func aSubquerysOwnResultIsMadeForEachRowItReads() throws {
@@ -3044,6 +3057,77 @@ struct PostgresPlanTests {
             ] {
                 plan = try await steps(sql)
                 #expect(isRun(plan.first { $0.table == "p" }, 900...1000), "\(sql)")
+            }
+        }
+    }
+
+    /// `EXPLAIN ANALYZE` says how often each step did run. A step that costs
+    /// something is to be near that, as far as the server's estimates are.
+    @Test func aCostlyStepRunsAsOftenAsTheServerSays() async throws {
+        let tables = """
+            create table c (id int primary key, a int, b int);
+            insert into c select g, g % 7, g % 10 from generate_series(1, 1000) g;
+            create table o (id int primary key, customer int, product int, total int);
+            insert into o select g, g % 1000 + 1, g % 500 + 1, g % 100 from generate_series(1, 50000) g;
+            create index o_customer on o (customer);
+            create table p (id int primary key, k int);
+            insert into p select g, g % 10 from generate_series(1, 500) g;
+            create index p_k on p (k);
+            create table p2 as select g id from generate_series(1, 20000) g;
+            create table tree (id int primary key, parent int);
+            insert into tree select g, g / 2 from generate_series(1, 2000) g;
+            create index tree_parent on tree (parent);
+            create table big (id int primary key, c int, v int, t text);
+            insert into big select g, g % 1000, g % 977, case when g % 2000 = 0 then 'abc' || g else 'x' || g end from generate_series(1, 200000) g;
+            create index big_c on big (c);
+            create table ev (id int, v int) partition by hash (id);
+            create table ev0 partition of ev for values with (modulus 3, remainder 0);
+            create table ev1 partition of ev for values with (modulus 3, remainder 1);
+            create table ev2 partition of ev for values with (modulus 3, remainder 2);
+            insert into ev select g, g from generate_series(1, 6000) g;
+            analyze; set max_parallel_workers_per_gather = 0; set jit = off;
+            """
+        try await looking(in: "plan_loops", tables) { (writer, _) async throws in
+            for (name, setting, sql) in [
+                ("grouped", "", "select c, sum(v), avg(v), min(v), max(v), count(*), (select count(*) from tree t where t.parent = big.c) from big group by c"),
+                ("grouped2", "", "select c, count(*) filter (where (select count(*) from p where p.k = big.v % 10) > 4), (select count(*) from tree t where t.parent = big.c) from big group by c"),
+                ("having", "", "select c from big group by c having (select count(*) from tree t where t.parent = big.c) > 1"),
+                ("indexcond", "set enable_memoize = off", "select * from big, c where c.a = 3 and big.c = (select sum(total) from o where o.customer = c.id)"),
+                ("hashed side", "", "select * from c join o on o.customer = c.id where o.total = (select max(o2.total) from o o2 where o2.customer = c.id)"),
+                ("hashed side", "", "select * from c left join o on o.customer = c.id and o.total = (select max(o2.total) from o o2 where o2.customer = c.id)"),
+                ("materialized side", "", "select count(*) from c join big on big.t like 'abc%' and (select count(*) from tree t where t.parent = c.id and t.id > big.v) > 0"),
+                ("not in", "set work_mem = '64kB'", "select * from c where id + 10000000 not in (select id from p2)"),
+                ("memoize lateral", "", "select o.id, x.n from o, lateral (select count(*) n from big where big.c = o.customer) x"),
+                ("memoize join", "", "select * from o join big on big.id = o.product where o.total < 50"),
+                ("partitions", "", "select id, (select count(*) from o where o.customer = ev.id) from ev"),
+                ("partitions filter", "", "select id from ev where (select count(*) from o where o.customer = ev.id) > 3"),
+                ("sorted output", "", "select id, (select count(*) from o where o.customer = c.id) n from c order by n"),
+                ("initplan hash", "", "select c.id, (select count(*) from o join p on p.id = o.product where o.customer = c.id and p.k = (select max(t.id) % 10 from tree t where t.parent = c.id)) from c"),
+            ] {
+                if !setting.isEmpty { _ = try await writer.run(setting, rowLimit: 1) }
+                let text = try #require(try await value("explain (analyze, verbose, format json) " + sql, writer))
+                let steps = all(try PostgresPlan.steps(fromJSON: text))
+                _ = try await writer.run("reset enable_memoize; reset work_mem", rowLimit: 1)
+                func loops(_ node: [String: Any]) -> [Double] {
+                    [(node["Actual Loops"] as? NSNumber)?.doubleValue ?? -1] + (node["Plans"] as? [[String: Any]] ?? []).flatMap(loops)
+                }
+                let json = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]])
+                let real = loops(try #require(json.first?["Plan"] as? [String: Any]))
+                let whole = steps.reduce(0) { $0 + ($1.ownCost ?? 0) }
+                #expect(real.count == steps.count && whole > 0 && whole <= (steps[0].cost ?? 0) * 1.001, "\(name)")
+                for (step, loops) in zip(steps, real) where (step.ownCost ?? 0) > whole * 0.05 {
+                    let runs = step.timesRun ?? 1
+                    // For these two the server itself expects fewer: it does not know how many rows match.
+                    if name == "hashed side" || name == "materialized side" {
+                        #expect(loops == 1 || runs >= 1000, "\(name): \(step.name) \(runs) of \(loops)")
+                    } else {
+                        #expect((loops * 0.3...loops * 3).contains(runs), "\(name): \(step.name) \(runs) of \(loops)")
+                    }
+                }
+                // Each of these spends its time in what a loop or a subquery runs again.
+                if ["hashed side", "materialized side", "not in", "memoize lateral", "partitions"].contains(name) {
+                    #expect(steps.filter { ($0.timesRun ?? 1) > 1 }.reduce(0) { $0 + ($1.ownCost ?? 0) } > whole * 0.9, "\(name)")
+                }
             }
         }
     }

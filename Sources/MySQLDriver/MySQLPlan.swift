@@ -280,10 +280,20 @@ enum MySQLPlan {
         /// What is around an object.
         fileprivate struct Around {
             /// How often the query it is in runs, in all: the server gives
-            /// the cost and the rows of one run.
-            var runs = 1.0
+            /// the cost and the rows of one run. Nil where that is not known.
+            let runs: Double?
             /// How many rows a join has in all before this table.
-            var rowsBefore = 1.0
+            var rowsBefore: Double?
+
+            init(runs: Double? = 1) {
+                self.runs = runs
+                rowsBefore = runs
+            }
+
+            /// For more than one run.
+            var timesRun: Double? { runs.flatMap { $0 > 1 ? $0 : nil } }
+
+            func inAll(_ each: Double?) -> Double? { runs.flatMap { runs in each.map { $0 * runs } } }
         }
 
         /// What a query reads itself, and its subqueries.
@@ -306,12 +316,13 @@ enum MySQLPlan {
             if case .array(let list) = value {
                 guard key == "nested_loop" else { return Parts(list.map { parts(of: key, $0, around) }) }
                 var each = Parts(joined(list.compactMap(\.object), around))
-                if each.own.count > 1 { each.own = [.init(.join, name: "nested loop", timesRun: around.runs > 1 ? around.runs : nil, totalRows: each.own.last?.totalRows, steps: each.own)] }
+                if each.own.count > 1 { each.own = [.init(.join, name: "nested loop", timesRun: around.timesRun,
+                        totalRows: each.own.last { $0.totalRows != nil }?.totalRows, steps: each.own)] }
                 return each
             }
             guard let node = value.object else { return Parts() }
             if key == "table" { return Parts(own: [table(node, around)]) }
-            var inner = children(of: node, around)
+            var inner = children(of: node, around, isGrouping: key == "grouping_operation")
             // An order that an index gives costs no step.
             let isHolder =
                 Self.holders.contains(key) || key.hasSuffix("_subqueries")
@@ -334,7 +345,7 @@ enum MySQLPlan {
             return Parts(own: [
                 .init(
                     role, name: key.replacingOccurrences(of: "_", with: " "), cost: MySQLPlan.cost(of: node),
-                    timesRun: around.runs > 1 ? around.runs : nil, ownCost: MySQLPlan.ownCost(of: node).map { $0 * around.runs },
+                    timesRun: around.timesRun, ownCost: around.inAll(MySQLPlan.ownCost(of: node)),
                     totalRows: passesRows ? inner.own.last { $0.totalRows != nil }?.totalRows : nil,
                     details: details(node), steps: inner.all)
             ])
@@ -353,7 +364,7 @@ enum MySQLPlan {
                     // After one without a cost, such as a subquery's rows,
                     // what the others cost together is not known.
                     let own = prefix.flatMap { prefix in costBefore.map { max(prefix - $0, 0) } } ?? MySQLPlan.cost(of: table)
-                    parts.own[0].ownCost = own.map { $0 * around.runs }
+                    parts.own[0].ownCost = around.inAll(own)
                 }
                 costBefore = prefix
                 if let rows = parts.own.last?.totalRows { around.rowsBefore = rows }
@@ -361,7 +372,7 @@ enum MySQLPlan {
             }
         }
 
-        private func children(of node: PlanJSON.Object, _ around: Around) -> Parts {
+        private func children(of node: PlanJSON.Object, _ around: Around, isGrouping: Bool = false) -> Parts {
             let members = node.members.filter { $0.key != "cost_info" }
             let subqueries = members.filter { $0.key.contains("subqueries") }
             let read = Parts(members.filter { !$0.key.contains("subqueries") }.map { member in
@@ -373,9 +384,12 @@ enum MySQLPlan {
             })
             let found = subqueries.flatMap { member in
                 let each = if case .array(let list) = member.value { list } else { [member.value] }
-                return each.flatMap { value in
-                    let times = value.object.map { runs(of: $0, forRows: rows(testedBy: node, read, around), in: around, isTable: false) }
-                    return parts(of: member.key, value, Around(runs: times ?? around.runs)).all
+                return each.flatMap { value -> [QueryPlan.Step] in
+                    guard let subquery = value.object else { return [] }
+                    // It runs for each group, and the plan does not say how many there are.
+                    let isForGroups = isGrouping && member.key != "group_by_subqueries"
+                    let rows = isForGroups ? nil : rows(testedBy: node, read, around)
+                    return parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
                 }
             }
             return Parts(own: read.own, subqueries: read.subqueries + found)
@@ -385,20 +399,27 @@ enum MySQLPlan {
         /// query around it runs for each. So does one whose result is not
         /// kept, as with `rand()`, unless it is made a table. Any other runs
         /// once, however often the query around it does.
-        private func runs(of subquery: PlanJSON.Object, forRows rows: Double, in around: Around, isTable: Bool) -> Double {
+        private func runs(of subquery: PlanJSON.Object, forRows rows: Double?, in around: Around, isTable: Bool) -> Double? {
             let isKept = subquery["cacheable"].map { $0 == .bool(true) }
-            if subquery["dependent"] == .bool(true) || (!isTable && isKept == false) { return max(rows, 1) }
+            if subquery["dependent"] == .bool(true) || (!isTable && isKept == false) { return rows.map { max($0, 1) } }
             return isKept == true ? 1 : around.runs
         }
 
         /// How many rows a subquery of `node` is for: those a table gives
         /// before its condition turns some down, or else those the query reads.
-        private func rows(testedBy node: PlanJSON.Object, _ read: Parts, _ around: Around) -> Double {
-            guard let given = node["rows_produced_per_join"]?.double else {
-                return read.own.last { $0.totalRows != nil }?.totalRows ?? around.runs
-            }
+        private func rows(testedBy node: PlanJSON.Object, _ read: Parts, _ around: Around) -> Double? {
+            guard let given = node["rows_produced_per_join"]?.double else { return read.own.isEmpty ? around.runs : rows(readBy: read.own) }
             let filtered = node["filtered"]?.double ?? 100
-            return (filtered > 0 ? given * 100 / filtered : given) * around.runs
+            return around.inAll(filtered > 0 ? given * 100 / filtered : given)
+        }
+
+        /// Nil for groups: the plan does not say how many there are.
+        private func rows(readBy steps: [QueryPlan.Step]) -> Double? {
+            for step in steps.reversed() {
+                if step.role == .aggregate { return nil }
+                if let rows = step.totalRows ?? rows(readBy: step.steps) { return rows }
+            }
+            return nil
         }
 
         private func table(_ node: PlanJSON.Object, _ around: Around) -> QueryPlan.Step {
@@ -414,8 +435,8 @@ enum MySQLPlan {
             return .init(
                 role, name: access, table: table?.name, schema: table?.schema, index: index, cost: MySQLPlan.cost(of: node),
                 rowCount: examined.map { $0 * (node["filtered"]?.double ?? 100) / 100 },
-                timesRun: around.runs > 1 ? around.runs : nil, ownCost: MySQLPlan.ownCost(of: node).map { $0 * around.runs },
-                totalRows: node["rows_produced_per_join"]?.double.map { $0 * around.runs },
+                timesRun: around.timesRun, ownCost: around.inAll(MySQLPlan.ownCost(of: node)),
+                totalRows: around.inAll(node["rows_produced_per_join"]?.double),
                 details: details, steps: children(of: node, around).all)
         }
 

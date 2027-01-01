@@ -268,27 +268,37 @@ final class PlanGraphView: NSView {
 
     override func accessibilityChildren() -> [Any]? {
         graph.frames.keys.sorted().map { id in
-            let element = PlanGraphElement { [weak self] in self?.select(id) }
+            let element = PlanGraphElement(press: { [weak self] in self?.select(id) }, frame: { [weak self] in self?.screenFrame(id) ?? .zero })
             element.setAccessibilityParent(self)
             element.setAccessibilityRole(.button)
             element.setAccessibilityLabel(PlanText.spoken(graph.nodes[id].step, share: graph.shownShare(id)))
             element.setAccessibilitySelected(id == selected)
-            // From the bottom left, which in a flipped view is not where it is drawn from.
-            let frame = graph.frames[id] ?? .zero
-            element.setAccessibilityFrameInParentSpace(
-                NSRect(x: frame.minX, y: bounds.height - frame.maxY, width: frame.width, height: frame.height))
             return element
         }
+    }
+
+    /// Where a step is on the screen, at the zoom it is drawn at.
+    private func screenFrame(_ id: Int) -> NSRect {
+        guard let window, let frame = graph.frames[id] else { return .zero }
+        return window.convertToScreen(convert(frame, to: nil))
     }
 }
 
 /// A step of the graph, for VoiceOver.
 private final class PlanGraphElement: NSAccessibilityElement {
     private let press: @MainActor @Sendable () -> Void
+    private let frame: @MainActor @Sendable () -> NSRect
 
-    init(press: @escaping @MainActor @Sendable () -> Void) {
+    init(press: @escaping @MainActor @Sendable () -> Void, frame: @escaping @MainActor @Sendable () -> NSRect) {
         self.press = press
+        self.frame = frame
         super.init()
+    }
+
+    /// Asked for each time, as the graph can be scrolled and zoomed.
+    override func accessibilityFrame() -> NSRect {
+        let frame = frame
+        return MainActor.assumeIsolated { frame() }
     }
 
     override func accessibilityPerformPress() -> Bool {
