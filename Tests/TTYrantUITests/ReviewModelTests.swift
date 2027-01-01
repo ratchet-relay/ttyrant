@@ -1043,4 +1043,39 @@ private final class NoSecrets: SecretStore {
         window.openReview(of: "p", turn: 1, file: nil)
         #expect(shown() == "second" && reviews().count == 2)
     }
+    /// Saved starts are in whole seconds, so two can be equal.
+    @Test func turnsSavedWithTheSameStartHaveReviewsOfTheirOwn() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let turns = [("first", 1.2), ("second", 1.6)].enumerated().map { index, turn in
+            Agent.Turn(
+                id: index + 1, prompt: turn.0, sessionID: "s", promptID: turn.0, started: Date(timeIntervalSince1970: turn.1))
+        }
+        try TurnArchive(sessionID: "s", transcriptPath: nil, turns: turns).save(in: dir)
+        let store = AgentStore(archive: dir)
+        let app = AppDelegate(connections: ConnectionStore(secrets: NoSecrets(), fileURL: nil), agents: store)
+        let window = TerminalWindowController(app: app)
+        defer { window.window?.close() }
+        window.newTab(directory: nil)
+        var event = AgentEvent(paneID: "p", name: "SessionStart")
+        event.sessionID = "s"
+        event.reason = "resume"
+        store.apply(event)
+        try await wait { store.roster["p"]?.turns.count == 2 }
+        let restored = try #require(store.roster["p"]?.turns)
+        try #require(restored.count == 2 && restored[0].started == restored[1].started)
+
+        for turn in restored + restored {
+            window.openReview(of: "p", turn: turn.id, file: nil)
+            let shown = window.layout.selected.flatMap { window.panes[$0.activePane] } as? ReviewPane
+            #expect(shown?.model.turn.prompt == turn.prompt)
+        }
+        #expect(window.panes.values.count { $0 is ReviewPane } == 2)
+
+        // A tab made again after a launch still knows which it is.
+        let model = ReviewModel(agentPane: "p", turn: restored[1], agentTitle: "repo", store: store)
+        let json = try JSONEncoder().encode(model.saved)
+        let again = try #require(ReviewModel(saved: JSONDecoder().decode(ReviewModel.Saved.self, from: json), store: store))
+        #expect(again.isReview(of: restored[1]) && !again.isReview(of: restored[0]))
+    }
 }

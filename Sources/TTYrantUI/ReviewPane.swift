@@ -87,9 +87,11 @@ final class ReviewModel {
     }
 
     /// Whether this is the turn shown: told by its session and start, as a
-    /// new Claude numbers its turns from one again.
+    /// new Claude numbers its turns from one again, and by Claude's id for
+    /// the prompt where both have it, as saved starts are in whole seconds.
     func isReview(of other: Agent.Turn) -> Bool {
-        other.sessionID == turn.sessionID && Self.isSame(other.started, turn.started)
+        if let prompt = turn.promptID, let otherPrompt = other.promptID, prompt != otherPrompt { return false }
+        return other.sessionID == turn.sessionID && Self.isSame(other.started, turn.started)
     }
 
     /// The pane that holds the turn and the turn as it is there.
@@ -979,6 +981,8 @@ final class ReviewModel {
         var agentPane: String
         var agentTitle: String
         var session: String?
+        /// Nil in tabs saved before it was kept.
+        var promptID: String?
         var number: Int
         var prompt: String
         var message: String?
@@ -991,13 +995,14 @@ final class ReviewModel {
 
     var saved: Saved {
         Saved(
-            agentPane: agentPane, agentTitle: agentTitle, session: turn.sessionID, number: turn.id, prompt: turn.prompt, message: turn.message,
-            started: turn.started, ended: turn.ended, reviewed: turn.reviewed, parts: turn.parts,
+            agentPane: agentPane, agentTitle: agentTitle, session: turn.sessionID, promptID: turn.promptID, number: turn.id,
+            prompt: turn.prompt, message: turn.message, started: turn.started, ended: turn.ended, reviewed: turn.reviewed, parts: turn.parts,
             comments: turn.comments)
     }
 
     convenience init?(saved: Saved, store: AgentStore?) {
-        var turn = Agent.Turn(id: saved.number, prompt: saved.prompt, sessionID: saved.session, started: saved.started)
+        var turn = Agent.Turn(
+            id: saved.number, prompt: saved.prompt, sessionID: saved.session, promptID: saved.promptID, started: saved.started)
         turn.message = saved.message
         // A turn saved while it ran is over now: its Claude did not come back with it.
         turn.ended = saved.ended ?? saved.started
