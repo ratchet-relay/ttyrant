@@ -5,7 +5,7 @@ import Testing
 @testable import SQLServerDriver
 
 /// Changing the rows of a result, against real servers.
-@Suite(.enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
+@Suite(.serialized, .enabled(if: !Servers.all.isEmpty, "SQL Server was not tested: TTYRANT_TEST_SQLSERVER names no server"))
 struct SQLServerRowEditingTests {
     private typealias Connection = any DatabaseConnection
 
@@ -393,6 +393,130 @@ struct SQLServerRowEditingTests {
             _ = try await save([.delete(row: rows[0])], table, on: connection)
             #expect(try await failure([.update(row: rows[1], values: [.init(1, "9")])], table, on: connection).error.code == "229")
             #expect(try await query("select * from dbo.little", on: connection).rows == [["2", "2"]])
+        }
+    }
+
+    /// What the login sees of a masked key is another row's.
+    @Test(arguments: Servers.all) func aMaskedKeyFindsNoRow(_ server: String) async throws {
+        let setup = """
+            create table masked (id int masked with (function = 'default()') primary key, name nvarchar(9)); insert masked values (0, 'a'), (1, 'a');
+            create table partly (id int primary key, n int masked with (function = 'default()')); insert partly values (1, 5);
+            create user low without login; grant select, insert, update, delete on masked to low; grant select, update on partly to low
+            """
+        try await withDatabase(server, setup) { connection, _ in
+            #expect(try await editable("select * from masked", on: connection).in.key == [0])
+            _ = try await connection.run("execute as user = 'low'", rowLimit: 1)
+            #expect(try await reason("select * from masked", on: connection)?.contains("is masked for this login") == true)
+            let (rows, table) = try await editable("select * from partly", on: connection)
+            #expect(rows == [["1", "0"]] && table.columns[1]?.type == "int")
+            _ = try await save([.update(row: rows[0], values: [.init(1, "7")])], table, on: connection)
+            _ = try await connection.run("revert", rowLimit: 1)
+            #expect(try await query("select n from partly", on: connection).rows == [["7"]])
+        }
+    }
+
+    @Test(arguments: Servers.all) func computedColumnsAreKnownWithoutTheirDefinition(_ server: String) async throws {
+        let setup = """
+            create table made (id int primary key, name nvarchar(9), full_ as isnull(name, N'x'), age as datediff(ms, '20260101', cast(sysdatetime() as date)) + datepart(ms, sysdatetime()));
+            insert made (id, name) values (1, 'a'); create user low without login; grant select, insert, update, delete on made to low
+            """
+        try await withDatabase(server, setup.replacingOccurrences(of: "datediff(ms,", with: "datediff(day,")) { connection, _ in
+            for user in ["", "execute as user = 'low'"] {
+                if !user.isEmpty { _ = try await connection.run(user, rowLimit: 1) }
+                #expect(try await editable("select id, name from dbo.made", on: connection).in.missingFromNewRows.isEmpty)
+                let (rows, table) = try await editable("select * from dbo.made", on: connection)
+                #expect(table.columns.map { $0?.readOnlyReason?.contains("computed by the table") == true } == [false, false, true, true])
+                // `age` is another by now.
+                try await Task.sleep(for: .milliseconds(30))
+                _ = try await save([.update(row: rows[0], values: [.init(1, "b" + String(user.count))])], table, on: connection)
+                #expect(try await failure([.delete(row: rows[0])], table, on: connection).description.contains("has changed"))
+            }
+        }
+    }
+
+    @Test(arguments: Servers.all) func aRowCountOfTheSessionHidesNoColumns(_ server: String) async throws {
+        try await withDatabase(server, "create table wide (id int primary key, a int, b int, c int not null); insert wide values (1, 1, 1, 1)") { connection, _ in
+            _ = try await connection.run("set rowcount 1", rowLimit: 1)
+            let (rows, table) = try await editable("select id, a, b from wide", on: connection)
+            #expect(table.missingFromNewRows == ["c"])
+            _ = try await save([.update(row: rows[0], values: [.init(2, "2")])], table, on: connection)
+        }
+    }
+
+    @Test(arguments: Servers.all) func whatTheServerTakesIsTaken(_ server: String) async throws {
+        let setup = "create table takes (id int primary key, old varchar(9) collate Latin1_General_CI_AS, at datetime, small smalldatetime, doc xml); insert takes (id, old) values (1, 'caf' + char(233))"
+        try await withDatabase(server, setup) { connection, _ in
+            _ = try await connection.run("set dateformat dmy", rowLimit: 1)
+            let (rows, table) = try await editable("select * from takes", on: connection)
+            #expect(rows[0][1] == "café")
+            // To Swift the same text, and to the server one it cannot hold.
+            #expect(try await failure([.update(row: rows[0], values: [.init(1, "cafe\u{301}")])], table, on: connection).description.contains("cannot hold"))
+            var row = rows[0]
+            for (typed, held) in [
+                ("Feb 1 2026", "2026-02-01 00:00:00"), ("1/2/2026 10:00", "2026-02-01 10:00:00"), ("2026-02-01T03:04:00Z", "2026-02-01 03:04:00"),
+                ("2026-02-01 03:05:00Z", "2026-02-01 03:05:00"), ("2026-02-01", "2026-02-01 00:00:00"),
+            ] {
+                _ = try await save([.update(row: row, values: [.init(2, typed), .init(3, typed)])], table, on: connection)
+                row = try await query("select * from takes", on: connection).rows[0]
+                #expect(row[2] == held + ".000" && row[3] == held, "\(typed)")
+            }
+            for start in ["<?xml version=\"1.0\" encoding=\"utf-8\"?>", "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\n", "<?xml version=\"1.0\"?>"] {
+                _ = try await save([.update(row: row, values: [.init(4, start + "<a encoding=\"é\"/>")])], table, on: connection)
+                row = try await query("select * from takes", on: connection).rows[0]
+                #expect(row[4] == "<a encoding=\"é\"/>")
+                _ = try await connection.run("update takes set doc = null", rowLimit: 1)
+                row[4] = nil
+            }
+        }
+    }
+
+    @Test(arguments: Servers.all) func vectorsAndJSONTakeTheirValues(_ server: String) async throws {
+        try await withDatabase(server, "select 1") { connection, _ in
+            let setup = "alter database scoped configuration set preview_features = on\nGO\ncreate table half (id int primary key, v vector(4, float16), whole vector(3), doc json); insert half (id) values (1)"
+            // Only SQL Server 2025 has it.
+            guard (try? await connection.run(setup, rowLimit: 1)) != nil else { return }
+            let (rows, table) = try await editable("select * from half", on: connection)
+            _ = try await save([.update(row: rows[0], values: [.init(1, "[1,2,3,4]"), .init(2, "[1,2,3]"), .init(3, "{\"a\":\"é\"}")])], table, on: connection)
+            #expect(try await query("select count(*) from half where v is not null and whole is not null and json_value(doc, '$.a') = N'é'", on: connection).rows == [["1"]])
+            #expect(try await failure([.update(row: try await query("select * from half", on: connection).rows[0], values: [.init(3, "{a")])], table, on: connection).change == 0)
+            #expect(try await failure([.insert(values: [.init(0, "2"), .init(1, "[1,2]")])], table, on: connection).change == 0)
+        }
+    }
+
+    /// Error 245 would end it, and no savepoint helps.
+    @Test(arguments: Servers.all) func readingAgainLeavesTheUsersTransaction(_ server: String) async throws {
+        try await withDatabase(server, "create table codes (id int primary key, code varchar(9)); insert codes values (1, '5')") { connection, _ in
+            let sql = "select * from codes where code = 5"
+            let (rows, table) = try await editable(sql, on: connection)
+            #expect(try await connection.runAgain(sql, rowLimit: 10).first?.rows == rows)
+            _ = try await connection.run("begin transaction; insert codes values (2, '6')", rowLimit: 1)
+            _ = try await save([.update(row: rows[0], values: [.init(1, "abc")])], table, on: connection)
+            await #expect(throws: DatabaseError.self) { try await connection.runAgain(sql, rowLimit: 10) }
+            #expect(await connection.isInTransaction())
+            #expect(try await query("select count(*) from codes", on: connection).rows == [["2"]])
+        }
+    }
+
+    @Test(arguments: Servers.all) func aSaveOnASilentNetworkCanBeStopped(_ server: String) async throws {
+        try await withDatabase(server, "create table silent (id int primary key); insert silent values (1)") { connection, _ in
+            let proxy = try SilencingProxy(to: Servers.settings(server))
+            defer { proxy.close() }
+            var settings = Servers.settings(server)
+            (settings["host"], settings["port"], settings["database"]) = ("127.0.0.1", String(proxy.port), await connection.currentDatabase())
+            let far = try await SQLServerDriver().connect(settings)
+            let (rows, table) = try await editable("select * from silent", on: far)
+            let script = try await far.script(for: [.delete(row: rows[0])], in: table)
+            proxy.silence()
+            let saving = Task { try await far.save(script) }
+            try await Task.sleep(for: .milliseconds(300))
+            let start = ContinuousClock.now
+            saving.cancel()
+            // What a stop cannot end would hold the test as well.
+            let giveUp = Task { try await Task.sleep(for: .seconds(25)); proxy.hangUp() }
+            let error = await #expect(throws: RowSaveError.self) { try await saving.value }
+            giveUp.cancel()
+            #expect(error?.error.kind == .connection && ContinuousClock.now - start < .seconds(20))
+            await far.close()
         }
     }
 }

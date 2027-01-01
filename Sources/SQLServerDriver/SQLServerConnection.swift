@@ -141,6 +141,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     private var hasFailedUnsaid = false
     /// Whether the server has said anything of the batch that runs now: then it has begun.
     private var hasBegun = false
+    /// Whether what runs now is not to be stopped. The connection is given up all the same when the server does not answer.
+    private var isUnstoppable = false
     /// How long a stop waits for that.
     private var grace = shortGrace
     /// Whether a mode is on in which the signal would show, or would not come. Read and set on `queue`.
@@ -298,8 +300,8 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     /// But the sending can hang as well, so the wait for the server begins at once.
     private func requestStop() {
         guard let connection else { return }
-        let early = hasBegun ? .zero : sentAt.map { max(.zero, grace - (ContinuousClock.now - $0)) } ?? .zero
-        if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
+        let early = hasBegun || isUnstoppable ? .zero : sentAt.map { max(.zero, grace - (ContinuousClock.now - $0)) } ?? .zero
+        if isUnstoppable {} else if early > .zero { whileThisRuns(after: early) { dbrequestcancel($0) } } else if sentAt != nil { dbrequestcancel(connection) }
         guard stoppedNumber != batchNumber else { return }
         stoppedNumber = batchNumber
         // The read or the write then ends, and the connection counts as lost.
@@ -433,7 +435,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
         said.forget()
         // An error ends only its statement, and each of the next ones would wait for the lock as long again.
         // With XACT_ABORT on, one would end the user's transaction.
-        let text = "set nocount on; set xact_abort off; set lock_timeout \(Self.lockTimeout);\nbegin try\n\(sql)\nend try begin catch throw; end catch"
+        let text = "set nocount on; set xact_abort off; set rowcount 0; set lock_timeout \(Self.lockTimeout);\nbegin try\n\(sql)\nend try begin catch throw; end catch"
         let batch = SQLServerBatch(text: "exec sys.sp_executesql \(SQLServerDriver.quoted(text, prefix: "N"))", offset: 0, count: 1, words: [])
         var gathered = Gathered()
         let outcome = send(batch, connection, rowLimit: .max, readsToEnd: true, into: &gathered)
@@ -1031,7 +1033,7 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
 
     private func startSaving(_ stop: StopRequest) {
         start(stop)
-        lock.withLock { holdsState = true }
+        lock.withLock { holdsState = leftSomething || session.transactions > 0 }
     }
 
     /// Only these rows and this statement count, whatever the session has set. What is set here ends with the batch. With XACT_ABORT on,
@@ -1059,10 +1061,19 @@ final class SQLServerConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// Runs what a stop must not reach, in `inOneRun`: a stop that came before it, or comes meanwhile, ends what is run next.
+    /// Only where the network has gone silent does one end this, with the connection.
     func runUnstopped(_ sql: String, _ stop: StopRequest) throws -> [[String?]] {
         let connection = try open()
         finish(connection)
-        defer { startSaving(stop) }
+        startSaving(stop)
+        lock.withLock {
+            isUnstoppable = true
+            if userCanceled { requestStop() }
+        }
+        defer {
+            lock.withLock { (isRunning, isUnstoppable) = (false, false) }
+            startSaving(stop)
+        }
         return try Self.ask(sql, connection, said)
     }
 

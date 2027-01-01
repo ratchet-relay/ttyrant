@@ -31,6 +31,9 @@ public struct EditableRows: Equatable, Sendable {
         /// What its text is stored in, where that cannot hold every character: a
         /// `varchar` of SQL Server's.
         package var collation: String?
+        /// Its value can change with nobody changing the row, as one computed from
+        /// the time does. So it does not tell whether the row is as it was shown.
+        package var changesByItself = false
 
         public init(
             name: String, type: String, isNullable: Bool = true, isNumbered: Bool = false, readOnlyReason: String? = nil
@@ -301,7 +304,7 @@ package struct RowSyntax: Sendable {
                 DatabaseError(kind: .query, message: "The session's settings have changed since the query ran. Run it again."))
         }
         let table = ([rows.table.schema, rows.table.name] as [String?]).compactMap { $0 }.map(name).joined(separator: ".")
-        let shown = rows.columns.indices.filter { rows.columns[$0] != nil }
+        let shown = rows.columns.indices.filter { rows.columns[$0]?.changesByItself == false }
         let shownNames = shown.map { name(rows.columns[$0]?.name ?? "") }.joined(separator: ", ")
         let keyColumns = rows.key.compactMap { rows.columns[$0] }
         let keyNames = keyColumns.map { name($0.name) }

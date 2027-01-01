@@ -37,13 +37,14 @@ func aSQLServerIsThere() async throws {
 }
 
 /// Passes one connection on to a server, until it is told to go silent without closing it.
-private final class SilencingProxy: Sendable {
+final class SilencingProxy: Sendable {
     let port: UInt16
     private let listener: Int32
     private let isSilent = Mutex(false)
     /// Whether it does not even read what is sent.
     private let isBlocked = Mutex(false)
     private let holds = Mutex(false)
+    private let near = Mutex<Int32>(-1)
     /// Whether it has been sent something that it does not pass on.
     var isHolding: Bool { holds.withLock { $0 } }
 
@@ -69,6 +70,7 @@ private final class SilencingProxy: Sendable {
         try #require(with(&target) { connect(far, $0, $1) } == 0)
         Thread.detachNewThread { [self] in
             let near = accept(listener, nil, nil)
+            self.near.withLock { $0 = near }
             for (from, to) in [(near, far), (far, near)] {
                 Thread.detachNewThread { [self] in
                     var buffer = [UInt8](repeating: 0, count: 65536)
@@ -87,6 +89,8 @@ private final class SilencingProxy: Sendable {
     }
 
     func silence() { isSilent.withLock { $0 = true } }
+    /// Ends the connection on the driver's side.
+    func hangUp() { shutdown(near.withLock { $0 }, SHUT_RDWR) }
     func block() { isBlocked.withLock { $0 = true } }
     func unblock() { isBlocked.withLock { $0 = false } }
     func close() {

@@ -17,9 +17,10 @@ extension SQLServerConnection {
             return .readOnly("the session's database or user has changed since the query ran")
         }
         let name = read.last ?? ""
+        let place = SQLServerDriver.quoted(read.map { $0.isEmpty ? "" : Self.bracketed($0) }.joined(separator: "."), prefix: "N")
         let found = try await self.read(
             """
-            declare @id int = object_id(\(SQLServerDriver.quoted(read.map { $0.isEmpty ? "" : Self.bracketed($0) }.joined(separator: "."), prefix: "N")));
+            declare @id int = object_id(\(place));
             select source_server, source_database, source_schema, source_table, source_column, error_message, db_name() own_database, @@textsize text_size
             from sys.dm_exec_describe_first_result_set(\(SQLServerDriver.quoted(source.sql, prefix: "N")), null, 1)
             where is_hidden = 0 or error_number is not null order by column_ordinal;
@@ -30,8 +31,13 @@ extension SQLServerConnection {
 
             select * from sys.tables where object_id = @id;
 
-            select c.name, coalesce(b.name, case when t.is_user_defined = 0 then t.name end, 'udt') type_name, c.max_length, c.precision, c.scale,
-                   c.is_identity, c.generated_always_type, c.encryption_type, c.collation_name, c.default_object_id
+            -- The server's own types first: a vector has the system type of a varbinary.
+            select c.name, case when t.is_user_defined = 0 and t.name <> 'sysname' then t.name when t.is_assembly_type = 1 then 'udt'
+                     else isnull(b.name, 'udt') end type_name, c.max_length, c.precision, c.scale,
+                   c.is_identity, c.is_computed, c.generated_always_type, c.encryption_type, c.collation_name, c.default_object_id,
+                   columnproperty(c.object_id, c.name, 'IsDeterministic') is_deterministic,
+                   case when c.is_masked = 1 and isnull(has_perms_by_name(null, 'DATABASE', 'UNMASK'), 0) = 0
+                     and isnull(has_perms_by_name(\(place), 'OBJECT', 'UNMASK', c.name, 'COLUMN'), 0) = 0 then 1 else 0 end is_hidden
             from sys.all_columns c left join sys.types t on t.user_type_id = c.user_type_id left join sys.types b on b.user_type_id = c.system_type_id
             where c.object_id = @id;
             """
@@ -68,13 +74,20 @@ extension SQLServerConnection {
         var description = try await describe(table)
         for place in description.columns.indices {
             // What a user's own type is made from: that says how a value is written.
-            description.columns[place].type = Self.plainType(made[description.columns[place].name] ?? [:])
+            guard let column = made[description.columns[place].name], column["type_name"] != "vector" else { continue }
+            description.columns[place].type = Self.plainType(column)
+        }
+        let types = Dictionary(description.columns.map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
+        // The row found by what is shown of one would be another row.
+        for place in description.columns.indices where made[description.columns[place].name]?["is_hidden"] == "1" {
+            description.columns[place].type = Self.masked
         }
         let editability = EditableRows.editability(of: table, description, names: shown.map { $0["source_column"] }) { type in
             switch type {
             case "float", "real": "has a type whose values are rounded"
             case "sql_variant": "has a type that cannot be compared"
             case Self.encrypted: "is encrypted"
+            case Self.masked: "is masked for this login"
             default: nil
             }
         }
@@ -83,6 +96,8 @@ extension SQLServerConnection {
         /// Why a column takes no value.
         func refusal(_ column: Record) -> String? {
             let name = column["name"] ?? ""
+            // The description has it from the definition, which not every login may see.
+            if column["is_computed"] == "1" { return "“\(name)” is computed by the table" }
             if column["is_identity"] == "1" { return "“\(name)” is numbered by the server" }
             if column["type_name"] == "timestamp" || column["generated_always_type"] != "0" { return "“\(name)” is set by the server" }
             if column["encryption_type"] != nil { return "“\(name)” is encrypted" }
@@ -91,18 +106,20 @@ extension SQLServerConnection {
         }
         for place in rows.columns.indices {
             guard let column = rows.columns[place].flatMap({ made[$0.name] }) else { continue }
+            if let type = types[column["name"] ?? ""] { rows.columns[place]?.type = type }
             if let reason = refusal(column) { rows.columns[place]?.readOnlyReason = reason }
+            rows.columns[place]?.changesByItself = column["is_computed"] == "1" && column["is_deterministic"] != "1"
             if ["char", "varchar", "text"].contains(column["type_name"]) { rows.columns[place]?.collation = column["collation_name"] }
         }
         // One with a default that is bound to it has that in no other way.
         rows.missingFromNewRows.removeAll { name in
             guard let column = made[name] else { return false }
-            return column["type_name"] == "timestamp" || column["generated_always_type"] != "0" || column["default_object_id"] != "0"
+            return column["is_computed"] == "1" || column["type_name"] == "timestamp" || column["generated_always_type"] != "0" || column["default_object_id"] != "0"
         }
         return .editable(rows)
     }
 
-    private static let encrypted = "(encrypted)"
+    private static let encrypted = "(encrypted)", masked = "(masked)"
 
     private static func plainType(_ column: Record) -> String {
         guard column["encryption_type"] == nil else { return encrypted }
@@ -127,7 +144,9 @@ extension SQLServerConnection {
         for (place, change) in changes.enumerated() {
             let values: [RowChange.Value]
             switch change {
-            case .update(let row, let set): values = set.filter { !row.indices.contains($0.column) || row[$0.column] != $0.text }
+            case .update(let row, let set):
+                // By their bytes, as the statements are: to Swift, an accent written in two ways is one string.
+                values = set.filter { !row.indices.contains($0.column) || row[$0.column].map { Array($0.utf8) } != $0.text.map { Array($0.utf8) } }
             case .insert(let set): values = set
             case .delete: continue
             }
@@ -206,9 +225,21 @@ extension SQLServerConnection {
         case "datetime", "smalldatetime":
             guard !isBlank else { throw RowSyntax.BadValue("write a date, or set it to NULL.") }
             // With hyphens the session's language says which is the day; without them nothing does.
-            if let parts = text.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[ T](.*))?/) {
-                return SQLServerDriver.quoted("\(parts.1)\(parts.2)\(parts.3)\(parts.4.map { " " + $0 } ?? "")", prefix: text.utf8.allSatisfy { $0 < 128 } ? "" : "N")
+            if let parts = text.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[ T](.*))?/), text.utf8.allSatisfy({ $0 < 128 }) {
+                let time = parts.4.map(String.init) ?? ""
+                // Only the form with a T takes a zone, and its day is plain as well.
+                if time.hasSuffix("Z") { return SQLServerDriver.quoted("\(parts.1)-\(parts.2)-\(parts.3)T\(time)") }
+                return SQLServerDriver.quoted("\(parts.1)\(parts.2)\(parts.3)\(time.isEmpty ? "" : " " + time)")
             }
+            // As it was typed: `Feb 1 2026`.
+            return SQLServerDriver.quoted(text, prefix: "N")
+        case "xml":
+            // The text goes as UTF-16, and the server refuses one that says it is something else. It does not keep this line.
+            var text = text
+            if let declaration = text.prefixMatch(of: /<\?xml[^>]*?(\s+encoding\s*=\s*(?:"[^"]*"|'[^']*'))/) {
+                text.removeSubrange(declaration.1.startIndex..<declaration.1.endIndex)
+            }
+            return SQLServerDriver.quoted(text, prefix: "N")
         case "date", "time", "datetime2", "datetimeoffset":
             // It would be 1900-01-01, or midnight.
             guard !isBlank else { throw RowSyntax.BadValue("write a date or a time, or set it to NULL.") }
@@ -229,6 +260,15 @@ extension SQLServerConnection {
     }
 
     // MARK: Saving
+
+    /// An error can end the whole transaction in SQL Server, and no savepoint keeps it from that. What the user has done in it is
+    /// worth more than rows that are read again.
+    func runAgain(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+        guard await !isInTransaction() else {
+            throw DatabaseError(kind: .query, message: "If the query failed, SQL Server could roll the transaction back. Run it to see the rows.")
+        }
+        return try await run(sql, rowLimit: rowLimit)
+    }
 
     func save(_ script: RowScript) async throws -> SavedRows {
         do {
