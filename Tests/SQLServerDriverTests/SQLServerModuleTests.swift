@@ -257,6 +257,103 @@ struct SQLServerModuleTests {
         }
     }
 
+    /// As the app does it: on a connection of its own, which is closed after.
+    private func rename(_ server: String, _ connection: any DatabaseConnection, _ object: CatalogObject, to name: String) async throws {
+        var settings = Servers.settings(server)
+        settings["database"] = await connection.currentDatabase()
+        let own = try await driver.connect(settings)
+        do {
+            let sql = try await own.script(renaming: object, to: name) ?? driver.statement(renaming: object, to: name)
+            _ = try await own.run(sql, rowLimit: 1)
+            #expect(await !own.isInTransaction())
+        } catch {
+            await own.close()
+            throw error
+        }
+        await own.close()
+    }
+
+    /// The text the server keeps has the new name too, and what was granted stays.
+    @Test(arguments: Servers.all) func aModuleIsRenamedWithItsText(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for (kind, old) in [
+                (.view, "v"), (.view, "quoted_view"), (.procedure, "p"), (.procedure, "quoted"), (.function, "scalar"), (.function, "listed"),
+                (.function, "filled"),
+            ] as [(CatalogObject.Kind, String)] {
+                let new = "new ]'\(old)"
+                func facts(_ name: String) async throws -> [String?]? {
+                    try await connection.run(
+                        """
+                        select object_id, uses_quoted_identifier, uses_ansi_nulls,
+                          (select count(*) from sys.database_permissions p where p.major_id = m.object_id and p.class = 1),
+                          (select count(*) from sys.extended_properties e where e.major_id = m.object_id and e.class = 1)
+                        from sys.sql_modules m where object_id = object_id(\(SQLServerDriver.quoted(SQLServerConnection.qualified("sales", name), prefix: "N")))
+                        """, rowLimit: 1).first?.rows.first
+                }
+                let before = try #require(try await facts(old))
+                try await rename(server, connection, object(kind, old), to: new)
+                #expect(try await facts(new) == before, "\(old)")
+                #expect(try await facts(old) == nil, "\(old)")
+                let text = try await value(connection, "select definition from sys.sql_modules where object_id = \(before[0] ?? "")")
+                #expect(text?.contains("[sales].[new ]]'\(old)]") == true, "\(text ?? "")")
+            }
+            #expect(try await value(connection, "select sales.[new ]]'scalar](2)") == "4")
+        }
+    }
+
+    @Test(arguments: Servers.all) func aRenamedViewKeepsItsIndexes(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            let before = try await connection.describe(object(.view, "indexed")).indexes
+            try await rename(server, connection, object(.view, "indexed"), to: "by id")
+            #expect(before.count == 2)
+            var after = try await connection.describe(object(.view, "by id")).indexes
+            for index in after.indices {
+                after[index].definition = after[index].definition?.replacingOccurrences(of: "[sales].[by id]", with: "[sales].[indexed]")
+            }
+            #expect(after == before)
+        }
+    }
+
+    /// There is no text to correct.
+    @Test(arguments: Servers.all) func anEncryptedModuleIsRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for (kind, name) in [(.procedure, "secret"), (.view, "secret_view")] as [(CatalogObject.Kind, String)] {
+                #expect(try await connection.script(renaming: object(kind, name), to: "other_\(name)") == nil)
+                try await rename(server, connection, object(kind, name), to: "other_\(name)")
+            }
+            #expect(try await value(connection, "exec sales.other_secret") == "1")
+            #expect(try await value(connection, "select a from sales.other_secret_view") == "1")
+        }
+    }
+
+    /// A taken name, one that others are bound to, and one whose text the server does not take again.
+    @Test(arguments: Servers.all) func aRefusedRenameLeavesTheOldOne(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            for batch in [
+                "create view sales.base with schemabinding as select id from sales.t", "create view sales.bound with schemabinding as select id from sales.base",
+                "create table sales.gone (a int)", "create view sales.broken as select a from sales.gone", "drop table sales.gone",
+            ] { _ = try await connection.run(batch, rowLimit: 1) }
+            for (old, new) in [("v", "t"), ("base", "other"), ("broken", "other")] {
+                let text = "select definition from sys.sql_modules where object_id = object_id('sales.\(old)')"
+                let before = try #require(try await value(connection, text))
+                await #expect(throws: DatabaseError.self, "\(old)") { try await rename(server, connection, object(.view, old), to: new) }
+                #expect(try await value(connection, text) == before)
+            }
+            #expect(try await value(connection, "select object_id('sales.other')") == nil)
+        }
+    }
+
+    @Test(arguments: Servers.all) func aSignedModuleIsNotRenamed(_ server: String) async throws {
+        try await withDatabase(server, Self.setup) { connection in
+            _ = try await connection.run(
+                "create certificate signer encryption by password = 'Any-Str0ng-pass' with subject = 'x'\nGO\n"
+                    + "add signature to sales.p by certificate signer with password = 'Any-Str0ng-pass'", rowLimit: 1)
+            await #expect { try await rename(server, connection, object(.procedure, "p"), to: "q") } throws: {
+                ($0 as? DatabaseError)?.message.contains("signed") == true
+            }
+        }
+    }
+
     @Test(arguments: Servers.all) func aCursorIsCalledAsOne(_ server: String) async throws {
         try await withDatabase(server, Self.setup) { connection in
             _ = try await connection.run(

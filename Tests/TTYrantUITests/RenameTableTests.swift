@@ -162,7 +162,7 @@ private struct RenamingServer: DatabaseDriver {
         window.newQueryTab(connection: "s", database: "app", schema: "shop", text: "select * from orders", runs: false)
         let query = try #require(window.activePane as? QueryPane)
         let design = try await design()
-        #expect(await window.renameTable("s", database: "app", table: orders, to: "sales"))
+        #expect(await window.rename("s", database: "app", orders, to: "sales"))
         #expect(design.place.table == "sales" && design.name == "sales")
         await wait { design.phase == .ready }
         #expect(design.design.table.name == "sales" && !design.isEdited)
@@ -180,7 +180,7 @@ private struct RenamingServer: DatabaseDriver {
         } else {
             design.addColumn()
         }
-        #expect(await !window.renameTable("s", database: "app", table: orders, to: "sales"))
+        #expect(await !window.rename("s", database: "app", orders, to: "sales"))
         #expect(ran.isEmpty && design.isEdited && design.place.table == "orders")
         #expect(answers.told.count == 1 && answers.told[0].contains("designer tab"))
     }
@@ -191,7 +191,7 @@ private struct RenamingServer: DatabaseDriver {
         await openTree()
         let design = try await design()
         server.state.withLock { $0.onRun = { await MainActor.run { design.addColumn() } } }
-        #expect(await window.renameTable("s", database: "app", table: orders, to: "sales"))
+        #expect(await window.rename("s", database: "app", orders, to: "sales"))
         #expect(design.place.table == "sales" && design.isEdited && !design.canReview && design.wasRenamedInEdit)
     }
     /// The tree's name field with "acc" typed in it.

@@ -531,9 +531,20 @@ final class ConnectionStore {
         editsTree: Bool = false, willSend: @MainActor () -> Void = {},
         check: @MainActor (any DatabaseConnection) async throws -> Void = { _ in }
     ) async throws {
+        try await change(id, database: database, editsTree: editsTree, willSend: willSend) { opened in
+            try await check(opened)
+            return sql
+        }
+    }
+
+    /// The same with a statement that the connection is needed to write.
+    private func change(
+        _ id: String, database: String?, editsTree: Bool = false, willSend: @MainActor () -> Void = {},
+        writing write: @MainActor (any DatabaseConnection) async throws -> String
+    ) async throws {
         let opened = try await open(id, database: database)
         do {
-            try await check(opened)
+            let sql = try await write(opened)
             try Task.checkCancellation()
             willSend()
             try await Self.runStoppably(sql, on: opened)
@@ -704,23 +715,27 @@ final class ConnectionStore {
         noteChange(id, database: database)
     }
 
-    /// Gives a table another name. The tree has it at once, before the
-    /// catalog is read again. `check` is as for `change`.
+    /// Gives a table, a view, a function or a procedure another name. The tree has it at once, before the
+    /// catalog is read again. `check` is asked right before the statement is sent, which it is not when that throws.
     func rename(
-        _ id: String, database: String?, table: CatalogObject, to name: String,
-        check: @MainActor (any DatabaseConnection) async throws -> Void = { _ in }
+        _ id: String, database: String?, _ object: CatalogObject, to name: String, check: @MainActor () throws -> Void = {}
     ) async throws {
         guard let driver = saved.connection(id).flatMap(driver) else {
             throw DatabaseError(kind: .connection, message: "The connection is no longer there.")
         }
-        try await change(id, database: database, sql: try driver.statement(renaming: table, to: name), editsTree: true, check: check)
+        let statement = try driver.statement(renaming: object, to: name)
+        try await change(id, database: database, editsTree: true) { connection in
+            let script = try await connection.script(renaming: object, to: name)
+            try check()
+            return script ?? statement
+        }
         guard case .loaded(var nodes)? = catalog(id, database: database) else { return }
         func rename(in nodes: inout [CatalogNode]) {
-            for place in nodes.indices where nodes[place].kind == table.kind.rawValue && nodes[place].name == table.name {
+            for place in nodes.indices where CatalogObject(nodes[place], schema: object.schema) == object {
                 nodes[place].name = name
             }
         }
-        if let schema = table.schema {
+        if let schema = object.schema {
             for place in nodes.indices where nodes[place].name == schema { rename(in: &nodes[place].children) }
         } else {
             rename(in: &nodes)

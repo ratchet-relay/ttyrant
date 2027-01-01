@@ -181,15 +181,17 @@ extension ConnectionsPanelModel {
         beginRenaming(Self.path(of: query), named: query.name) { self.onRenameSavedQuery(query, $0) }
     }
 
-    /// The same for a table. The field is gone while the server is asked, and
+    /// The same for a table, a view, a function or a procedure. The field is gone while the server is asked, and
     /// the row has its old name until that is done.
-    func beginRenaming(_ row: ConnectionsRow, _ table: CatalogObject) {
+    func beginRenaming(_ row: ConnectionsRow, _ object: CatalogObject) {
         guard case .object(let node) = row.content, let parent = row.parent else { return }
         selected = row.id
-        beginRenaming(row.id, named: table.name) { name in
+        beginRenaming(row.id, named: object.name) { name in
             Task {
-                guard await self.onRenameTable(row.connection, row.database, table, name) else { return }
-                self.follow(row.id, to: "\(parent)/\(name)", columns: node.children.map(\.name))
+                guard await self.onRename(row.connection, row.database, object, name) else { return }
+                var renamed = node
+                renamed.name = name
+                self.follow(row.id, to: "\(parent)/\(renamed.rowName)", columns: node.children.map(\.name))
             }
             return true
         }
@@ -200,7 +202,7 @@ extension ConnectionsPanelModel {
         renaming = Renaming(id: renamings, path: path, oldName: name, name: name, rename: rename)
     }
 
-    /// A table's row has another path now: it stays open, and selected.
+    /// The row has another path now: it stays open, and selected.
     private func follow(_ old: String, to new: String, columns: [String]) {
         if expanded.remove(old) != nil { expanded.insert(new) }
         if selected == old {

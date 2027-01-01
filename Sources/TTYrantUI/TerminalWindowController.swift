@@ -249,8 +249,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onListTables = { [weak self] in self?.openTableList($0, database: $1, schema: $2) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onCopyDDL = { [weak self] in self?.copyDDL($0, database: $1, of: $2) }
-        connectionsModel.onRenameTable = { [weak self] in
-            await self?.renameTable($0, database: $1, table: $2, to: $3) ?? false
+        connectionsModel.onRename = { [weak self] in
+            await self?.rename($0, database: $1, $2, to: $3) ?? false
         }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
         connectionsModel.onNewDatabase = { [weak self] in self?.showDatabaseSheet($0, .create) }
@@ -735,9 +735,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Brings forward the tab a view is edited in, if this window has it.
     func reveal(view: CatalogObject, database: String?, on connection: String) -> Bool {
         let found = panes.first {
-            guard let pane = $0.value as? QueryPane, let tab = pane.viewTab else { return false }
-            return pane.savedConnectionID == connection && tab.name == view.name && tab.schema == view.schema
-                && tab.database == database
+            ($0.value as? QueryPane)?.isEditor(of: view, database: database, on: connection) == true
         }
         return found.map { reveal($0.key) } ?? false
     }
@@ -783,29 +781,32 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return reveal(id)
     }
 
-    /// Gives a table another name, which the designer tabs on it take too.
-    /// Not while one has changes that are not applied. False when it kept
-    /// its name, once the user has been told why.
-    func renameTable(_ connection: String, database: String?, table: CatalogObject, to name: String) async -> Bool {
+    /// Gives a table, a view, a function or a procedure another name, which
+    /// the tabs it is designed or edited in take too. Not while one has
+    /// changes that are not applied. False when it kept its name, once the
+    /// user has been told why.
+    func rename(_ connection: String, database: String?, _ object: CatalogObject, to name: String) async -> Bool {
         guard let app else { return false }
-        let place = TablePlace(connection: connection, database: database, schema: table.schema, table: table.name)
-        func designs() -> [TableDesignModel] {
-            app.allWindows(first: self).flatMap(\.panes.values).compactMap { ($0 as? TableDesignPane)?.model }
-                .filter { $0.place == place }
+        func tabs() -> [any RenamedPane] {
+            app.allWindows(first: self).flatMap(\.panes.values).compactMap { $0 as? any RenamedPane }
+                .filter { $0.isEditor(of: object, database: database, on: connection) }
         }
-        func checkDesigns() throws {
-            guard designs().contains(where: \.isEdited) else { return }
+        func checkTabs() throws {
+            guard tabs().contains(where: \.hasEditsOfObject) else { return }
             throw DatabaseError(
-                kind: .query, message: "It has changes in a designer tab that are not applied. Apply or discard them first.")
+                kind: .query,
+                message: object.kind.isRoutine || object.kind.isView
+                    ? "It has changes in a tab that are not saved. Save or discard them first."
+                    : "It has changes in a designer tab that are not applied. Apply or discard them first.")
         }
         do {
-            try checkDesigns()
+            try checkTabs()
             // Again once connected: that can take a while.
-            try await app.connections.rename(connection, database: database, table: table, to: name) { _ in try checkDesigns() }
-            for design in designs() { design.tableWasRenamed(to: name) }
+            try await app.connections.rename(connection, database: database, object, to: name, check: checkTabs)
+            for tab in tabs() { tab.objectWasRenamed(to: name) }
             return true
         } catch {
-            queryPrompts.failed("“\(table.name)” could not be renamed.", ConnectionStore.describe(error))
+            queryPrompts.failed("“\(object.name)” could not be renamed.", ConnectionStore.describe(error))
             return false
         }
     }
@@ -1037,7 +1038,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 self?.openTable(place.connection, database: place.database, schema: $0.schema, table: $0.name)
             }
             tables.onRename = { [weak self] in
-                await self?.renameTable(place.connection, database: place.database, table: $0, to: $1) ?? false
+                await self?.rename(place.connection, database: place.database, $0, to: $1) ?? false
             }
         }
         if let edited = pane as? any ReviewedPane {

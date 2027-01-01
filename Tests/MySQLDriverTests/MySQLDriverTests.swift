@@ -2176,6 +2176,43 @@ struct MySQLRenameTests {
         for sql in ["drop table `New ``Name`, taken"] { try await run(sql) }
         await connection.close()
     }
+
+    /// Rights given on it alone would stay with the old name: then it keeps that.
+    @Test func aViewIsRenamedUnlessRightsWouldBeLost() async throws {
+        let driver = MySQLDriver()
+        let settings = try #require(TestServer.shared).settings
+        let connection = try await driver.connect(settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        let database = try #require(connection.database)
+        for sql in [
+            "drop view if exists `Old View`, `New ``View`", "drop user if exists view_reader", "create view `Old View` as select 1 a",
+            "create user view_reader identified by 'reads'", "grant select on `Old View` to view_reader",
+        ] { try await run(sql) }
+        let (old, new) = (CatalogObject(kind: .view, name: "Old View"), CatalogObject(kind: .view, name: "New `View"))
+        await #expect { try await connection.script(renaming: old, to: new.name) } throws: {
+            ($0 as? DatabaseError)?.message.contains("view_reader@%") == true
+        }
+        // One who may not look is told that.
+        var others = settings
+        (others["user"], others["password"]) = ("view_reader", "reads")
+        let reader = try await driver.connect(others)
+        await #expect { try await reader.script(renaming: old, to: new.name) } throws: {
+            ($0 as? DatabaseError)?.message.contains("may not see") == true
+        }
+        await reader.close()
+        // Rights on the whole database stay.
+        for sql in ["revoke select on `Old View` from view_reader", "grant select on `\(database)`.* to view_reader"] { try await run(sql) }
+        #expect(try await connection.script(renaming: old, to: new.name) == nil)
+        try await run(try driver.statement(renaming: old, to: new.name))
+        #expect(try await connection.viewDefinition(of: new).query.contains("1"))
+        await #expect(throws: DatabaseError.self) { try await connection.viewDefinition(of: old) }
+        for sql in ["drop view `New ``View`", "drop user view_reader"] { try await run(sql) }
+        await connection.close()
+    }
+
+    @Test func routinesAreNotOfferedANewName() {
+        #expect(MySQLDriver().capabilities.renamableKinds == [.table, .view])
+    }
 }
 
 /// Making and dropping databases on a server.

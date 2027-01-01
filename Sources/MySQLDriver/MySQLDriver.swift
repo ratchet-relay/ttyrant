@@ -62,12 +62,20 @@ public struct MySQLDriver: DatabaseDriver {
         ["mysql", "sys", "information_schema", "performance_schema"].contains(name.lowercased())
     }
 
+    /// `ALTER TABLE` takes no view. Nothing renames a function or a procedure: it would have to be dropped.
+    public func statement(renaming object: CatalogObject, to name: String) throws -> String {
+        guard object.kind == .view else { return dialect.statement(renaming: object, to: name) }
+        func qualified(_ name: String) -> String { [object.schema, name].compactMap { $0 }.map(dialect.identifier).joined(separator: ".") }
+        return "RENAME TABLE \(qualified(object.name)) TO \(qualified(name))"
+    }
+
     /// `DROP TABLE ... CASCADE` parses and does nothing, and a truncated
     /// table always counts from 1 again, so neither is offered.
     public var capabilities: DriverCapabilities {
         // A trigger here cannot be switched off, has no comment, and holds its own body.
         DriverCapabilities(
-            replaceableKinds: [.view], canDesignTables: true, autoIncrementTypes: ["tinyint", "smallint", "mediumint", "int", "bigint"],
+            replaceableKinds: [.view], renamableKinds: [.table, .view], canDesignTables: true,
+            autoIncrementTypes: ["tinyint", "smallint", "mediumint", "int", "bigint"],
             onUpdateTypes: ["timestamp", "datetime"],
             collatedTypes: ["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"],
             columnTypes: [

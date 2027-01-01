@@ -197,7 +197,8 @@ extension ConnectionsPanelModel {
         let changes = canChange ? TableChange.choices(for: object.kind) : []
         return [
             first,
-            isTable && canChange ? [.init("Rename") { own.map { $0.rename() } ?? self.beginRenaming(row, object) }] : [],
+            canRename(object, database: database, on: id)
+                ? [.init("Rename") { own.map { $0.rename() } ?? self.beginRenaming(row, object) }] : [],
             changes.map { change in
                 .init(change.title(for: object.kind), change == .drop ? .delete : nil) {
                     self.onChangeTable(id, database, object, change)

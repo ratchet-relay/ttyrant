@@ -83,6 +83,11 @@ final class ConnectionsPanelModel: HistoryPanel {
             && canChangeTables(database: database, schema: object.schema, on: id)
     }
 
+    func canRename(_ object: CatalogObject, database: String?, on id: String) -> Bool {
+        driver(of: id)?.capabilities.renamableKinds.contains(object.kind) == true
+            && canChangeTables(database: database, schema: object.schema, on: id)
+    }
+
     func edit(_ object: CatalogObject, database: String?, on id: String) {
         object.kind.isRoutine ? onEditRoutine(id, database, object) : onEditView(id, database, object)
     }
@@ -195,9 +200,9 @@ final class ConnectionsPanelModel: HistoryPanel {
     @ObservationIgnored var onNewDatabase: (String) -> Void = { _ in }
     /// A connection's id and its database, to drop once the user has confirmed.
     @ObservationIgnored var onDropDatabase: (String, String) -> Void = { _, _ in }
-    /// A connection's id, its database, the table and the new name for it.
+    /// A connection's id, its database, the table, view or function, and the new name for it.
     /// False when it kept the old one, once the user has been told why.
-    @ObservationIgnored var onRenameTable: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }
+    @ObservationIgnored var onRename: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }
     /// A connection's id, its database, the table to copy, and whether with its rows.
     @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table, and what to do to keep it in shape.

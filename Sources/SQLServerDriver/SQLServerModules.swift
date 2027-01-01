@@ -135,11 +135,43 @@ extension SQLServerConnection {
     private func replacement(_ object: CatalogObject) async throws -> (text: String, module: Record) {
         guard !isBefore2016 else { throw DatabaseError(kind: .query, message: "A \(object.kind.rawValue) can be edited on SQL Server 2016 and newer only.") }
         let module = try await module(object).module
-        let (schema, name) = (module["schema_name"] ?? "", module["name"] ?? "")
-        guard let named = SQLServerScript.renamed(module["definition"] ?? "", to: (schema, name), kinds: Self.words(for: object.kind)),
-            let text = SQLServerModule.replacing(named)
-        else { throw DatabaseError(kind: .query, message: "The name of \(name) was not found in its definition, so it cannot be edited here.") }
-        return (text.trimmingCharacters(in: .whitespacesAndNewlines), module)
+        guard let text = Self.replacement(module, object.kind, named: module["name"] ?? "") else {
+            throw DatabaseError(
+                kind: .query, message: "The name of \(module["name"] ?? "") was not found in its definition, so it cannot be edited here.")
+        }
+        return (text, module)
+    }
+
+    private static func replacement(_ module: Record, _ kind: CatalogObject.Kind, named name: String) -> String? {
+        SQLServerScript.renamed(module["definition"] ?? "", to: (module["schema_name"] ?? "", name), kinds: words(for: kind))
+            .flatMap(SQLServerModule.replacing)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The name in the text of a module is changed too: it is saved again under the new one, in one transaction with the renaming. An
+    /// encrypted one and one of an assembly have no text to correct.
+    func script(renaming object: CatalogObject, to name: String) async throws -> String? {
+        guard object.kind == .view || object.kind.isRoutine else { return nil }
+        func refusal(_ message: String) -> DatabaseError { DatabaseError(kind: .query, message: message) }
+        let module = try await module(object, takesHidden: true).module
+        guard module["definition"] != nil else { return nil }
+        guard !isBefore2016 else { throw refusal("A \(object.kind.rawValue) can be renamed on SQL Server 2016 and newer only.") }
+        guard (module["signatures"] ?? "0") == "0" else {
+            throw refusal("It is signed, and renaming it would lose the signature, with the permissions that gives it.")
+        }
+        guard let text = Self.replacement(module, object.kind, named: name) else {
+            throw refusal("Its name was not found in its definition, which would keep the old one.")
+        }
+        var indexes: [String] = []
+        if object.kind == .view {
+            var parts = try await parts(of: object)
+            // Throws under the name it has now.
+            _ = try SQLServerTableWriter(parts).viewIndexes()
+            parts.about["name"] = name
+            indexes = try SQLServerTableWriter(parts).viewIndexes()
+        }
+        let settings = SQLServerScript.unusualSettings(module).map { "SET \($0) OFF;\n" }.joined()
+        let batches = [settings + "BEGIN TRANSACTION;\n", try SQLServerDriver().statement(renaming: object, to: name) + ";\n", text + "\n"]
+        return (batches + indexes + ["COMMIT;\n"]).joined(separator: "GO\n")
     }
 
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition {

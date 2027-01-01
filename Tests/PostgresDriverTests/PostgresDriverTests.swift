@@ -2674,6 +2674,43 @@ struct PostgresRenameTests {
         for sql in ["drop schema rename_here cascade"] { try await run(sql) }
         await connection.close()
     }
+
+    /// Functions that share a name are told apart, and what was granted stays.
+    @Test func viewsAndRoutinesAreRenamed() async throws {
+        let driver = PostgresDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        for sql in [
+            "drop schema if exists rename_others cascade", "create schema rename_others",
+            "create view rename_others.v as select 1 a", "create materialized view rename_others.m as select 1 a",
+            #"create function rename_others."Sum"(a int, variadic b text[] default '{}', out c int) language sql as 'select 1'"#,
+            #"create function rename_others."Sum"(a text) returns int language sql as 'select 2'"#,
+            "create procedure rename_others.p(a int, inout b int) language sql as 'select 1'",
+            "grant select on rename_others.v, rename_others.m to public",
+            "revoke execute on all routines in schema rename_others from public",
+            "grant execute on all routines in schema rename_others to pg_monitor",
+        ] { try await run(sql) }
+        func nodes() async throws -> [CatalogNode] { try await connection.catalog().first { $0.name == "rename_others" }?.children ?? [] }
+        func granted() async throws -> [[String?]] {
+            try await connection.run(
+                """
+                select oid::text, relacl::text from pg_class where relnamespace = 'rename_others'::regnamespace
+                union all select oid::text, proacl::text from pg_proc where pronamespace = 'rename_others'::regnamespace order by 1
+                """, rowLimit: 10).first?.rows ?? []
+        }
+        let (before, grants) = (try await nodes(), try await granted())
+        #expect(before.count == 5 && grants.count == 5)
+        for node in before where node.signature != "a text" {
+            let object = try #require(CatalogObject(node, schema: "rename_others"))
+            #expect(driver.capabilities.renamableKinds.contains(object.kind))
+            try await run(try driver.statement(renaming: object, to: "New \(node.name)"))
+        }
+        let after = Set(try await nodes().map { "\($0.kind) \($0.name)(\($0.signature ?? ""))" })
+        #expect(after == Set(before.map { "\($0.kind) \($0.signature == "a text" ? "" : "New ")\($0.name)(\($0.signature ?? ""))" }))
+        #expect(try await granted() == grants)
+        try await run("drop schema rename_others cascade")
+        await connection.close()
+    }
 }
 
 /// Making and dropping databases on a server.

@@ -345,6 +345,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// `DatabaseConnection.viewDefinition(of:)` gives. Some are dropped and
     /// made again for it: see `ViewDefinition.recreation`.
     public var replaceableKinds: Set<CatalogObject.Kind>
+    /// What can be given another name. A connection refuses one that would lose what was granted on it.
+    public var renamableKinds: Set<CatalogObject.Kind>
     /// Whether a transaction can take back a `CREATE`, `ALTER` or `DROP`.
     public var hasTransactionalDDL: Bool
     /// Whether `DatabaseDriver.script(for:)` can write its tables.
@@ -423,7 +425,8 @@ public struct DriverCapabilities: Equatable, Sendable {
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
-        replaceableKinds: Set<CatalogObject.Kind> = [], hasTransactionalDDL: Bool = false,
+        replaceableKinds: Set<CatalogObject.Kind> = [], renamableKinds: Set<CatalogObject.Kind> = [.table, .foreignTable],
+        hasTransactionalDDL: Bool = false,
         canDesignTables: Bool = false, identityTypes: Set<String> = [], autoIncrementTypes: Set<String> = [],
         onUpdateTypes: Set<String> = [], collatedTypes: Set<String> = [], columnTypes: [String] = [],
         otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
@@ -441,6 +444,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.dropOptions = dropOptions
         self.refreshOptions = refreshOptions
         self.replaceableKinds = replaceableKinds
+        self.renamableKinds = renamableKinds
         self.hasTransactionalDDL = hasTransactionalDDL
         self.canDesignTables = canDesignTables
         self.identityTypes = identityTypes

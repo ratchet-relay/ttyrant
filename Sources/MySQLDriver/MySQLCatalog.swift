@@ -91,6 +91,33 @@ extension MySQLConnection {
         }
     }
 
+    /// Writes nothing of its own. Rights given on a view alone stay with its old name, so one that has any keeps that.
+    func script(renaming object: CatalogObject, to name: String) async throws -> String? {
+        guard object.kind == .view else { return nil }
+        return try await reading {
+            let users: [String]
+            do {
+                // A server that ignores the case of names can have this one in lower case.
+                func matches(_ column: String, _ value: String) -> String {
+                    "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
+                }
+                users = try self.records(
+                    """
+                    SELECT * FROM mysql.tables_priv WHERE \(matches("Db", object.schema.map(Self.literal) ?? "DATABASE()"))
+                      AND \(matches("Table_name", Self.literal(object.name)))
+                    """
+                ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
+            } catch let error as DatabaseError where error.kind == .query {
+                throw DatabaseError(
+                    kind: .query, message: "Rights given on this view alone would be lost, and this user may not see whether there are any.")
+            }
+            guard users.isEmpty else {
+                throw DatabaseError(kind: .query, message: "Rights given on this view alone would be lost: \(users.joined(separator: ", ")).")
+            }
+            return nil
+        }
+    }
+
     /// A routine runs with the SQL mode it was made in, so the one it had is
     /// kept. Dropping it takes the rights given on it alone.
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
