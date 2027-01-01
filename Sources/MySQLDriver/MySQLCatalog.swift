@@ -96,22 +96,10 @@ extension MySQLConnection {
     func script(renaming object: CatalogObject, to name: String) async throws -> String? {
         guard object.kind == .view else { return nil }
         return try await reading {
-            // A server that ignores the case of names can have this one in lower case.
-            func matches(_ column: String, _ value: String) -> String {
-                "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
-            }
-            func users(of name: String) throws -> String? {
-                let users = try self.records(
-                    """
-                    SELECT * FROM mysql.tables_priv WHERE \(matches("Db", object.schema.map(Self.literal) ?? "DATABASE()"))
-                      AND \(matches("Table_name", Self.literal(name)))
-                    """
-                ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
-                return users.isEmpty ? nil : users.joined(separator: ", ")
-            }
             let (lost, gained): (String?, String?)
             do {
-                (lost, gained) = (try users(of: object.name), try users(of: name))
+                (lost, gained) = (
+                    try self.users(withRightsOn: object.name, in: object.schema), try self.users(withRightsOn: name, in: object.schema))
             } catch let error as DatabaseError where error.kind == .query {
                 throw DatabaseError(
                     kind: .query, message: "Rights given on this view alone would be lost, and this user may not see whether there are any.")
@@ -122,6 +110,50 @@ extension MySQLConnection {
             }
             return nil
         }
+    }
+
+    /// A table is renamed all the same, unlike a view: many users may not see these rights, and could rename none.
+    func warning(renaming object: CatalogObject, to name: String) async throws -> String? {
+        guard object.kind == .table else { return nil }
+        return try await reading {
+            // To such a server they are one name, and the rights stay.
+            if object.name.lowercased() == name.lowercased(),
+                try self.records("SELECT @@lower_case_table_names AS FOLDS").first?["FOLDS"] != "0"
+            {
+                return nil
+            }
+            do {
+                let lost = try self.users(withRightsOn: object.name, in: object.schema).map {
+                    "Permissions given on this table alone stay with the name \(object.name), and apply to the next table that gets it: \($0)."
+                }
+                let gained = try self.users(withRightsOn: name, in: object.schema).map {
+                    "There are permissions left on the name \(name), which will apply to this table: \($0)."
+                }
+                let warnings = [lost, gained].compactMap { $0 }
+                return warnings.isEmpty ? nil : warnings.joined(separator: "\n\n")
+            } catch let error as DatabaseError where error.kind == .query {
+                return "Permissions given on a table alone stay with its name. This user may not see whether there are any on "
+                    + "\(object.name), which would be lost, or on \(name), which would apply to this table."
+            }
+        }
+    }
+
+    /// Who was given rights on a table or a view alone, or on columns of it. They go by its name, whether or not it is there.
+    private func users(withRightsOn name: String, in schema: String?) throws -> String? {
+        // A server that ignores the case of names can have this one in lower case.
+        func matches(_ column: String, _ value: String) -> String {
+            "(\(column) = \(value) OR (@@lower_case_table_names <> 0 AND LOWER(\(column)) = LOWER(\(value))))"
+        }
+        let users = try records(
+            """
+            SELECT * FROM mysql.tables_priv WHERE \(matches("Db", schema.map(Self.literal) ?? "DATABASE()"))
+              AND \(matches("Table_name", Self.literal(name)))
+            """
+        ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.sorted()
+        guard !users.isEmpty else { return nil }
+        // An alert is as tall as its text: with them all, its buttons could be below the screen.
+        let (named, others) = (users.prefix(10).joined(separator: ", "), users.count - 10)
+        return others > 0 ? "\(named) and \(others) more" : named
     }
 
     /// A routine runs with the SQL mode it was made in, so the one it had is

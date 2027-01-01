@@ -716,9 +716,11 @@ final class ConnectionStore {
     }
 
     /// Gives a table, a view, a function or a procedure another name. The tree has it at once, before the
-    /// catalog is read again. `check` is asked right before the statement is sent, which it is not when that throws.
+    /// catalog is read again. `confirm` is asked when the connection has a warning: false throws a
+    /// `CancellationError`. `check` is asked right before the statement is sent, which it is not when that throws.
     func rename(
-        _ id: String, database: String?, _ object: CatalogObject, to name: String, check: @MainActor () throws -> Void = {}
+        _ id: String, database: String?, _ object: CatalogObject, to name: String,
+        confirm: @MainActor (String) async -> Bool, check: @MainActor () throws -> Void = {}
     ) async throws {
         guard let driver = saved.connection(id).flatMap(driver) else {
             throw DatabaseError(kind: .connection, message: "The connection is no longer there.")
@@ -726,6 +728,9 @@ final class ConnectionStore {
         let statement = try driver.statement(renaming: object, to: name)
         try await change(id, database: database, editsTree: true) { connection in
             let script = try await connection.script(renaming: object, to: name)
+            if let warning = try await connection.warning(renaming: object, to: name) {
+                guard await confirm(warning) else { throw CancellationError() }
+            }
             try check()
             return script ?? statement
         }

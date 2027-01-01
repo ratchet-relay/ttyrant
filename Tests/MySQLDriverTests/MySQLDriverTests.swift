@@ -2177,6 +2177,92 @@ struct MySQLRenameTests {
         await connection.close()
     }
 
+    /// Rights given on it alone stay with the old name, which the user is told before.
+    @Test func aTableWarnsOfRightsThatGoByItsName() async throws {
+        let driver = MySQLDriver()
+        let settings = try #require(TestServer.shared).settings
+        let connection = try await driver.connect(settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        let database = try #require(connection.database)
+        for sql in [
+            "drop table if exists rights_old, `Rights ``New`", "drop user if exists table_reader, table_writer",
+            "create table rights_old (a int, b int)", "create user table_reader identified by 'reads'", "create user table_writer",
+            "grant select on `\(database)`.* to table_reader",
+        ] { try await run(sql) }
+        let (old, new) = (CatalogObject(kind: .table, name: "rights_old"), "Rights `New")
+        // Rights on the whole database stay.
+        #expect(try await connection.warning(renaming: old, to: new) == nil)
+        for sql in ["grant select on rights_old to table_reader", "grant update (b) on rights_old to table_writer"] { try await run(sql) }
+        let lost = try #require(try await connection.warning(renaming: old, to: new))
+        #expect(lost.contains("stay with the name rights_old") && lost.contains("table_reader@%, table_writer@%"))
+        #expect(!lost.contains("left on the name"))
+        // One who may not look is told that.
+        var others = settings
+        (others["user"], others["password"]) = ("table_reader", "reads")
+        let reader = try await driver.connect(others)
+        #expect(try await reader.warning(renaming: old, to: new)?.contains("may not see") == true)
+        await reader.close()
+        // The warning is true, and the rights now wait on the old name.
+        #expect(try await connection.script(renaming: old, to: new) == nil)
+        try await run(try driver.statement(renaming: old, to: new))
+        let renamed = CatalogObject(kind: .table, name: new)
+        #expect(try await connection.warning(renaming: renamed, to: "rights_other") == nil)
+        let gained = try #require(try await connection.warning(renaming: renamed, to: old.name))
+        #expect(gained.contains("left on the name rights_old") && gained.contains("table_reader@%, table_writer@%"))
+        #expect(!gained.contains("stay with the name"))
+        for sql in ["drop table `Rights ``New`", "drop user table_reader, table_writer"] { try await run(sql) }
+        await connection.close()
+    }
+
+    /// The prompt has to fit on the screen.
+    @Test func manyUsersWithRightsAreCounted() async throws {
+        let driver = MySQLDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        let users = (10...21).map { "many_\($0)" }
+        for sql in [
+            "drop table if exists rights_many", "drop user if exists \(users.joined(separator: ", "))", "create table rights_many (a int)",
+            "create user \(users.joined(separator: ", "))", "grant select on rights_many to \(users.prefix(10).joined(separator: ", "))",
+        ] { try await run(sql) }
+        let table = CatalogObject(kind: .table, name: "rights_many")
+        let ten = try #require(try await connection.warning(renaming: table, to: "rights_few"))
+        #expect(ten.hasSuffix("many_18@%, many_19@%."))
+        try await run("grant select on rights_many to many_20, many_21")
+        let twelve = try #require(try await connection.warning(renaming: table, to: "rights_few"))
+        #expect(twelve.hasSuffix("many_18@%, many_19@% and 2 more.") && !twelve.contains("many_20"))
+        for sql in ["drop table rights_many", "drop user \(users.joined(separator: ", "))"] { try await run(sql) }
+        await connection.close()
+    }
+
+    /// Where the server takes both for one name, the rights stay.
+    @Test func aTableThatChangesOnlyItsCaseWarnsWhereRightsAreLost() async throws {
+        let driver = MySQLDriver()
+        let settings = try #require(TestServer.shared).settings
+        let connection = try await driver.connect(settings)
+        func run(_ sql: String) async throws -> String? { try await connection.run(sql, rowLimit: 1).last?.rows.first?.first ?? nil }
+        let folding = try await run("select @@lower_case_table_names")
+        // With 1 there is no other case to change to.
+        if folding != "1" {
+            for sql in [
+                "drop table if exists case_old", "drop table if exists Case_Old", "drop user if exists case_reader",
+                "create table case_old (a int)", "create user case_reader identified by 'reads'", "grant select on case_old to case_reader",
+            ] { _ = try await run(sql) }
+            let old = CatalogObject(kind: .table, name: "case_old")
+            #expect(try await connection.warning(renaming: old, to: "Case_Old") == nil || folding == "0")
+            #expect(try await connection.warning(renaming: old, to: "Case_Old") != nil || folding == "2")
+            _ = try await run(try driver.statement(renaming: old, to: "Case_Old"))
+            var others = settings
+            (others["user"], others["password"]) = ("case_reader", "reads")
+            // It may be let in to a database only for the table it has rights on.
+            let reader = try await driver.connect(others)
+            let reads = (try? await reader.run("select * from Case_Old", rowLimit: 1)) != nil
+            #expect(reads == (folding == "2"))
+            await reader.close()
+            for sql in ["drop table Case_Old", "drop user case_reader"] { _ = try await run(sql) }
+        }
+        await connection.close()
+    }
+
     /// Rights given on it alone would stay with the old name: then it keeps that.
     @Test func aViewIsRenamedUnlessRightsWouldBeLost() async throws {
         let driver = MySQLDriver()
