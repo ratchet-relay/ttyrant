@@ -124,7 +124,7 @@ struct TableDuplicateSheet: View {
                         Toggle(part.rawValue, isOn: model.binding(part))
                     }
                     DialogNote("Columns, the primary key, constraints and indexes are always copied.")
-                    Label("Triggers will not be copied.", icon: .warning)
+                    Label("Triggers and permissions will not be copied.", icon: .warning)
                         .font(.callout)
                         .foregroundStyle(Color.part(.warning))
                 }

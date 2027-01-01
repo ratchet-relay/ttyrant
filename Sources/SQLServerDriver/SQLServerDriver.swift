@@ -166,6 +166,8 @@ public struct SQLServerDriver: DatabaseDriver {
     /// is written after it, for the server to drop instead. Doubling both is not enough before a return alone, where a
     /// long text and a short one are read differently. In pieces put together with `+`, a few thousand such
     /// lines are more than the server can take.
+    ///
+    /// For what is dropped like that, `sqlcmd` also finds none of its variables in `$(HOME)`. It would put their values there.
     static func quoted(_ value: String, prefix: String = "") -> String {
         let escaped = Array(value.escaping(["'": "''"]).utf8)
         var written: [UInt8] = []
@@ -173,6 +175,7 @@ public struct SQLServerDriver: DatabaseDriver {
         for (index, byte) in escaped.enumerated() {
             written.append(byte)
             if byte == 0x5C, index + 1 < escaped.count, [10, 13].contains(escaped[index + 1]) { written += [0x5C, 10] }
+            if byte == 0x24, index + 1 < escaped.count, escaped[index + 1] == 0x28 { written += [0x5C, 10] }
         }
         return "\(prefix)'\(String(decoding: written, as: UTF8.self))'"
     }

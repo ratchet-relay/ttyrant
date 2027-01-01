@@ -456,9 +456,15 @@ struct SQLServerTableWriter {
         return script.text
     }
 
-    /// The table with its columns and keys.
-    func addTable(to script: inout SQLServerScript) {
+    /// The table with its columns and keys. `guards` has nothing after it run where it could not be made: `sqlcmd` goes on, and the rows would
+    /// go to one that was there.
+    func addTable(to script: inout SQLServerScript, guards: Bool = false) {
         script.add(tableStatement)
+        if guards {
+            script.endBatch()
+            script.add("IF @@ERROR <> 0 SET NOEXEC ON")
+            script.endBatch()
+        }
         if let escalation = parts.table["lock_escalation_desc"], escalation != "TABLE" { script.add("ALTER TABLE \(name) SET (LOCK_ESCALATION = \(escalation))") }
     }
 
