@@ -110,12 +110,15 @@ struct DialogSQL: View {
     private static let end = "end of the mark"
 
     /// What to scroll to: the last line of the text up to the end of the mark, which wraps as the text itself does.
+    /// Gone once the user scrolls: on a busy main queue SwiftUI can still hold on to it then, and would scroll back.
     private var end: some View {
         Text(mark.map { (sql as NSString).substring(to: NSMaxRange($0)) } ?? "")
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .hidden()
-            .overlay(alignment: .bottom) { Color.clear.frame(height: 14).id(Self.end) }
+            .overlay(alignment: .bottom) {
+                if isFollowing { Color.clear.frame(height: 14).id(Self.end) }
+            }
             .accessibilityHidden(true)
     }
 }

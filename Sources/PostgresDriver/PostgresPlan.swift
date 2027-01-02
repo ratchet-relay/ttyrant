@@ -468,7 +468,7 @@ enum PostgresPlan {
 
     private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
         // Where a limit stops it, the server guesses how many rows it takes to find enough.
-        guard let test = node.countTest, !node.mayStopAtAMatch, node.timesPaid >= node.runs * 0.99, let least = node.leastCounted else { return nil }
+        guard let test = node.countTest, !node.mayStopEarly, node.timesPaid >= node.runs * 0.99, let least = node.leastCounted else { return nil }
         return .init(test, runs: node.timesPaid, leastRuns: node.timesPaid * least, isUsedElsewhere: node.isCountUsedElsewhere)
     }
 
@@ -647,7 +647,7 @@ enum PostgresPlan {
         /// Whether nothing above it stops it early, as a limit does, or a loop that looks for one match.
         var isReadToItsEnd: Bool {
             // One whole run at least: a later part of an `Append` may never start.
-            rowsPaid >= max(timesPaid, 1) * 0.99 && !mayStopAtAMatch
+            rowsPaid >= max(timesPaid, 1) * 0.99 && isReached(isStartEnough: false)
         }
         /// Whether it is a join that looks for one match only.
         var stopsAtOne: Bool {
@@ -668,23 +668,116 @@ enum PostgresPlan {
             return isUnknown || inner.contains { $0.relationship != "InitPlan" && $0.isGuess(parameters: parameters) }
         }
         /// Whether something above it may stop it early that its cost does not show.
-        var mayStopAtAMatch: Bool {
+        var mayStopEarly: Bool { !isReached(isStartEnough: false) }
+        /// Whether it runs at all, as far as the plan can tell.
+        private var isStarted: Bool { timesPaid >= 0.99 && isReached(isStartEnough: true) }
+
+        /// Whether the steps above it read it to its end, or only start it where that is enough.
+        private func isReached(isStartEnough: Bool) -> Bool {
             var node = self
-            // Whether a step takes all its rows before it gives any.
-            var isTakenWhole = false
+            // Whether all its rows are taken once the step that `node` is at starts.
+            var isTakenWhole = isStartEnough
+            let isReader = isStartEnough || type == "CTE Scan"
+            // Whether a condition that is checked once, before anything is read, can keep it from starting.
+            var isGated = false
             while let above = node.parent {
-                // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
-                if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return true }
-                // It stops once the number it gives is past what is asked for.
-                if above.type == "WindowAgg", above.json["Run Condition"] != nil, !isTakenWhole { return true }
-                // A `WITH` query is read as what takes its rows asks for them, and is charged whole too.
-                if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return true }
+                // A `WITH` query is read as what takes its rows asks for them, and is charged whole too. One that writes always runs to its end.
+                if node.isWithQuery { return !isGated && (node.type == "ModifyTable" || (isTakenWhole ? node.hasStartedReader() : node.hasReaderToItsEnd())) }
+                // What looks for one row or match starts what is inside it all the same.
+                if !(isStartEnough && isTakenWhole) {
+                    // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
+                    if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
+                    if above.type == "Nested Loop", node.relationship == "Inner", above.stopsAtOne { return false }
+                    // It stops once the number it gives is past what is asked for.
+                    if above.type == "WindowAgg", above.json["Run Condition"] != nil, !isTakenWhole { return false }
+                }
+                // A plan does not show whether a step gets to ask for a subquery. A `WITH` query that is only read in one may never run.
+                if ["SubPlan", "InitPlan"].contains(node.relationship), isReader { return !isGated && node.hasStartedUser() }
+                if node.relationship == "Outer", above.json["One-Time Filter"] != nil { isGated = true }
+                // One that is made once is listed above the steps that use it.
+                if above.type == "Append", node.relationship == "InitPlan", !node.isUsedInFirstPart(of: above) { isTakenWhole = false }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
-                if node.relationship == "Outer", above.type == "Sort" || isGrouping { isTakenWhole = true }
-                if above.type == "Nested Loop", node.relationship == "Inner", above.stopsAtOne { return true }
+                if node.relationship == "Outer", ["Sort", "Hash"].contains(above.type) || isGrouping { isTakenWhole = true }
+                // These start only once the part before them is read to its end.
+                let isLaterPart = above.type == "Append" && node.relationship == "Member" && above.children.first { $0.relationship == "Member" } !== node
+                if isLaterPart || (above.type == "Recursive Union" && node.relationship == "Inner") { isTakenWhole = false }
                 node = above
             }
-            return false
+            return !(isReader && isGated)
+        }
+
+        private var isWithQuery: Bool { relationship == "InitPlan" && subplanName.hasPrefix("CTE ") }
+        /// The steps that read this `WITH` query.
+        private var readers: [Node] {
+            func all(in node: Node) -> [Node] { (node.withQueryRead === self ? [node] : []) + node.children.flatMap(all) }
+            return parent.map(all) ?? []
+        }
+        private func hasReaderToItsEnd() -> Bool { answer(\.readToItsEnd) { self.readers.contains(where: \.isReadToItsEnd) } }
+        private func hasStartedReader() -> Bool { answer(\.readAtAll) { self.readers.contains(where: \.isStarted) } }
+        /// Whether a step that is sure to ask for this subquery starts.
+        private func hasStartedUser() -> Bool { answer(\.used) { self.sureUsers.contains(where: \.isStarted) } }
+
+        /// What was found of those, as each such query can read the one before it twice.
+        private var answers = Answers()
+        private struct Answers { var readToItsEnd: Bool?, readAtAll: Bool?, used: Bool? }
+        private func answer(_ key: WritableKeyPath<Answers, Bool?>, _ find: () -> Bool) -> Bool {
+            if let known = answers[keyPath: key] { return known }
+            // For when names that are not clear lead back here.
+            answers[keyPath: key] = false
+            let found = find()
+            answers[keyPath: key] = found
+            return found
+        }
+
+        /// The steps that ask for this subquery whenever they run: those that
+        /// give its value as it is, in a row that is made from nothing and has
+        /// no condition. In an expression, or for the rows of a table, it may be
+        /// passed over. Before version 17 its value is a `$1`, as a parameter of
+        /// the statement is, so there are none. A `WITH` query that is only
+        /// read in other subqueries gets no advice, though it may well run.
+        private var sureUsers: [Node] {
+            var top = self
+            while let above = top.parent { top = above }
+            func all(in node: Node) -> [Node] {
+                let isSure = node.type == "Result" && node.json["One-Time Filter"] == nil && node.json["Filter"] == nil && node.outer == nil
+                    && (node.json["Output"] as? [String])?.contains("(\(subplanName)).col1") == true
+                return (isSure ? [node] : []) + node.children.flatMap(all)
+            }
+            return relationship == "InitPlan" ? all(in: top) : []
+        }
+
+        /// Whether the first part of an `Append` names this subquery.
+        private func isUsedInFirstPart(of append: Node) -> Bool {
+            let names = subplanName.matches(of: /^InitPlan \w+|\$\d+/).map { String($0.output) }
+            func isNamed(in node: Node) -> Bool { !node.ownNamesRead().isDisjoint(with: names) || node.children.contains(where: isNamed) }
+            return append.children.first { $0.relationship == "Member" }.map(isNamed) ?? false
+        }
+
+        /// The `WITH` query that a `CTE Scan` reads, or nil where that is not
+        /// clear. Since version 19 a second one of the name `x` is `x_1` in the
+        /// plan, and its scans still say `x`.
+        private var withQueryRead: Node? {
+            guard type == "CTE Scan", let name = json["CTE Name"] as? String else { return nil }
+            // What it sees, from the scan itself, which has the query inside it where it is all there is.
+            var levels: [[Node]] = []
+            var level: Node? = self, below: Node?
+            while let node = level {
+                // A `WITH` query sees only those before it.
+                levels.append((below?.isWithQuery == true ? Array(node.children.prefix { $0 !== below }) : node.children).filter(\.isWithQuery))
+                (level, below) = (node.parent, node)
+            }
+            func isNumbered(_ query: Node) -> Bool {
+                let rest = query.subplanName.dropFirst("CTE \(name)_".count)
+                return query.subplanName.hasPrefix("CTE \(name)_") && !rest.isEmpty && rest.allSatisfy(\.isNumber)
+            }
+            // One that is numbered can also have been given that name.
+            guard let place = levels.firstIndex(where: { $0.contains { $0.subplanName == "CTE \(name)" } }) else {
+                let numbered = levels.joined().filter(isNumbered)
+                return numbered.count == 1 ? numbered[0] : nil
+            }
+            // And where the name itself ends in a number, one that has it exactly can be another that was given the number.
+            let doubtful = name.contains(/_\d+$/) ? levels[...].joined() : levels[..<place].joined()
+            return doubtful.contains(where: isNumbered) ? nil : levels[place].first { $0.subplanName == "CTE \(name)" }
         }
         /// Whether the processes that run it divide its rows. Without that, each reads them all.
         var isParallel: Bool { isPerProcess && (json["Parallel Aware"] as? Bool) == true }
