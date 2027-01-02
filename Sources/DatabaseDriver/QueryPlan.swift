@@ -47,11 +47,22 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         }
 
         /// What a step that reads a table to its end tests a column for, where all
-        /// it tests is columns compared with fixed values. It holds no such value.
+        /// it tests is columns compared with fixed values.
         public struct Condition: Codable, Equatable, Sendable {
             /// What the column is compared as.
             public enum Comparison: String, Codable, Equatable, Sendable {
                 case itself, text, number
+            }
+
+            /// What is around the column, which keeps an index on it from being used.
+            public enum Wrapper: String, Codable, Equatable, Sendable {
+                case lower, upper, trim
+                /// The day of a time.
+                case day
+                /// A value in place of null, which is not the one compared with.
+                case fallback
+                /// Another type, which has the same value.
+                case cast
             }
 
             public var column: String
@@ -61,14 +72,46 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var rowsKept: Double
             /// Whether it is for more than one value: `<`, `>=` and so on.
             public var isRange: Bool
+            /// Nil for the column itself.
+            public var wrapper: Wrapper?
+            /// Where the column is compared as another type: the types, by the
+            /// server's names, that write this value the same way themselves.
+            public var typesOfValue: [String]
+            /// The one value that it is compared with, as the server writes it
+            /// in SQL, where the driver looks at that. It can be from a row, or a parameter.
+            public var value: String?
             /// Whether it may be compared in a way that an index on the column does not serve, as under another collation.
             public var isInDoubt = false
 
-            public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false) {
+            public init(
+                column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false, wrapper: Wrapper? = nil,
+                typesOfValue: [String] = [], value: String? = nil
+            ) {
                 self.column = column
                 self.comparison = comparison
                 self.rowsKept = rowsKept
                 self.isRange = isRange
+                self.wrapper = wrapper
+                self.typesOfValue = typesOfValue
+                self.value = value
+            }
+
+            /// Whether two values, as a plan writes them, are different under
+            /// any collation. False where that is not clear.
+            public static func areDifferent(_ one: String, _ other: String) -> Bool {
+                func plain(_ text: String) -> (text: String, isText: Bool)? {
+                    // PostgreSQL writes `'-1'::integer` beside a plain `5`.
+                    if let number = text.wholeMatch(of: /'(-?[0-9.]+)'::(?:smallint|integer|bigint|numeric)/) { return (String(number.output.1), false) }
+                    if let quoted = text.wholeMatch(of: /'([A-Za-z0-9 _.:-]*)'(?:::.*)?/) { return (quoted.output.1.lowercased().replacing(/^ +| +$/, with: ""), true) }
+                    return text.wholeMatch(of: /-?[0-9.]+/).map { (String($0.output), false) }
+                }
+                // A day and a time at midnight can be equal, and are not written alike.
+                func timeType(_ text: String) -> Substring? { text.firstMatch(of: /'::((?:date|time).*)$/)?.output.1 }
+                guard timeType(one) == timeType(other), let one = plain(one), let other = plain(other), one.isText == other.isText else { return false }
+                // `'5.0'` and `'5'` can be one number.
+                // And `nan`, which no number is equal to, is one value.
+                if let first = Double(one.text), let second = Double(other.text), !(first.isNaN && second.isNaN) { return first != second }
+                return one.text != other.text
             }
 
             /// The column that a condition compares, read by what matches one

@@ -289,6 +289,11 @@ public protocol DatabaseConnection: Sendable {
     /// be the better one then. It does not look at the indexes there are.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
+    /// Why an index on the column does not serve a step with this condition,
+    /// and what would; nil where that is not known, or would not help. Asked
+    /// only where there is such an index.
+    func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex?
+
     /// Those of a plan's tables that the server has never looked at, so that what it says of their rows is a guess.
     /// One where that is not known is not among them.
     func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics]
@@ -410,6 +415,7 @@ extension DatabaseConnection {
     public func tables(inSchema schema: String?) async throws -> TableList { throw Self.cannotLook }
     public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
     public func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
+    public func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? { nil }
     public func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
     /// For a server that counts a table's rows by itself, as MySQL does.
     public func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] { [:] }

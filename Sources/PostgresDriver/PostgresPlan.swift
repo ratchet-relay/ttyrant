@@ -340,14 +340,135 @@ extension PostgresConnection {
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
             // Without `CONCURRENTLY`, every write to the table waits until the index is made.
-            // Of four bytes a character, 675 fit.
-            let canBeTooLong = row[1] == "t"
             return .init(
                 sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(column)));",
-                note: "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
-                    + "If it fails, drop the invalid index it leaves."
-                    + (canBeTooLong ? " A row whose \(column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""),
+                note: Self.indexNote(column: column, canBeTooLong: row[1] == "t"),
                 mostInOneValue: row[2].flatMap(Double.init), usualInOneValue: row[3].flatMap(Double.init))
+        }
+    }
+
+    /// The part of a table's rows that a condition on an expression keeps, as
+    /// SQL, from what the server knows of the column's values: its most common
+    /// ones, and the bounds that divide the others into parts of `o.each`. It is that
+    /// of the value compared with, or for a parameter of the most common one.
+    private static func partKept(by condition: QueryPlan.Step.Condition) -> String {
+        let value = condition.value.flatMap { $0.hasPrefix("$") ? nil : $0 }
+        let common = "unnest(s.most_common_vals::text::text[], s.most_common_freqs) m (value, part)"
+        // Almost all are null where there are neither.
+        let unknown = "1 - s.null_frac"
+        if condition.wrapper == .day {
+            func day(_ text: String) -> String { "case t.typname when 'timestamp' then \(text)::timestamp::date else \(text)::timestamptz::date end" }
+            // The rows between two bounds are divided among the days there.
+            let spans = """
+                select \(day("m.value")) as first, \(day("m.value")) as last, m.part::float8 as part from \(common)
+                union all
+                select b.first, b.last, o.each / case when isfinite(b.first) and isfinite(b.last) then b.last - b.first + 1 else 1 end
+                from (select \(day("h.value")) as first, lead(\(day("h.value"))) over (order by h.place) as last
+                      from unnest(s.histogram_bounds::text::text[]) with ordinality h (value, place)) b
+                where b.last is not null
+                """
+            guard value == nil else { return "(select coalesce(sum(d.part), 0) from (\(spans)) d where \(value!) between d.first and d.last)" }
+            return """
+                (select coalesce(max(r.part), \(unknown)) from (
+                    select sum(d.part) as part from (\(spans)) d
+                        cross join lateral (select d.first as day union select d.last) e group by e.day) r)
+                """
+        }
+        // A `character` has spaces at the end that no comparison sees.
+        let text = "case t.typname when 'bpchar' then rtrim(v.value) else v.value end"
+        let result =
+            switch condition.wrapper {
+            case .lower: "lower(\(text))"
+            case .upper: "upper(\(text))"
+            case .trim: "btrim(\(text))"
+            default: text
+            }
+        // As the type it is compared as: 5 and 5.0 are one number.
+        let type = value?.firstMatch(of: /'::([a-z ]+)$/).map { String($0.output.1) } ?? "numeric"
+        let compared = [.cast, .fallback].contains(condition.wrapper)
+            ? "v.value::\(["smallint", "integer", "bigint"].contains(type) ? "numeric" : type)" : result
+        // A bound that is there twice has a whole part between, and one that is there once says little.
+        let part = "coalesce(sum(v.part), 0) + greatest(count(*) filter (where v.part is null) - 1, 0) * o.each"
+        let values = "(select m.value, m.part::float8 as part from \(common) union all select h.value, null from unnest(s.histogram_bounds::text::text[]) h (value)) v"
+        // What is not among the common ones has the usual number of rows.
+        let usual = "case when s.n_distinct > 0 then o.others / greatest(s.n_distinct - coalesce(cardinality(s.most_common_freqs), 0), 1) else 0 end"
+        if let value { return "(select case when count(v.part) > 0 then \(part) else greatest(\(part), \(usual)) end from \(values) where \(compared) = \(value))" }
+        return "(select greatest(coalesce(max(r.part), \(unknown)), \(usual)) from (select \(part) as part from \(values) group by \(result)) r)"
+    }
+
+    /// There is advice only where the condition keeps few rows, by the
+    /// column's statistics: what the plan says is a fixed part of any table.
+    /// Without `offset 0` the server would work `o` out again for each value it knows.
+    /// An index with another collation than the column's does not serve the column either.
+    /// `character` alone would be one character long, so that type is called `bpchar`.
+    func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? {
+        let isCastToText = condition.wrapper == nil && condition.comparison == .text
+        guard condition.wrapper != nil || isCastToText else { return nil }
+        let types =
+            switch condition.wrapper {
+            case .lower, .upper, .trim: "'text', 'varchar', 'bpchar'"
+            case .day: "'timestamp', 'timestamptz'"
+            case .cast, nil: condition.typesOfValue.map(Self.literal).joined(separator: ", ")
+            case .fallback where condition.comparison == .text: "'varchar'"
+            case .fallback: "'text', 'varchar', 'bpchar', 'int2', 'int4', 'int8', 'numeric', 'bool', 'date', 'uuid'"
+            }
+        guard !types.isEmpty else { return nil }
+        return try await reading {
+            try self.checkIsRestricted()
+            let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
+            let found = try self.withFullNames(find: {}) {
+                try self.rows(
+                    """
+                    select n.nspname, case t.typname when 'bpchar' then 'bpchar' else format_type(t.oid, null) end,
+                           t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675)),
+                           s.avg_width <= 200
+                    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                        join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                        join pg_type t on t.oid = a.atttypid
+                        join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
+                        cross join lateral (
+                            select p.others, p.others / greatest(cardinality(s.histogram_bounds::text::text[]) - 1, 1) as each
+                            from (select greatest(1 - s.null_frac - coalesce((select sum(f) from unnest(s.most_common_freqs) f), 0), 0)::float8 as others) p offset 0) o
+                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
+                      and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
+                      and exists (select 1 from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am m on m.oid = x.relam
+                                  where i.indrelid = c.oid and i.indkey[0] = a.attnum and i.indcollation[0] = a.attcollation
+                                    and i.indisvalid and i.indpred is null and m.amname = 'btree')
+                      and t.typname in (\(types)) and t.typnamespace = 'pg_catalog'::regnamespace
+                      and \(Self.partKept(by: condition)) <= \(PlanAdvice.mostKept)
+                    """)
+            }
+            guard let row = found.first, row.count == 4, let schema = row[0], let type = row[1] else { return nil }
+            let name = { SQLDialect.postgres.identifier($0) }
+            let column = name(condition.column)
+            func index(_ expression: String, _ other: String) -> PlanAdvice.UnusedIndex? {
+                guard row[3] == "t" else { return nil }
+                return .init(
+                    subject: expression,
+                    remedy: "An index on \(expression) may help, but makes writes to the table slower. \(other) "
+                        + Self.indexNote(column: condition.column, canBeTooLong: row[2] == "t"),
+                    sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(expression));")
+            }
+            let parameter = condition.value.flatMap { $0.hasPrefix("$") ? $0 : nil }
+            func itself(_ subject: String, _ remedy: String) -> PlanAdvice.UnusedIndex { .init(subject: subject, remedy: remedy) }
+            switch condition.wrapper {
+            case .lower: return index("lower(\(column))", "If all values are in lower case already, compare \(column) itself instead.")
+            case .upper: return index("upper(\(column))", "If all values are in upper case already, compare \(column) itself instead.")
+            case .trim: return index("btrim(\(column))", "If no value has spaces around it, compare \(column) itself instead.")
+            case .day:
+                let remedy = parameter.map {
+                    "Compare \(column) itself instead: \(column) >= \($0)::date and \(column) < \($0)::date + 1. "
+                        + "That takes each value for a whole day. If your client sends it as a timestamp, one with a time of day finds nothing now."
+                }
+                return itself("the date of \(column)", remedy ?? PlanAdvice.dayRemedy(column))
+            case .fallback: return itself("coalesce(\(column), …)", PlanAdvice.fallbackRemedy(column))
+            case .cast, nil:
+                return itself(
+                    "\(column) converted to another type",
+                    "Compare \(column) itself with a value of its own type, \(type), such as by a cast of the value instead of the column."
+                        + (parameter == nil ? "" : " Each value passed then has to be a valid \(type), written as the server writes it: "
+                            + "any other finds nothing now, and would fail or find other rows."))
+            }
         }
     }
 
@@ -372,6 +493,13 @@ extension PostgresConnection {
                     rows: rows, sql: "ANALYZE \(identifier(schema)).\(identifier(name));", uniqueIndexes: unique ?? [:])
             }
         }
+    }
+
+    /// What to know before making an index. Of four bytes a character, 675 fit in an entry.
+    private static func indexNote(column: String, canBeTooLong: Bool) -> String {
+        "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
+            + "If it fails, drop the invalid index it leaves."
+            + (canBeTooLong ? " A row whose \(column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : "")
     }
 
     /// Each by its place, with its rows, what to analyze, and the columns of its unique indexes. The rows are
@@ -587,9 +715,21 @@ enum PostgresPlan {
 
     private static func conditions(of node: Node) -> [QueryPlan.Step.Condition] {
         guard node.type == "Seq Scan", node.isReadToItsEnd, let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
-            let comparisons = comparisons(in: filter)
+            case let rowsKept = rows * (node.isParallel ? node.processes : 1)
         else { return [] }
-        let rowsKept = rows * (node.isParallel ? node.processes : 1)
+        guard let comparisons = comparisons(in: filter) else {
+            return wrappedColumn(in: filter).map {
+                [.init(
+                    column: $0.name, comparison: $0.as, rowsKept: rowsKept, wrapper: $0.wrapper,
+                    typesOfValue: $0.wrapper == .cast ? typesOfValue(in: filter) : [], value: value(in: filter))]
+            } ?? []
+        }
+        // The value is only read where it is all there is.
+        if comparisons.count == 1, let only = comparisons.first, !only.isRange {
+            return [.init(
+                column: only.column, comparison: only.as, rowsKept: rowsKept,
+                typesOfValue: only.as == .text ? typesOfValue(in: filter) : [], value: value(in: filter))]
+        }
         return comparisons.reduce(into: []) { found, each in
             if let place = found.firstIndex(where: { $0.column == each.column && $0.comparison == each.as }) {
                 // With one value there too, it is for no more than that.
@@ -598,6 +738,73 @@ enum PostgresPlan {
                 found.append(.init(column: each.column, comparison: each.as, rowsKept: rowsKept, isRange: each.isRange))
             }
         }
+    }
+
+    /// What a column or an expression is compared with by `=`, at the end of a filter.
+    private static func value(in filter: String) -> String? {
+        filter.firstMatch(of: /\ = (\$[0-9]+|-?[0-9.]+|'(?:[^']|'')*'::[a-z ]+)\)$/).map { String($0.output.1) }
+    }
+
+    /// The types that write the value in `((o.n)::text = '5'::text)` the same
+    /// way, so that the column can be compared with it as it is: as a text,
+    /// `'05'` is no integer's, and no `character` ends in a space. All of them for a parameter.
+    static func typesOfValue(in filter: String) -> [String] {
+        if filter.hasSuffix(")"), filter.contains(/\ = \$[0-9]+\)$/) { return ["int2", "int4", "int8", "uuid", "bpchar"] }
+        guard let match = filter.firstMatch(of: /::(?<cast>text|numeric|double precision) = (?:'(?<text>(?:[^']|'')*)'::[a-z ]+|(?<number>-?[0-9.]+))\)$/),
+            let value = match.text ?? match.number
+        else { return [] }
+        var types: [String] = []
+        // As a number, `5.0` is 5.
+        let digits = match.cast == "text" ? value : value.prefix { $0 != "." }
+        if digits.wholeMatch(of: /0|-?[1-9][0-9]*/) != nil {
+            if Int16(digits) != nil { types.append("int2") }
+            if Int32(digits) != nil { types.append("int4") }
+            if Int64(digits) != nil { types.append("int8") }
+        }
+        guard match.cast == "text" else { return types }
+        if value.wholeMatch(of: /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/) != nil { types.append("uuid") }
+        if !value.hasSuffix(" ") { types.append("bpchar") }
+        return types
+    }
+
+    /// The column in `(lower((o.name)::text) = 'x'::text)`, or in another
+    /// expression on one column alone that something better can be said for.
+    /// Only where it is compared with one value by `=`.
+    static func wrappedColumn(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, wrapper: QueryPlan.Step.Condition.Wrapper)? {
+        let sides =
+            /\((?<left>.+) = (?<value>\$[0-9]+|-?[0-9.]+|'(?:[^']|'')*'::(?:text|character varying|character|bpchar|date|smallint|integer|bigint|numeric|double precision|uuid|boolean|timestamp with(?:out)? time zone))\)/
+            .dotMatchesNewlines()
+        guard let match = filter.wholeMatch(of: sides) else { return nil }
+        var left = match.left
+        let value = match.value
+        // `infinity` has no day after it, and a time of day is not what a day is compared with.
+        let isDay = value.hasPrefix("$") || (value.hasSuffix("::date") && value.dropFirst().first?.isNumber == true)
+        /// The name in `o.name`, or in `(o.name)::text`.
+        func name(_ text: Substring) -> String? {
+            let column = #/(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))/#
+            let bare = text.hasPrefix("(") && text.hasSuffix(")::text") ? text.dropFirst().dropLast(")::text".count) : text
+            guard let match = bare.wholeMatch(of: column) else { return nil }
+            return match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
+        }
+        if let call = left.wholeMatch(of: /(lower|upper|btrim|date)\(([^,]+)\)/) {
+            let wrapper: QueryPlan.Step.Condition.Wrapper = switch call.output.1 { case "lower": .lower case "upper": .upper case "btrim": .trim default: .day }
+            guard wrapper != .day || isDay else { return nil }
+            return name(call.output.2).map { ($0, .itself, wrapper) }
+        }
+        if let call = left.wholeMatch(of: /TRIM\(BOTH FROM (.+)\)/) { return name(call.output.1).map { ($0, .itself, .trim) } }
+        if isDay, let cast = left.wholeMatch(of: /\((.+)\)::date/) { return name(cast.output.1).map { ($0, .itself, .day) } }
+        // A whole number, as what has a fraction is no value of the column.
+        if let cast = left.wholeMatch(of: /\((.+)\)::(?:numeric|double precision)/), value.wholeMatch(of: /'?-?[0-9]+(?:\.0*)?(?:'::.+)?/) != nil {
+            return name(cast.output.1).map { ($0, .itself, .cast) }
+        }
+        // Not of a `character`: that is compared as a text then, also without the `coalesce`.
+        if left.hasPrefix("(COALESCE("), left.hasSuffix("::character varying))::text") { left = left.dropFirst().dropLast(")::text".count) }
+        if let call = left.wholeMatch(of: /COALESCE\((.+), (-?[0-9.]+|'(?:[^']|'')*'::[a-z ]+)\)/),
+            QueryPlan.Step.Condition.areDifferent(String(call.output.2), String(value)) {
+            // A `varchar` is compared as text in any case, and no other type is.
+            return name(call.output.1).map { ($0, call.output.1.hasSuffix(")::text") ? .text : .itself, .fallback) }
+        }
+        return nil
     }
 
     private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
@@ -853,7 +1060,10 @@ enum PostgresPlan {
         func checked(_ step: QueryPlan.Step) throws -> QueryPlan.Step {
             var step = step
             let filter = step.conditions.isEmpty ? nil : step.details.first { $0.label == "Filter" }?.value
-            let texts = Set((filter.flatMap(comparisons) ?? []).filter { !comparesNoText(String($0.text)) }.map(\.column))
+            // In an expression on a column there is only that one.
+            let texts = if let compared = filter.flatMap(comparisons) {
+                Set(compared.filter { !comparesNoText(String($0.text)) }.map(\.column))
+            } else { filter.map(comparesNoText) == false ? Set(step.conditions.map(\.column)) : [] }
             if step.conditions.contains(where: { texts.contains($0.column) }) {
                 if known == nil { known = try !names.contains("collate") && areTables(names) }
                 if known != true || !names.contains(step.table ?? "") {

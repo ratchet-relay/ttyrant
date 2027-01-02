@@ -34,6 +34,35 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
+    /// Why an index on a column does not serve a condition, and what would.
+    public struct UnusedIndex: Equatable, Sendable {
+        /// What the condition is on, such as `lower(email)`.
+        public var subject: String
+        /// What to do about it, as sentences for the user.
+        public var remedy: String
+        /// An index that serves the condition. Nil where the statement is what to change.
+        public var sql: String?
+        /// Whether the server knows nothing of how many rows match.
+        public var isGuess: Bool
+
+        public init(subject: String, remedy: String, sql: String? = nil, isGuess: Bool = false) {
+            self.subject = subject
+            self.remedy = remedy
+            self.sql = sql
+            self.isGuess = isGuess
+        }
+    }
+
+    /// What to write in place of a condition on the day of a time.
+    public static func dayRemedy(_ column: String) -> String {
+        "Compare \(column) itself instead: \(column) >= the day and \(column) < the day after."
+    }
+
+    /// What to write in place of a condition on `coalesce`, whose other value is not the one looked for.
+    public static func fallbackRemedy(_ column: String) -> String {
+        "Compare \(column) itself instead: a null does not match this value either way."
+    }
+
     /// A table that the server has no statistics on.
     public struct MissingStatistics: Equatable, Sendable {
         /// About how many rows it has, by its size alone.
@@ -64,7 +93,7 @@ public struct PlanAdvice: Equatable, Sendable {
     /// The part of the plan's own cost that a step has to have.
     static let leastShare = 0.15
     /// With more of the table's rows than this, a server may well read all of it even with an index.
-    static let mostKept = 0.05
+    public static let mostKept = 0.05
     /// The same for the first rows in an order. Less, as an index gives them one by one, from anywhere in the table: with a
     /// table larger than its cache, PostgreSQL 18 stops using one between 1 and 1.5 percent.
     static let mostTaken = 0.01
@@ -205,6 +234,30 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
+    /// Whether the table is large and has an index that would find rows by
+    /// the column alone, and none that starts with an expression: that may be the one advised.
+    static func hasUnusedIndex(_ condition: QueryPlan.Step.Condition, rows: Int, indexes: [TableDescription.Index]) -> Bool {
+        guard rows >= leastRows, !condition.isRange else { return false }
+        var isFound = false
+        for index in indexes {
+            guard let part = index.parts.first else { continue }
+            switch part.term {
+            case .expression: return false
+            case .column(let name):
+                if name.lowercased() == condition.column.lowercased(), index.isInUse, index.predicate == nil, index.method == "btree", part.prefixLength == nil {
+                    isFound = true
+                }
+            }
+        }
+        return isFound
+    }
+
+    static func reason(_ step: QueryPlan.Step, _ condition: QueryPlan.Step.Condition, rows: Int, unused: UnusedIndex) -> String {
+        return "This step reads all of \(step.table ?? ""), about \(about(Double(rows))) rows. "
+            + "The condition is on \(unused.subject), which the index on \(condition.column) does not serve. \(unused.remedy)"
+            + (unused.isGuess ? " The server does not know how many rows match. If it is a large part of them, this will not help." : "")
+    }
+
     private static func about(_ rows: Double) -> String { rows.formatted(.number.precision(.significantDigits(1...2))) }
 
     static func reason(_ firstRows: QueryPlan.Step.FirstRows, of table: String, rows: Int) -> String {
@@ -253,8 +306,18 @@ extension DatabaseConnection {
             return (tables[table] ?? nil).map { (table, $0.rows, $0.indexes) }
         }
         for (place, step) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
-            guard let (table, rows, indexes) = await large(readBy: step),
-                let (condition, index) = await missingIndex(for: step.conditions, on: table, rows: rows, indexes: indexes)
+            guard let (table, rows, indexes) = await large(readBy: step) else { continue }
+            // An expression, or a column compared as another type, is only understood where it is all that is tested.
+            if step.conditions.count == 1, let only = step.conditions.first {
+                if PlanAdvice.hasUnusedIndex(only, rows: rows, indexes: indexes) {
+                    if let unused = try? await unusedIndex(for: only, on: table) {
+                        advice[place] = PlanAdvice(reason: PlanAdvice.reason(step, only, rows: rows, unused: unused), sql: unused.sql)
+                    }
+                    continue
+                }
+                guard only.wrapper == nil else { continue }
+            }
+            guard let (condition, index) = await missingIndex(for: step.conditions, on: table, rows: rows, indexes: indexes)
             else { continue }
             advice[place] = PlanAdvice(
                 reason: [PlanAdvice.reason(step, condition, rows: rows, index: index), index.note]

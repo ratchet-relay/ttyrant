@@ -142,6 +142,28 @@ import Testing
         #expect(reason([]).contains("counts rows about"))
     }
 
+    @Test func anIndexOnTheColumnMustBeOneThatFindsRows() {
+        func isUnused(_ indexes: [TableDescription.Index], rows: Int = 1_000_000, isRange: Bool = false) -> Bool {
+            PlanAdvice.hasUnusedIndex(.init(column: "email", rowsKept: 10, isRange: isRange, wrapper: .lower), rows: rows, indexes: indexes)
+        }
+        let plain = TableDescription.Index(name: "i", parts: [.init(.column("email")), .init(.column("id"))], method: "btree")
+        #expect(isUnused([plain]) && !isUnused([plain], rows: 9_999) && !isUnused([plain], isRange: true) && !isUnused([]))
+        #expect(!isUnused([plain, .init(name: "e", parts: [.init(.expression("lower(email)"))], method: "btree")]))
+        for other in [
+            TableDescription.Index(name: "i", parts: [.init(.column("id")), .init(.column("email"))], method: "btree"),
+            .init(name: "i", parts: plain.parts, method: "gin"), .init(name: "i", parts: plain.parts, method: "btree", predicate: "id > 5"),
+            .init(name: "i", parts: plain.parts, method: "btree", isInUse: false),
+            .init(name: "i", parts: [.init(.column("email"), prefixLength: 5)], method: "btree"),
+        ] { #expect(!isUnused([other])) }
+    }
+
+    @Test func valuesAreOnlyDifferentWhereThatIsClear() {
+        for (one, other) in [("''", "'x'"), ("0", "5"), ("''::text", "'x'::text"), ("'a b'", "'ab'"), ("'0'::bigint", "5"), ("'-1'::integer", "5"), ("'nan'", "'x'")] { #expect(Condition.areDifferent(one, other)) }
+        for (one, other) in [("'X'", "'x'"), ("'x '", "'x'"), ("5", "5"), ("0", "'x'"), ("'5.0'", "'5'"), ("'nan'", "'NaN'"), ("'NaN'::numeric", "'NaN'::numeric"), ("'5'::bigint", "5"), ("'5'::text", "5"), ("'1970-01-01'::date", "'1970-01-01 00:00:00'::timestamp without time zone"), ("'é'", "'e'"), ("'it''s'", "'x'"), ("''", "$1")] {
+            #expect(!Condition.areDifferent(one, other), "\(one) \(other)")
+        }
+    }
+
     @Test func aGuessIsSaidToBeOne() {
         let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, index: .init(sql: "", isGuess: true))
         #expect(guess.contains("only guesses") && !guess.contains("100"))
