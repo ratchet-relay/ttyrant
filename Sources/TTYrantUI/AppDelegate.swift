@@ -899,7 +899,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// text, and what leaves the window alone.
     private static let actionsUnderSheet: Set<ActionID> = [
         .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .showContextMenu,
-        .newWindow, .openSettings, .newShortcut, .openKeybindings, .showTaskManager, .quit,
+        .newWindow, .openSettings, .newShortcut, .openKeybindings, .showTaskManager, .reportBug, .requestFeature,
+        .quit,
     ]
 
     /// What works in the search panel's field. Anything else closes the panel first.
@@ -1029,6 +1030,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editAction({ $0.engine.showMenu() }, otherwise: #selector(NSResponder.showContextMenuForSelection(_:)))
         case .about: AboutPanel.show(on: (activeController ?? openWindow()).window)
         case .checkForUpdates: Updater.shared.checkNow()
+        case .reportBug:
+            NSWorkspace.shared.open(
+                IssueForm.bugReport(
+                    version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                    macOS: ProcessInfo.processInfo.operatingSystemVersion, isAppleSilicon: IssueForm.isAppleSilicon))
+        case .requestFeature: NSWorkspace.shared.open(IssueForm.featureRequest)
         case .newShortcut: newShortcut()
         case .openSettings: settings.show()
         case .showTaskManager: taskManager.show()
@@ -1260,8 +1267,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .showTaskManager,
             ])
         main.addItem(window)
+        let help = menu("Help", [.reportBug, .requestFeature])
+        main.addItem(help)
         NSApp.mainMenu = main
         NSApp.windowsMenu = window.submenu
+        // macOS adds its search of the menus to this one.
+        NSApp.helpMenu = help.submenu
     }
 
     /// Lists the panels, each checked while it is on. Filled as it opens.
