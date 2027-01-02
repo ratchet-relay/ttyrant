@@ -46,20 +46,24 @@ public struct PlanAdvice: Equatable, Sendable {
         guard whole > 0 else { return [:] }
         return steps.enumerated().reduce(into: [:]) { advice, each in
             let step = each.element, inside = all([step])
-            guard let test = step.countTest, let runs = step.timesRun, runs >= leastRuns, cost(inside) / whole >= leastShare else { return }
-            advice[each.offset] = PlanAdvice(reason: reason(test, runs: runs, isPerProcess: step.isPerProcess, tables: inside.compactMap(\.table)))
+            guard let count = step.testedCount, count.runs >= leastRuns, cost(inside) / whole >= leastShare else { return }
+            advice[each.offset] = PlanAdvice(reason: reason(count, isPerProcess: step.isPerProcess, tables: inside.compactMap(\.table)))
         }
     }
 
-    static func reason(_ test: QueryPlan.Step.CountTest, runs: Double, isPerProcess: Bool, tables: [String]) -> String {
+    static func reason(_ count: QueryPlan.Step.TestedCount, isPerProcess: Bool, tables: [String]) -> String {
         let names = tables.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         // A table in partitions can have a thousand.
         let counted = (1...2).contains(names.count) ? "rows of \(names.joined(separator: " and "))" : "rows"
-        let times = runs.formatted(.number.precision(.significantDigits(1...2))) + " times" + (isPerProcess ? " in each process" : "")
-        let pattern = test == .isAny ? "exists (select 1 from …)" : "not exists (select 1 from …)"
+        let times = count.runs.formatted(.number.precision(.significantDigits(1...2))) + " times" + (isPerProcess ? " in each process" : "")
+        let pattern = count.test == .isAny ? "exists (select 1 from …)" : "not exists (select 1 from …)"
+        let gain = "It gives the same result, can stop at the first match, and may let the server join the tables instead."
+        guard !count.isUsedElsewhere else {
+            return "The statement uses this count elsewhere, and here counts \(counted) about \(times) more, only to see whether there are any. "
+                + "Keep the count where it is used, and test with \(pattern) instead of comparing it with a number. \(gain)"
+        }
         return "This subquery counts \(counted) about \(times), only to see whether there are any. "
-            + "Use \(pattern) instead of comparing the count with a number. It gives the same result, "
-            + "can stop at the first match, and may let the server join the tables instead."
+            + "Use \(pattern) instead of comparing the count with a number. \(gain)"
     }
 
     /// The steps that an index might help, by what the plan alone says. By

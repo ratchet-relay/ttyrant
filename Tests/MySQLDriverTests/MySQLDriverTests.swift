@@ -2550,6 +2550,11 @@ struct MySQLPlanTests {
                 customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"),
                 "select id, \(count()) from customers c", "select id, \(count()) k from customers c having k > 0",
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // How often it runs under a limit, and not how often it could.
+            for sql in [customers("\(count()) > 0 limit 10"), "select exists (\(customers("\(count()) > 0")))"] {
+                #expect(try await advice(sql).isEmpty, "\(sql)")
+            }
+            #expect(try await advice(customers("\(count()) > 0 order by n limit 10")).count == 1)
         }
     }
 

@@ -105,6 +105,21 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// A subquery's count of all its rows that is only asked whether there are any.
+        public struct TestedCount: Codable, Equatable, Sendable {
+            public var test: CountTest
+            /// About how often it is made: less than `timesRun` where a limit stops the query around it early.
+            public var runs: Double
+            /// Whether the statement makes the same count again for something else, such as to show it.
+            public var isUsedElsewhere: Bool
+
+            public init(_ test: CountTest, runs: Double, isUsedElsewhere: Bool = false) {
+                self.test = test
+                self.runs = runs
+                self.isUsedElsewhere = isUsedElsewhere
+            }
+        }
+
         public var role: Role
         /// What the server calls it, such as `Bitmap Heap Scan`.
         public var name: String
@@ -135,9 +150,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public var details: [Detail]
         /// Nil also where the driver does not understand the condition.
         public var condition: Condition?
-        /// For the first step of a subquery that counts all its rows, where
-        /// the statement only asks whether there are any.
-        public var countTest: CountTest?
+        /// For the first step of such a subquery. Nil also where it is not known how often it runs.
+        public var testedCount: TestedCount?
         /// The steps it takes its rows from.
         public var steps: [Step]
 
@@ -145,7 +159,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
             totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
-            condition: Condition? = nil, countTest: CountTest? = nil, steps: [Step] = []
+            condition: Condition? = nil, testedCount: TestedCount? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -160,7 +174,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.isPerProcess = isPerProcess
             self.details = details
             self.condition = condition
-            self.countTest = countTest
+            self.testedCount = testedCount
             self.steps = steps
         }
     }

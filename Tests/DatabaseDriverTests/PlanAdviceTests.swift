@@ -41,7 +41,7 @@ import Testing
     }
 
     private func counting(_ test: QueryPlan.Step.CountTest?, runs: Double?, cost: Double = 50) -> QueryPlan.Step {
-        .init(.aggregate, name: "Aggregate", timesRun: runs, ownCost: 1, countTest: test, steps: [scan(cost, nil)])
+        .init(.aggregate, name: "Aggregate", timesRun: runs, ownCost: 1, testedCount: test.flatMap { test in runs.map { .init(test, runs: $0) } }, steps: [scan(cost, nil)])
     }
 
     @Test func aCountThatRunsOftenAndCostsMuchGetsAdvice() {
@@ -59,7 +59,7 @@ import Testing
     }
 
     @Test func manyTablesAreNotNamed() {
-        func reason(_ tables: [String]) -> String { PlanAdvice.reason(.isAny, runs: 1000, isPerProcess: true, tables: tables) }
+        func reason(_ tables: [String]) -> String { PlanAdvice.reason(.init(.isAny, runs: 1000), isPerProcess: true, tables: tables) }
         #expect(reason(["a", "b", "a"]).contains("counts rows of a and b about 1,000 times in each process,"))
         #expect(reason(["a", "b", "c"]).contains("counts rows about"))
         #expect(reason([]).contains("counts rows about"))

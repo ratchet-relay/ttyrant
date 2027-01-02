@@ -455,7 +455,7 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            condition: condition(of: node), countTest: node.countTest, steps: node.children.map(step))
+            condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
     }
 
     private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
@@ -464,6 +464,36 @@ enum PostgresPlan {
         else { return nil }
         return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1),
             isRange: column.isRange)
+    }
+
+    private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
+        guard let test = node.countTest, !node.mayStopAtAMatch else { return nil }
+        return .init(test, runs: node.timesPaid, isUsedElsewhere: node.isCountUsedElsewhere)
+    }
+
+    /// What a subquery does, without its own names and its numbers, to be told
+    /// from another by. The server copies a count that the statement has once,
+    /// where it merges a view or a query in `FROM`, and gives the copy's tables other names.
+    private static func shape(of subquery: Node) -> String {
+        func all(_ node: Node) -> [Node] { [node] + node.children.flatMap(all) }
+        let nodes = all(subquery)
+        var names: [String: String] = [:]
+        for node in nodes {
+            for name in [node.json["Alias"] as? String, node.subplanName].compactMap({ $0 }) where !name.isEmpty && names[name] == nil {
+                names[name] = "#\(names.count)"
+            }
+        }
+        func plain(_ text: String) -> String {
+            text.replacing(/'(?:[^']|'')*'|"(?<quoted>(?:[^"]|"")+)"(?=\.)|(?<bare>[\p{L}_][\p{L}\p{N}_$]*)(?=\.)|(?<plan>(?:SubPlan|InitPlan) \w+)/) { match in
+                let name = match.output.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? (match.output.bare ?? match.output.plan).map(String.init)
+                return name.flatMap { names[$0] } ?? String(match.output.0)
+            }
+        }
+        func shape(_ node: Node) -> String {
+            let texts = node.texts.filter { $0.key != "Alias" }.map { "\($0.key): \(plain($0.text))" }.sorted()
+            return "(" + (texts + node.children.map(shape)).joined(separator: "\n") + ")"
+        }
+        return shape(subquery)
     }
 
     /// What a subquery's count is compared for, where it counts all its rows
@@ -586,22 +616,25 @@ enum PostgresPlan {
         /// Whether nothing above it stops it early, as a limit does, or a loop that looks for one match.
         var isReadToItsEnd: Bool {
             // One whole run at least: a later part of an `Append` may never start.
-            guard rowsPaid >= max(timesPaid, 1) * 0.99 else { return false }
+            rowsPaid >= max(timesPaid, 1) * 0.99 && !mayStopAtAMatch
+        }
+        /// Whether something above it may stop it early that its cost does not show.
+        var mayStopAtAMatch: Bool {
             var node = self
             // Whether a step takes all its rows before it gives any.
             var isTakenWhole = false
             while let above = node.parent {
                 // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
-                if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
+                if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return true }
                 // A `WITH` query is read as what takes its rows asks for them, and is charged whole too.
-                if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return false }
+                if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return true }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
                 if node.relationship == "Outer", above.type == "Sort" || isGrouping { isTakenWhole = true }
                 let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
-                if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
+                if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return true }
                 node = above
             }
-            return true
+            return false
         }
         /// Whether the processes that run it divide its rows. Without that, each reads them all.
         var isParallel: Bool { isPerProcess && (json["Parallel Aware"] as? Bool) == true }
@@ -628,6 +661,7 @@ enum PostgresPlan {
         /// Whether it has a `$0` that is no `InitPlan`'s. So old versions write such a value.
         var readsUnnamedValue = false
         var countTest: QueryPlan.Step.CountTest?
+        var isCountUsedElsewhere = false
         /// The subqueries that it runs, which may be listed under another step.
         var uses: [Use] = []
 
@@ -856,6 +890,8 @@ enum PostgresPlan {
                 if found.isEmpty, let parent = subquery.parent { found = [parent.type == "Hash" ? parent.parent ?? parent : parent] }
                 users[ObjectIdentifier(subquery)] = found
             }
+            let shapes = Set(subqueries.contains { $0.countTest != nil } ? subqueries.filter { $0.countTest == nil }.map(PostgresPlan.shape) : [])
+            for subquery in subqueries where subquery.countTest != nil { subquery.isCountUsedElsewhere = shapes.contains(PostgresPlan.shape(of: subquery)) }
             let uses = subqueries.flatMap { subquery in users[ObjectIdentifier(subquery)]!.map { ($0, $0.texts(naming: subquery).map(\.key)) } }
             if uses.contains(where: { $0.type == "Aggregate" && $1.contains("Output") }) { aggregates = try server.aggregates() }
             let filtered = Set(uses.compactMap { $1.contains { $0.hasSuffix("Filter") } && $0.rowsFound == nil ? $0.table : nil })

@@ -3103,6 +3103,24 @@ struct PostgresPlanTests {
                 customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"), customers("id < 50 and \(count()) > 0"),
                 "select id, \(count()) from customers c",
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // How often it runs under a limit, and not how often it could.
+            for sql in [customers("\(count()) > 0 limit 10"), "select exists (\(customers("\(count()) > 0")))"] {
+                #expect(try await advice(sql).isEmpty, "\(sql)")
+            }
+            #expect(try await advice(customers("\(count()) > 0 order by n limit 10")).count == 1)
+            // A count that is shown as well, which the server copies, and one in a view of it.
+            let shown = "select c.id, c.n, \(count()) k from customers c"
+            for sql in [
+                "select id, k from (\(shown)) s where k > 0", "with s as (\(shown)) select id, k from s where k > 0",
+                "select id from (\(shown)) s where k > 0 order by k", "select id, \(count()) from customers c where \(count()) > 0",
+            ] {
+                let found = try await advice(sql)
+                #expect(found.count == 1 && found.first?.reason.contains("Keep the count where it is used") == true, "\(sql)")
+            }
+            // Here it is not, or is another one.
+            for sql in [
+                "select id from (\(shown)) s where k > 0", "select id, (select count(*) from items i where i.size = c.id) from customers c where \(count()) > 0",
+            ] { #expect(try await advice(sql).contains { $0.reason.hasPrefix("This subquery counts") }, "\(sql)") }
         }
     }
 

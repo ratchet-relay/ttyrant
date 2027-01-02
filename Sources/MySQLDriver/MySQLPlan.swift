@@ -292,16 +292,17 @@ enum MySQLPlan {
     }
 
     /// The steps without the conditions of those that may not read all of
-    /// their table, which a plan does not show. Under a limit, a sort and a
+    /// their table, and without the counts made for the rows of such a one, which a plan does not show. Under a limit, a sort and a
     /// temporary table are made of all the rows, and what else there is stops with it.
     static func leavingOutStopped(_ steps: [QueryPlan.Step], stop: MySQLTableNames.Stop) -> [QueryPlan.Step] {
-        func checked(_ step: QueryPlan.Step, _ isReadWhole: Bool) -> QueryPlan.Step {
+        func checked(_ step: QueryPlan.Step, _ isReadWhole: Bool, isForAllRows: Bool = false) -> QueryPlan.Step {
             var step = step
             if stop == .atAMatch || (stop == .atALimit && !isReadWhole) { step.condition = nil }
+            if stop == .atAMatch || (stop == .atALimit && !isForAllRows) { step.testedCount = nil }
             let takesAll = step.details.contains { ["using filesort", "using temporary table"].contains($0.label) && $0.value == "yes" }
             // What is in a table's step is another query.
             let passesOn = [.join, .sort, .aggregate].contains(step.role)
-            step.steps = step.steps.map { checked($0, passesOn && (takesAll || isReadWhole)) }
+            step.steps = step.steps.map { checked($0, passesOn && (takesAll || isReadWhole), isForAllRows: !passesOn && isReadWhole) }
             return step
         }
         return steps.map { checked($0, false) }
@@ -493,8 +494,9 @@ enum MySQLPlan {
                     let rows = isForGroups ? nil : ofResult(member.key, subquery, around) ?? rows(testedBy: node, read, around)
                     var steps = parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
                     // The plan has no step for the counting: what it reads stands for it.
-                    if !steps.isEmpty, let select = subquery["query_block"]?.object?["select_id"]?.double {
-                        steps[0].countTest = selects?.countTests[Int(select)]
+                    if !steps.isEmpty, let select = subquery["query_block"]?.object?["select_id"]?.double,
+                        let test = selects?.countTests[Int(select)], let runs = steps[0].timesRun {
+                        steps[0].testedCount = .init(test, runs: runs)
                     }
                     return steps
                 }
