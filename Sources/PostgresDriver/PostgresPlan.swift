@@ -564,9 +564,12 @@ enum PostgresPlan {
             var node = self
             // Whether all its rows are taken once the step that `node` is at starts.
             var isTakenWhole = isStartEnough
+            let isReader = isStartEnough || type == "CTE Scan"
+            // Whether a condition that is checked once, before anything is read, can keep it from starting.
+            var isGated = false
             while let above = node.parent {
                 // A `WITH` query is read as what takes its rows asks for them, and is charged whole too. One that writes always runs to its end.
-                if node.isWithQuery { return node.type == "ModifyTable" || (isTakenWhole ? node.hasStartedReader() : node.hasReaderToItsEnd()) }
+                if node.isWithQuery { return !isGated && (node.type == "ModifyTable" || (isTakenWhole ? node.hasStartedReader() : node.hasReaderToItsEnd())) }
                 // What looks for one row or match starts what is inside it all the same.
                 if !(isStartEnough && isTakenWhole) {
                     // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
@@ -575,7 +578,8 @@ enum PostgresPlan {
                     if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
                 }
                 // A plan does not show whether a step gets to ask for a subquery. A `WITH` query that is only read in one may never run.
-                if ["SubPlan", "InitPlan"].contains(node.relationship), isStartEnough || type == "CTE Scan" { return node.hasStartedUser() }
+                if ["SubPlan", "InitPlan"].contains(node.relationship), isReader { return !isGated && node.hasStartedUser() }
+                if node.relationship == "Outer", above.json["One-Time Filter"] != nil { isGated = true }
                 // One that is made once is listed above the steps that use it.
                 if above.type == "Append", node.relationship == "InitPlan", !node.isUsedInFirstPart(of: above) { isTakenWhole = false }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
@@ -585,7 +589,7 @@ enum PostgresPlan {
                 if isLaterPart || (above.type == "Recursive Union" && node.relationship == "Inner") { isTakenWhole = false }
                 node = above
             }
-            return true
+            return !(isReader && isGated)
         }
 
         private var isWithQuery: Bool { relationship == "InitPlan" && subplanName.hasPrefix("CTE ") }
@@ -615,7 +619,8 @@ enum PostgresPlan {
         /// give its value as it is, in a row that is made from nothing and has
         /// no condition. In an expression, or for the rows of a table, it may be
         /// passed over. Before version 17 its value is a `$1`, as a parameter of
-        /// the statement is, so there are none.
+        /// the statement is, so there are none. A `WITH` query that is only
+        /// read in other subqueries gets no advice, though it may well run.
         private var sureUsers: [Node] {
             var top = self
             while let above = top.parent { top = above }
