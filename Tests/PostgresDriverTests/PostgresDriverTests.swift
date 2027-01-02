@@ -3360,6 +3360,8 @@ struct PostgresPlanTests {
             create table parts_1 partition of parts for values from (0) to (100000);
             insert into parts select id, made from big;
             create view collated as select id, name collate "C" as name from big;
+            create view renamed as select * from big b(id, name, made);
+            create view plain as select * from big;
             analyze big; analyze small; analyze parts;
             alter database plan_first set max_parallel_workers_per_gather = 0;
             """) { (writer, looker) async throws in
@@ -3378,6 +3380,11 @@ struct PostgresPlanTests {
                 "select *, (select s.made from small s where s.id = b.id) as other from big b order by made limit 3",
                 "select * from big order by made limit 20 for update",
                 "select * from small s, lateral (select * from big order by made limit 3) b",
+                // The limit has the cost of what runs once.
+                "select *, (select count(*) from small) from big order by made limit 20",
+                "with x as materialized (select * from small) select *, (select count(*) from x) from big order by made limit 20",
+                "select *, exists (select 1 from small where made > 7) from big order by made limit 20",
+                "select * from plain order by made limit 20",
             ] { #expect(try await advice(sql).count == 1, "\(sql)") }
             for sql in [
                 // Not the order that an index has.
@@ -3389,6 +3396,14 @@ struct PostgresPlanTests {
                 // Too much of the table, or not known how much.
                 "select * from big order by made", "select * from big order by made limit 3000",
                 "select * from big order by made limit 20 offset 3000", "select * from big order by made limit $1",
+                // The same, with a subquery that costs more than those rows, or that is charged for one row only.
+                "select *, (select count(*) from small) from big order by made limit 20 offset 3000",
+                "select *, exists (select 1 from small where made > 7) from big order by made limit 3000",
+                "select *, exists (select 1 from small where made > 7) from big order by made limit 20 offset 3000",
+                "select * from big order by made limit (select count(*) from small)",
+                // `made` is another column of the table here.
+                "select * from big b(id, name, made) order by b.made limit 20", #"select * from big as "B" /* x */ (id, name, made) order by made limit 20"#,
+                "select * from renamed order by made limit 20", "select * from big b(id, name, made) where name = 7",
                 // Rows that are left out, or more than one table.
                 "select * from big where id % 2 = 0 order by made limit 20", "select distinct made from big order by made limit 20",
                 "select made, count(*) from big group by made order by made limit 20",

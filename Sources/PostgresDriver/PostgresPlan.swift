@@ -241,8 +241,9 @@ extension PostgresConnection {
         if isMadeForNulls { _ = try runBlocking("begin read only" + limitSettings, rowLimit: 1, isCancelable: false) }
         var server = whatPlansLeaveOut
         server.parameters = parameters
-        let steps = try PostgresPlan.leavingOutCollations(
-            try PostgresPlan.steps(fromJSON: text ?? "", asking: server), in: sql, areTables: areTables)
+        var steps = try PostgresPlan.steps(fromJSON: text ?? "", asking: server)
+        steps = try PostgresPlan.leavingOutCollations(steps, in: sql, areTables: areTables)
+        steps = try PostgresPlan.leavingOutRenamed(steps, in: sql, areTables: areTables)
         guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
     }
@@ -581,8 +582,12 @@ enum PostgresPlan {
         var last = sort
         while last.relationship == "Outer", let above = last.parent, passesAllRows(above) { last = above }
         guard last.relationship == "Outer", let limit = last.parent, limit.type == "Limit", last.run > 0 else { return nil }
+        // Subqueries that run once are in the limit's cost, an `EXISTS` only up to its first row.
+        let others = limit.inner.filter { $0.relationship == "InitPlan" }
+            .reduce(0) { $0 + ($1.number("Plan Width") == 0 ? $1.start + $1.run / $1.rows : $1.cost) }
         // The plan does not say what an offset passes over, but the limit pays for those rows too.
-        return .init(column: column, share: min(max((limit.cost - last.start) / last.run, 0), 1))
+        let paid = (limit.cost - others - last.start) / last.run
+        return .init(column: column, share: min(max(paid, limit.rows / last.rows), 1))
     }
 
     /// Whether a step gives each row it takes, in the same order.
@@ -625,18 +630,51 @@ enum PostgresPlan {
     }
 
     /// The names in a statement, outside its strings and comments: a bare one in lower case, as the server reads it.
-    static func names(in sql: String) -> Set<String> {
+    static func names(in sql: String) -> Set<String> { Set(namesInOrder(in: sql).map(\.name)) }
+
+    /// The same, each with whether a parenthesis comes next, as where an alias renames columns: `from orders o (a, b)`.
+    private static func namesInOrder(in sql: String) -> [(name: String, opens: Bool)] {
         let units = Array(sql.utf16)
-        var bare = units, names: Set<String> = []
+        var bare = units, quoted: [(name: String, end: Int)] = []
         for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
             let range = token.range.location..<min(NSMaxRange(token.range), units.count)
             if token.kind == .quotedIdentifier {
-                names.insert(String(decoding: units[range].dropFirst().dropLast(), as: UTF16.self).replacingOccurrences(of: "\"\"", with: "\""))
+                let name = String(decoding: units[range].dropFirst().dropLast(), as: UTF16.self).replacingOccurrences(of: "\"\"", with: "\"")
+                quoted.append((name, range.upperBound))
             }
             for place in range { bare[place] = 0x20 }
         }
-        for word in String(decoding: bare, as: UTF16.self).matches(of: /[\p{L}_][\p{L}\p{N}_$]*/) { names.insert(word.output.lowercased()) }
-        return names
+        let text = String(decoding: bare, as: UTF16.self)
+        return quoted.map { ($0.name, bare[$0.end...].first { ![0x20, 0x09, 0x0A, 0x0C, 0x0D].contains($0) } == 0x28) }
+            + text.matches(of: /([\p{L}_][\p{L}\p{N}_$]*)(\s*\()?/).map { ($0.output.1.lowercased(), $0.output.2 != nil) }
+    }
+
+    /// The steps without what is said of a column that may have another name in
+    /// its table: a plan has the one that the table's alias gives it. That alias can be
+    /// in the statement, or in a view or a function there, as `areTables` says. A condition
+    /// from one of those is kept, as many read a table by an alias.
+    static func leavingOutRenamed(
+        _ steps: [QueryPlan.Step], in sql: String, areTables: (Set<String>) throws -> Bool
+    ) rethrows -> [QueryPlan.Step] {
+        let names = namesInOrder(in: sql), renaming = Set(names.filter(\.opens).map(\.name))
+        var known: Bool?
+        func scan(in step: QueryPlan.Step) -> QueryPlan.Step? { step.table != nil ? step : step.steps.first.flatMap(scan) }
+        func checked(_ step: QueryPlan.Step) throws -> QueryPlan.Step {
+            var step = step
+            if step.condition != nil || step.firstRows != nil, let scan = scan(in: step) {
+                let alias = scan.details.first { $0.label == "Alias" }?.value ?? ""
+                // The second `o` in a plan is `o_1`.
+                let aliases: Set = [alias, alias.replacing(/_\d+$/, with: "")]
+                if !renaming.isDisjoint(with: aliases) { (step.condition, step.firstRows) = (nil, nil) }
+                if step.firstRows != nil, !aliases.contains(scan.table ?? "") {
+                    if known == nil { known = try areTables(Set(names.map(\.name))) }
+                    if known != true { step.firstRows = nil }
+                }
+            }
+            step.steps = try step.steps.map(checked)
+            return step
+        }
+        return try steps.map(checked)
     }
 
     /// Whether what a filter compares has no collation: only numbers and what is no text.
