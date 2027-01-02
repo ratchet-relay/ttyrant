@@ -2649,15 +2649,25 @@ struct MySQLPlanTests {
         ] { #expect(wrapped(other) == nil, "\(other)") }
     }
 
+    @Test func someCollationsTellLettersApartByCase() {
+        for name in ["utf8mb4_0900_ai_ci", "utf8mb4_general_ci", "utf8mb4_0900_as_ci", "utf8mb4_turkish_ci", "latin1_swedish_ci", "utf8_general_ci"] {
+            #expect(MySQLPlan.ignoresCase(name), "\(name)")
+        }
+        for name in ["utf8mb4_tr_0900_ai_ci", "utf8mb3_tolower_ci", "utf8mb4_bin", "utf8mb4_0900_as_cs", "cp866_general_ci", "latin7_general_ci", "gbk_chinese_ci", ""] {
+            #expect(!MySQLPlan.ignoresCase(name), "\(name)")
+        }
+    }
+
     /// What the advice says to do is done, and the server uses an index then.
     @Test func anIndexThatIsNotUsedIsExplained() async throws {
         try await looking(in: "plan_unused", [
             """
             create table big (id int primary key, name varchar(20), cased varchar(20) collate utf8mb4_bin, kind varchar(20), n int, at datetime, ts timestamp,
-                plain varchar(20), fits varchar(512) collate utf8mb4_bin, wide varchar(513) collate utf8mb4_bin, key (fits), key (wide), key (name), key (cased), key (kind), key (n), key (at), key (ts)) character set utf8mb4 stats_sample_pages = 1000
+                plain varchar(20), fits varchar(512) collate utf8mb4_bin, wide varchar(513) collate utf8mb4_bin, zeros int(6) unsigned zerofill, turkish varchar(20) collate utf8mb4_tr_0900_ai_ci,
+                han varchar(256) character set gb18030, hanzi varchar(257) character set gb18030, key (fits), key (wide), key (zeros), key (turkish), key (han), key (hanzi), key (name), key (cased), key (kind), key (n), key (at), key (ts)) character set utf8mb4 stats_sample_pages = 1000
             """,
             """
-            insert into big select n, concat('N', n), concat('C', n), concat('K', n % 3), n, '2020-01-01' + interval n hour, '2020-01-02' + interval n * 2 minute, n, concat('F', n), concat('W', n) from
+            insert into big select n, concat('N', n), concat('C', n), concat('K', n % 3), n, '2020-01-01' + interval n hour, '2020-01-02' + interval n * 2 minute, n, concat('F', n), concat('W', n), n, concat('I', n), concat('H', n), concat('H', n) from
                 (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 + f.d * 10000 n from digits a, digits b, digits c, digits e, digits f where f.d < 2) m
             """, "analyze table big",
         ]) { (writer, looker) async throws in
@@ -2683,10 +2693,11 @@ struct MySQLPlanTests {
             for test in [
                 // Few kinds, no index, a value that is the fallback, and what is not understood.
                 "lower(kind) = 'k1'", "plain = 5", "lower(cased) = 5", "trim(name) = 5", "lower(name) = 5", "ifnull(name, 0) = 5",
-                "coalesce(n, '') = 'x'", "coalesce(n, 'none') = ''", "lower(wide) = 'w5'", "trim(wide) = 'W5'", "lower(plain) = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3", "date(at) > '2020-02-01'",
+                "coalesce(n, '') = 'x'", "coalesce(n, 'none') = ''", "lower(wide) = 'w5'", "cast(zeros as char) = '5'", "lower(hanzi) = 'h5'", "trim(wide) = 'W5'", "lower(plain) = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3", "date(at) > '2020-02-01'",
                 "lower(name) in ('n5', 'n6')", "lower(name) = 'n5' and plain = '5'", "name > 5",
             ] { #expect(try await advice(test) == nil, "\(test)") }
-            for (test, function, name) in [("lower(cased) = 'c5'", "lower", "cased"), ("lower(fits) = 'f5'", "lower", "fits"), ("trim(name) = 'N5'", "trim", "name")] {
+            for (test, function, name) in [("lower(cased) = 'c5'", "lower", "cased"), ("lower(fits) = 'f5'", "lower", "fits"),
+                ("lower(turkish) = 'i5'", "lower", "turkish"), ("lower(han) = 'h5'", "lower", "han"), ("trim(hanzi) = 'H5'", "trim", "hanzi"), ("trim(name) = 'N5'", "trim", "name")] {
                 let found = try #require(try await advice(test))
                 #expect(found.sql == "CREATE INDEX `big_\(name)_idx` ON `big` ((\(function)(`\(name)`)));", "\(test)")
                 _ = try await writer.run(try #require(found.sql), rowLimit: 1)

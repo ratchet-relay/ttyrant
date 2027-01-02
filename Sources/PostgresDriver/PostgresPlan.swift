@@ -328,10 +328,11 @@ extension PostgresConnection {
             switch condition.wrapper {
             case .lower, .upper, .trim: "'text', 'varchar', 'bpchar'"
             case .day: "'timestamp', 'timestamptz'"
-            case .cast: "'int2', 'int4', 'int8'"
+            case .cast, nil: condition.typesOfValue.map(Self.literal).joined(separator: ", ")
+            case .fallback where condition.comparison == .text: "'varchar'"
             case .fallback: "'text', 'varchar', 'bpchar', 'int2', 'int4', 'int8', 'numeric', 'bool', 'date', 'uuid'"
-            case nil: "'int2', 'int4', 'int8', 'bpchar', 'uuid'"
             }
+        guard !types.isEmpty else { return nil }
         return try await reading {
             try self.checkIsRestricted()
             let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
@@ -545,14 +546,42 @@ enum PostgresPlan {
         guard node.type == "Seq Scan", node.isReadToItsEnd, let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
             case let kept = rows * (node.isParallel ? node.processes : 1)
         else { return nil }
-        if let column = column(in: filter) { return .init(column: column.name, comparison: column.as, rowsKept: kept, isRange: column.isRange) }
-        return wrappedColumn(in: filter).map { .init(column: $0.name, rowsKept: kept, wrapper: $0.wrapper) }
+        if let column = column(in: filter) {
+            return .init(
+                column: column.name, comparison: column.as, rowsKept: kept, isRange: column.isRange,
+                typesOfValue: column.as == .text && !column.isRange ? typesOfValue(in: filter) : [])
+        }
+        return wrappedColumn(in: filter).map {
+            .init(column: $0.name, comparison: $0.as, rowsKept: kept, wrapper: $0.wrapper, typesOfValue: $0.wrapper == .cast ? typesOfValue(in: filter) : [])
+        }
+    }
+
+    /// The types that write the value in `((o.n)::text = '5'::text)` the same
+    /// way, so that the column can be compared with it as it is: as a text,
+    /// `'05'` is no integer's, and no `character` ends in a space. All of them for a parameter.
+    static func typesOfValue(in filter: String) -> [String] {
+        if filter.hasSuffix(")"), filter.contains(/\ = \$[0-9]+\)$/) { return ["int2", "int4", "int8", "uuid", "bpchar"] }
+        guard let match = filter.firstMatch(of: /::(?<cast>text|numeric|double precision) = (?:'(?<text>(?:[^']|'')*)'::[a-z ]+|(?<number>-?[0-9.]+))\)$/),
+            let value = match.text ?? match.number
+        else { return [] }
+        var types: [String] = []
+        // As a number, `5.0` is 5.
+        let digits = match.cast == "text" ? value : value.prefix { $0 != "." }
+        if digits.wholeMatch(of: /0|-?[1-9][0-9]*/) != nil {
+            if Int16(digits) != nil { types.append("int2") }
+            if Int32(digits) != nil { types.append("int4") }
+            if Int64(digits) != nil { types.append("int8") }
+        }
+        guard match.cast == "text" else { return types }
+        if value.wholeMatch(of: /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/) != nil { types.append("uuid") }
+        if !value.hasSuffix(" ") { types.append("bpchar") }
+        return types
     }
 
     /// The column in `(lower((o.name)::text) = 'x'::text)`, or in another
     /// expression on one column alone that something better can be said for.
     /// Only where it is compared with one value by `=`.
-    static func wrappedColumn(in filter: String) -> (name: String, wrapper: QueryPlan.Step.Condition.Wrapper)? {
+    static func wrappedColumn(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, wrapper: QueryPlan.Step.Condition.Wrapper)? {
         let sides =
             /\((?<left>.+) = (?<value>\$[0-9]+|-?[0-9.]+|'(?:[^']|'')*'::(?:text|character varying|character|bpchar|date|smallint|integer|bigint|numeric|double precision|uuid|boolean|timestamp with(?:out)? time zone))\)/
             .dotMatchesNewlines()
@@ -568,19 +597,20 @@ enum PostgresPlan {
         }
         if let call = left.wholeMatch(of: /(lower|upper|btrim|date)\(([^,]+)\)/) {
             let wrapper: QueryPlan.Step.Condition.Wrapper = switch call.output.1 { case "lower": .lower case "upper": .upper case "btrim": .trim default: .day }
-            return name(call.output.2).map { ($0, wrapper) }
+            return name(call.output.2).map { ($0, .itself, wrapper) }
         }
-        if let call = left.wholeMatch(of: /TRIM\(BOTH FROM (.+)\)/) { return name(call.output.1).map { ($0, .trim) } }
-        if let cast = left.wholeMatch(of: /\((.+)\)::date/) { return name(cast.output.1).map { ($0, .day) } }
+        if let call = left.wholeMatch(of: /TRIM\(BOTH FROM (.+)\)/) { return name(call.output.1).map { ($0, .itself, .trim) } }
+        if let cast = left.wholeMatch(of: /\((.+)\)::date/) { return name(cast.output.1).map { ($0, .itself, .day) } }
         // A whole number, as what has a fraction is no value of the column.
         if let cast = left.wholeMatch(of: /\((.+)\)::(?:numeric|double precision)/), value.wholeMatch(of: /'?-?[0-9]+(?:\.0*)?(?:'::.+)?/) != nil {
-            return name(cast.output.1).map { ($0, .cast) }
+            return name(cast.output.1).map { ($0, .itself, .cast) }
         }
         // Not of a `character`: that is compared as a text then, also without the `coalesce`.
         if left.hasPrefix("(COALESCE("), left.hasSuffix("::character varying))::text") { left = left.dropFirst().dropLast(")::text".count) }
         if let call = left.wholeMatch(of: /COALESCE\((.+), (-?[0-9.]+|'(?:[^']|'')*'::[a-z ]+)\)/),
             QueryPlan.Step.Condition.areDifferent(String(call.output.2), String(value)) {
-            return name(call.output.1).map { ($0, .fallback) }
+            // A `varchar` is compared as text in any case, and no other type is.
+            return name(call.output.1).map { ($0, call.output.1.hasSuffix(")::text") ? .text : .itself, .fallback) }
         }
         return nil
     }

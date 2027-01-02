@@ -163,22 +163,26 @@ extension MySQLConnection {
             try self.checkIsRestricted()
             let found = try self.records(
                 """
-                SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME, c.COLLATION_NAME AS COLLATED, c.CHARACTER_MAXIMUM_LENGTH AS LENGTH,
+                SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME, c.COLLATION_NAME AS COLLATED, c.CHARACTER_MAXIMUM_LENGTH AS LENGTH, c.CHARACTER_SET_NAME AS LETTERS,
                        (SELECT COUNT(*) FROM information_schema.COLUMNS e WHERE e.TABLE_SCHEMA = 'information_schema'
                             AND e.TABLE_NAME = 'STATISTICS' AND e.COLUMN_NAME = 'EXPRESSION') AS EXPRESSIONS
                 FROM information_schema.COLUMNS c JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
                 WHERE c.TABLE_SCHEMA = \(table.schema.map(Self.literal) ?? "DATABASE()") AND c.TABLE_NAME = \(Self.literal(table.name))
                   AND c.COLUMN_NAME = \(Self.literal(condition.column)) AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'
                   AND c.TABLE_SCHEMA NOT IN ('mysql', 'sys') AND c.DATA_TYPE IN (\(types))
+                  \(condition.wrapper == .cast ? "AND c.COLUMN_TYPE NOT LIKE '%zerofill%'" : "")
                   AND (SELECT MAX(s.CARDINALITY) FROM information_schema.STATISTICS s
                        WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME AND s.COLUMN_NAME = c.COLUMN_NAME
                          AND s.SEQ_IN_INDEX = 1) >= \(Int((1 / PlanAdvice.mostKept).rounded()))
                 """)
             guard let record = found.first, let column = record["NAME"] else { return nil }
-            let ignoresCase = record["COLLATED"]?.hasSuffix("_ci") == true
+            let ignoresCase = MySQLPlan.ignoresCase(record["COLLATED"] ?? "")
             func index(_ function: String, _ other: String) throws -> PlanAdvice.UnusedIndex? {
                 // Since version 8.0.13. What a function gives of a longer text is a `TEXT`, which cannot be in an index.
-                guard record["EXPRESSIONS"] == "1", let length = record["LENGTH"].flatMap(Int.init), length <= 512 else { return nil }
+                // In some character sets a letter can take more bytes in the other case, and half of that is the most.
+                let grows = ["gb18030", "ujis", "eucjpms"].contains(record["LETTERS"] ?? "")
+                let most = grows && function != "trim" ? 256 : 512
+                guard record["EXPRESSIONS"] == "1", let length = record["LENGTH"].flatMap(Int.init), length <= most else { return nil }
                 return .init(
                     subject: "\(function)(\(column))",
                     remedy: "An index on \(function)(\(column)) may help, but makes writes to the table slower. \(other)",
@@ -399,6 +403,15 @@ enum MySQLPlan {
             let kind: QueryPlan.Step.Condition.Comparison = match.number != nil ? .number : match.time != nil ? .itself : .text
             return (match.name.replacingOccurrences(of: "``", with: "`"), kind, match.sign != "=", match.range.upperBound)
         }
+    }
+
+    /// Whether a collation takes each letter for the same as what `lower` and
+    /// `upper` make of it. Not all that end in `_ci` do: the Turkish one tells `I`
+    /// from `i`, and many of the older character sets tell Greek, Cyrillic or accented letters
+    /// apart. These were tried on MySQL 8.4, and differ on rare letters only, such as `ı`.
+    static func ignoresCase(_ collation: String) -> Bool {
+        collation.wholeMatch(of: /(?:utf8mb4|utf8mb3|utf8|latin1|ascii)_.*ci/) != nil
+            && !collation.contains("_tr_0900_") && !collation.hasSuffix("_tolower_ci")
     }
 
     /// The column in "(lower(`shop`.`o`.`name`) = 'x')", or in another

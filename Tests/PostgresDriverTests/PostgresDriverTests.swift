@@ -3353,6 +3353,12 @@ struct PostgresPlanTests {
         #expect(wrapped("(COALESCE(o.n, 0) = 5)") == "n fallback" && wrapped("(COALESCE(o.name, ''::text) = 'x'::text)") == "name fallback")
         #expect(wrapped("((COALESCE(o.name, ''::character varying))::text = 'x'::text)") == "name fallback")
         #expect(wrapped("(COALESCE(o.n, '0'::bigint) = 5)") == "n fallback" && wrapped("(COALESCE(o.n, '-1'::integer) = 5)") == "n fallback")
+        #expect(PostgresPlan.wrappedColumn(in: "(COALESCE((o.n)::text, ''::text) = '05'::text)")?.as == .text)
+        func types(_ value: String, as type: String = "text") -> [String] { PostgresPlan.typesOfValue(in: "((o.n)::\(type) = \(value))") }
+        #expect(types("'5'::text") == ["int2", "int4", "int8", "bpchar"] && types("'-70000'::text") == ["int4", "int8", "bpchar"])
+        #expect(types("'05'::text") == ["bpchar"] && types("'c5 '::text").isEmpty && types("$1").count == 5)
+        #expect(types("5.0", as: "numeric") == ["int2", "int4", "int8"] && types("'3000000000'::double precision", as: "double precision") == ["int8"])
+        #expect(types("'0a000000-0000-0000-0000-000000000005'::text") == ["uuid", "bpchar"] && types("'0A000000-0000-0000-0000-000000000005'::text") == ["bpchar"])
         for other in [
             "((COALESCE(o.code, ''::bpchar))::text = 'x'::text)", "(COALESCE(o.price, 'NaN'::numeric) = 'NaN'::numeric)", "((o.n)::numeric = 5.5)", "((o.n)::numeric = $1)", "(COALESCE(o.n, 0) = 0)", "(COALESCE(o.name, 'X'::text) = 'x'::text)", "(COALESCE(o.n, 0) = $1)",
             "(COALESCE(o.a, o.b) = 5)", "(lower(o.name) = o.other)", "(lower(o.name) <> 'x'::text)", "(lower(o.name) ~~ 'x%'::text)",
@@ -3365,11 +3371,11 @@ struct PostgresPlanTests {
     /// What the advice says to do is done, and the server uses an index then.
     @Test func anIndexThatIsNotUsedIsExplained() async throws {
         try await looking(in: "plan_unused", ofDatabase: "plan_unused", """
-            create table big (id int, email varchar(40), name text, kind text, code char(8), n int, at timestamp, tz timestamptz, late timestamp, body text, part text, big bigint, sorted text);
+            create table big (id int, email varchar(40), name text, kind text, code char(8), n int, at timestamp, tz timestamptz, late timestamp, body text, part text, big bigint, sorted text, u uuid);
             insert into big select n, 'E' || n, 'N' || n, 'K' || n % 3, 'c' || n, n, timestamp '2020-01-01' + n * interval '1 hour',
-                timestamptz '2020-01-01' + n * interval '1 hour', timestamp '2020-01-01' + n * interval '1 second', repeat(md5(n::text), 10), 'p' || n, n, 's' || n
+                timestamptz '2020-01-01' + n * interval '1 hour', timestamp '2020-01-01' + n * interval '1 second', repeat(md5(n::text), 10), 'p' || n, n, 's' || n, lpad(to_hex(n), 32, 'a')::uuid
             from generate_series(1, 20000) n;
-            create index on big (big); create index on big (sorted collate "POSIX"); create index on big (email); create index on big (name); create index on big (kind); create index on big (code); create index on big (n);
+            create index on big (big); create index on big (u); create index on big (sorted collate "POSIX"); create index on big (email); create index on big (name); create index on big (kind); create index on big (code); create index on big (n);
             create index on big (at); create index on big (tz); create index on big (late); create index on big (body); create index on big (part) where n > 5;
             create view some_big as select * from big;
             analyze big;
@@ -3385,7 +3391,8 @@ struct PostgresPlanTests {
             for (test, better) in [
                 ("at::date = '2020-02-01'", "at >= '2020-02-01' and at < '2020-02-02'"), ("date(at) = '2020-02-01'", "at >= '2020-02-01' and at < '2020-02-02'"),
                 ("tz::date = '2020-02-01'", "tz >= '2020-02-01' and tz < '2020-02-02'"), ("n = 5.0", "n = 5"), ("n::text = '5'", "n = 5"),
-                ("code = 'c5'::text", "code = 'c5'::bpchar"), ("coalesce(big, 0) = 5", "big = 5"), ("coalesce(n, -1) = 5", "n = 5"), ("coalesce(name, '') = 'N5'", "name = 'N5'"), ("coalesce(n, 0) = 5", "n = 5"),
+                ("code = 'c5'::text", "code = 'c5'::bpchar"), ("coalesce(big, 0) = 5", "big = 5"),
+                ("u::text = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa5'", "u = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa5'"), ("coalesce(n, -1) = 5", "n = 5"), ("coalesce(name, '') = 'N5'", "name = 'N5'"), ("coalesce(n, 0) = 5", "n = 5"),
                 ("coalesce(email, '') = 'E5'", "email = 'E5'"),
             ] {
                 let found = try await advice(test)
@@ -3397,7 +3404,8 @@ struct PostgresPlanTests {
             }
             for test in [
                 // Few kinds, few days, a partial index, no index, a value that is the fallback, and what is not understood.
-                "lower(kind) = 'k1'", "late::date = '2020-01-01'", "lower(part) = 'p5'", "coalesce(sorted, '') = 's5'", "coalesce(code, '') = 'c5'::text", "id::text = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3",
+                "lower(kind) = 'k1'", "late::date = '2020-01-01'", "n::text = '05'", "n::text = 'x'", "code::text = 'c5 '", "u::text = 'AAAAAAAA-aaaa-aaaa-aaaa-aaaaaaaaaaa5'",
+                "coalesce(n::text, '') = '05'", "coalesce(u::text, '') = 'x'", "coalesce(code::text, '') = 'c5'", "n = 3000000000.0", "lower(part) = 'p5'", "coalesce(sorted, '') = 's5'", "coalesce(code, '') = 'c5'::text", "id::text = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3",
                 "at::date > '2020-02-01'", "lower(name) in ('n5', 'n6')", "lower(body) = 'x'", "lower(name) = 'n5' and n > 5", "lower(name) = 'n5' collate \"C\"",
             ] { #expect(try await advice(test) == nil, "\(test)") }
             #expect(try await advice("lower(name) = 'n5'", from: "some_big") == nil)

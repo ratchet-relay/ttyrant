@@ -73,13 +73,20 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var isRange: Bool
             /// Nil for the column itself.
             public var wrapper: Wrapper?
+            /// Where the column is compared as another type: the types, by the
+            /// server's names, that write this value the same way themselves.
+            public var typesOfValue: [String]
 
-            public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false, wrapper: Wrapper? = nil) {
+            public init(
+                column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false, wrapper: Wrapper? = nil,
+                typesOfValue: [String] = []
+            ) {
                 self.column = column
                 self.comparison = comparison
                 self.rowsKept = rowsKept
                 self.isRange = isRange
                 self.wrapper = wrapper
+                self.typesOfValue = typesOfValue
             }
 
             /// Whether two values, as a plan writes them, are different under
