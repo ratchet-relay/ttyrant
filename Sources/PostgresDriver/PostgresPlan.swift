@@ -574,12 +574,14 @@ enum PostgresPlan {
                     let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
                     if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
                 }
-                // Made whole when a step asks for it, which is not always the step that it is listed under.
-                if ["SubPlan", "InitPlan"].contains(node.relationship) { return node.hasStartedUser() }
+                // A plan does not show whether a step gets to ask for a subquery. A `WITH` query that is only read in one may never run.
+                if ["SubPlan", "InitPlan"].contains(node.relationship), isStartEnough || type == "CTE Scan" { return node.hasStartedUser() }
+                // One that is made once is listed above the steps that use it.
+                if above.type == "Append", node.relationship == "InitPlan", !node.isUsedInFirstPart(of: above) { isTakenWhole = false }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
                 if node.relationship == "Outer", ["Sort", "Hash"].contains(above.type) || isGrouping { isTakenWhole = true }
                 // These start only once the part before them is read to its end.
-                let isLaterPart = above.type == "Append" && above.children.first { $0.relationship == "Member" } !== node
+                let isLaterPart = above.type == "Append" && node.relationship == "Member" && above.children.first { $0.relationship == "Member" } !== node
                 if isLaterPart || (above.type == "Recursive Union" && node.relationship == "Inner") { isTakenWhole = false }
                 node = above
             }
@@ -609,42 +611,27 @@ enum PostgresPlan {
             return found
         }
 
-        /// The steps that ask for this subquery whenever they run. Not one that only does so in a part of a `CASE`.
+        /// The steps that ask for this subquery whenever they run: those that
+        /// give its value as it is, in a row that is made from nothing and has
+        /// no condition. In an expression, or for the rows of a table, it may be
+        /// passed over. Before version 17 its value is a `$1`, as a parameter of
+        /// the statement is, so there are none.
         private var sureUsers: [Node] {
-            // `InitPlan 1 (returns $0)` before version 17, and only the `$0` is written where it is used.
-            let values = subplanName.matches(of: /\$\d+/).map { String($0.output) }
-            let names = values.isEmpty ? [subplanName] : values
             var top = self
             while let above = top.parent { top = above }
-            func all(in node: Node) -> [(Node, Bool)] {
-                let texts = names.flatMap { name in node.texts(naming: name).map { (name, $0.text) } }
-                let own = texts.isEmpty ? [] : [(node, texts.contains { Node.asks(for: $0, in: $1) })]
-                return own + node.children.filter { $0 !== self }.flatMap(all)
+            func all(in node: Node) -> [Node] {
+                let isSure = node.type == "Result" && node.json["One-Time Filter"] == nil && node.json["Filter"] == nil && node.outer == nil
+                    && (node.json["Output"] as? [String])?.contains("(\(subplanName)).col1") == true
+                return (isSure ? [node] : []) + node.children.flatMap(all)
             }
-            let users = all(in: top)
-            // A plan does not show what a limit is worked out from.
-            return users.isEmpty ? [parent].compactMap { $0 } : users.filter(\.1).map(\.0)
+            return relationship == "InitPlan" ? all(in: top) : []
         }
 
-        /// Whether what a text says is sure to need `name`: not where it is only in what a `CASE` gives, or after the first value of a `COALESCE`.
-        static func asks(for name: String, in text: String) -> Bool {
-            // For each open parenthesis and `CASE`, whether what comes next may be passed over.
-            var open: [(isCase: Bool, isCoalesce: Bool, mayBePassed: Bool)] = []
-            for match in text.matches(of: /'(?:[^']|'')*'|"(?:[^"]|"")*"|COALESCE\(|[\p{L}\p{N}_$]+|[(),]/) {
-                switch match.output {
-                case "COALESCE(": open.append((false, true, false))
-                case "(": open.append((false, false, false))
-                case ")": _ = open.popLast()
-                case ",": if open.last?.isCoalesce == true { open[open.count - 1].mayBePassed = true }
-                case "CASE": open.append((true, false, false))
-                case "THEN": if open.last?.isCase == true { open[open.count - 1].mayBePassed = true }
-                case "END": if open.last?.isCase == true { open.removeLast() }
-                default: break
-                }
-                let rest = text[match.range.lowerBound...]
-                if rest.hasPrefix(name), says(name, in: String(rest.prefix(name.count + 1))), !open.contains(where: \.mayBePassed) { return true }
-            }
-            return false
+        /// Whether the first part of an `Append` names this subquery.
+        private func isUsedInFirstPart(of append: Node) -> Bool {
+            let names = subplanName.matches(of: /^InitPlan \w+|\$\d+/).map { String($0.output) }
+            func isNamed(in node: Node) -> Bool { !node.ownNamesRead().isDisjoint(with: names) || node.children.contains(where: isNamed) }
+            return append.children.first { $0.relationship == "Member" }.map(isNamed) ?? false
         }
 
         /// The `WITH` query that a `CTE Scan` reads, or nil where that is not
@@ -830,9 +817,8 @@ enum PostgresPlan {
         /// What it says itself of a subquery. Its output and its keys also
         /// have what a step inside it worked out, in parentheses of its own:
         /// `((SubPlan 1))` above a step that gives `(SubPlan 1)`.
-        func texts(naming subquery: Node) -> [(key: String, text: String)] { texts(naming: subquery.subplanName) }
-
-        private func texts(naming name: String) -> [(key: String, text: String)] {
+        func texts(naming subquery: Node) -> [(key: String, text: String)] {
+            let name = subquery.subplanName
             guard !name.isEmpty, type != "Hash" else { return [] }
             let given = inner.flatMap(\.given).filter { Node.says(name, in: $0) }
             return texts.compactMap { key, text in

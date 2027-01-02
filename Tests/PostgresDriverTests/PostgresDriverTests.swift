@@ -3045,7 +3045,7 @@ struct PostgresPlanTests {
             insert into small select generate_series(1, 1000);
             create table mid as select generate_series(1, 20000) id;
             analyze big; analyze small; analyze mid;
-            """) { (_, looker) async throws in
+            """) { (writer, looker) async throws in
             func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
             let x = "with x as materialized (select * from big where kind = 3)"
             let hashed = "select m.id from mid m join big b on b.id = m.id where b.kind = 3"
@@ -3058,16 +3058,22 @@ struct PostgresPlanTests {
                 "with x as materialized (select id from small union all \(hashed)) select count(*) from x",
                 // Worked out where a step uses it, which is not where the plan lists it.
                 "with x as materialized (select (select count(*) from big where kind = 3) as n union all select 5::bigint) select * from x limit 1",
-                "\(x) select id from small where id > (select avg(id) from x) limit 10",
+                "\(x) select (select count(*) from x), (select max(id) from x), 1",
+                "with x as materialized (select id from small where id > (select avg(id) from big where kind = 3)) select count(*) from x",
                 "select id from small where id > (select avg(id) from big where kind = 3) limit 10",
                 "select id from small limit (select count(*) from big where kind = 3)",
-                "\(x) select coalesce((select max(id) from x), 0), s.id from small s",
-                "\(x) select case when (select max(id) from x) > 5 then s.id end from small s",
                 "with gone as (delete from big where kind = 3) select 1",
                 "with gone as (delete from big where kind = 3 returning id) select * from gone limit 1",
                 "with moved as (update big set id = 0 where kind = 3 returning id) select exists (select 1 from moved)",
                 "with x as materialized (select s.id from small s join big b on b.id = s.id where b.kind = 3) select count(*) from x",
-            ] { #expect(try await count(sql) == 1, "\(sql)") }
+            ] {
+                #expect(try await count(sql) == 1, "\(sql)")
+                // And the server does read the table then.
+                let ran = try await writer.run("begin; explain (analyze, costs off, timing off) \(sql); rollback", rowLimit: 200)
+                let lines = ran.flatMap(\.rows).compactMap { $0.first ?? nil }
+                let scan = try #require(lines.first { $0.contains("Seq Scan on big") }, "\(sql)")
+                #expect(!scan.contains("never executed"), "\(sql)")
+            }
             for sql in [
                 "\(x), y as materialized (select * from x where id > 5) select * from y limit 1",
                 "\(x) select * from (select * from x limit 1) a, (select * from x limit 2) b",
@@ -3078,7 +3084,13 @@ struct PostgresPlanTests {
                 "with x as materialized (select id from small union all \(hashed)) select * from x limit 1",
                 "\(x), y as materialized (select id from small union all (select id from x order by kind, id limit 5)) select * from y limit 1",
                 "with recursive r as (select id from small union all select r.id from r join big b on b.id = r.id where b.kind = 3) select * from r limit 1",
-                // What uses the subquery may never do so.
+                // What uses the subquery may never do so, as the scan of `big` is never run in most of these.
+                "\(x) select id from small where id > 0 or id = (select max(id) from x)",
+                "\(x) select id from small where id > 0 or id in (select id from x)",
+                "\(x) select id from small where id < 0 and id > (select avg(id) from x)",
+                "\(x) select (select max(id) from x) from small where id < 0",
+                "\(x) select coalesce(1, (select max(id) from x))",
+                "\(x) select (select max(id) from x) where now() < '2000-01-01'",
                 "\(x) select id from small union all select (select max(id) from x) limit 1",
                 "\(x) select case when s.id = -1 then (select max(id) from x) end from small s",
                 "\(x) select case when s.id = -1 then (select max(x.id) from x where x.id > s.id) end from small s",
@@ -3117,21 +3129,17 @@ struct PostgresPlanTests {
         #expect(try advised(sort("", query("y", "one"), sort("Outer", z, query("y", "two"), read("z")))) == ["one"])
     }
 
-    /// Before version 17 a step has only the `$0` of a subquery, and what a `CASE` gives may never be asked for.
-    @Test(arguments: [
-        ("$0", true), ("COALESCE($0, 5)", true), ("COALESCE(s.id, $0)", false), ("(CASE WHEN ($0 > 5) THEN 1 ELSE 2 END)", true),
-        ("CASE WHEN (s.id = 1) THEN $0 ELSE 2 END", false), ("CASE WHEN (s.id = 1) THEN 1 ELSE ($0 + 1) END", false),
-        ("(CASE WHEN (s.name = 'END'::text) THEN 1 ELSE 2 END + $0)", true), ("COALESCE(CASE WHEN (s.id = 1) THEN 1 END, $0)", false),
-        ("abs(COALESCE(s.id, 1), $0)", true), ("$01", true),
-    ]) func aSubqueryIsAskedForWhereItsValueIsSureToBeNeeded(output: String, isAdvised: Bool) throws {
+    /// Before version 17 a subquery's value is written as a parameter of the statement is, so it is not clear which one a step has.
+    @Test(arguments: [("InitPlan 2", "(InitPlan 2).col1", true), ("InitPlan 2", "((InitPlan 2).col1 + 1)", false), ("InitPlan 2 (returns $1)", "$1", false)])
+    func aSubqueryThatReadsAWithQueryRunsWhereItsValueIsAllThatIsAskedFor(name: String, output: String, isAdvised: Bool) throws {
         let cost = #""Startup Cost": 0, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4"#
         let all = try steps(#"""
-            {"Node Type": "Seq Scan", "Relation Name": "small", "Alias": "s", "Startup Cost": 100, "Total Cost": 200, "Plan Rows": 100, "Plan Width": 4,
-             "Output": ["\#(output)"], "Plans": [
-              {"Node Type": "Seq Scan", "Parent Relationship": "InitPlan", "Subplan Name": "InitPlan 1 (returns $0)", "Relation Name": "big",
-               \#(cost), "Output": ["big.id"], "Filter": "(big.kind = 3)"}]}
+            {"Node Type": "Result", "Startup Cost": 200, "Total Cost": 200, "Plan Rows": 1, "Plan Width": 4, "Output": ["\#(output)"], "Plans": [
+              {"Node Type": "Seq Scan", "Parent Relationship": "InitPlan", "Subplan Name": "CTE x", "Relation Name": "big", \#(cost), "Filter": "(big.kind = 3)"},
+              {"Node Type": "Aggregate", "Strategy": "Plain", "Parent Relationship": "InitPlan", "Subplan Name": "\#(name)", "Startup Cost": 100,
+               "Total Cost": 100, "Plan Rows": 1, "Plan Width": 4, "Output": ["max(x.id)"], "Plans": [
+                {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", \#(cost)}]}]}
             """#)
-        // Where nothing has it, such as a limit, it is asked for by the step it is listed under.
         #expect((try #require(all.first { $0.table == "big" }).condition != nil) == isAdvised)
     }
 
