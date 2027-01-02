@@ -133,9 +133,11 @@ import TerminalEngine
             _ = try await report("Interrupt")
         }
 
-        // Control-C clears what is typed, and twice in a row leaves.
-        for _ in 0..<3 {
-            terminal.write([3])
+        // Control-U clears the prompt that Esc put back, and Control-C twice in
+        // a row leaves. Never a third: Claude has given the terminal back by
+        // then, so it is a signal that ends Claude before its hook reports.
+        for key: UInt8 in [0x15, 3, 3] {
+            terminal.write([key])
             try await Task.sleep(for: .milliseconds(150))
         }
         _ = try await report("SessionEnd")
