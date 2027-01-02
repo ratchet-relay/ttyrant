@@ -272,6 +272,9 @@ extension PostgresConnection {
     /// it says of them is a guess then. An entry of an index takes 2,704 bytes
     /// at most, and a row with a longer value is refused: of the types
     /// without a fixed length only texts and numbers are taken, and no texts that are long as a rule.
+    ///
+    /// Where the server lists no most common values, it saw none that stands
+    /// out, and each is taken to be in as many rows as the others.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
         try await reading {
             try self.checkIsRestricted()
@@ -280,14 +283,16 @@ extension PostgresConnection {
                 try self.rows(
                     """
                     select n.nspname,
-                           t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675))
+                           t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675)),
+                           coalesce(s.most_common_freqs[1]::float8,
+                                    (1 - s.null_frac) / case when s.n_distinct > 0 then s.n_distinct
+                                                             when s.n_distinct < 0 and c.reltuples > 0 then -s.n_distinct::float8 * c.reltuples end)
                     from pg_class c join pg_namespace n on n.oid = c.relnamespace
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
+                        join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
-                      and exists (select 1 from pg_stats s
-                                  where s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
-                                    and s.avg_width <= 200)
+                      and s.avg_width <= 200
                       and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
                       and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
@@ -297,17 +302,18 @@ extension PostgresConnection {
                             """)
                     """)
             }
-            guard let schema = found.first?.first ?? nil else { return nil }
+            guard let row = found.first, let schema = row[0] else { return nil }
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
             // Without `CONCURRENTLY`, every write to the table waits until the index is made.
             // Of four bytes a character, 675 fit.
-            let canBeTooLong = found.first?.last == "t"
+            let canBeTooLong = row[1] == "t"
             return .init(
                 sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));",
                 note: "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
                     + "If it fails, drop the invalid index it leaves."
-                    + (canBeTooLong ? " A row whose \(condition.column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""))
+                    + (canBeTooLong ? " A row whose \(condition.column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""),
+                mostInOneValue: row[2].flatMap(Double.init))
         }
     }
 
@@ -455,15 +461,21 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
+            conditions: conditions(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
     }
 
-    private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
+    private static func conditions(of node: Node) -> [QueryPlan.Step.Condition] {
         guard node.type == "Seq Scan", node.isReadToItsEnd, let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
-            let column = column(in: filter)
-        else { return nil }
-        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1),
-            isRange: column.isRange)
+            let comparisons = comparisons(in: filter)
+        else { return [] }
+        if let column = column(in: filter) {
+            return [.init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1), isRange: column.isRange)]
+        }
+        // How many rows a range keeps is only known where it is all there is.
+        return comparisons.filter { !$0.isRange }.reduce(into: []) { found, each in
+            let condition = QueryPlan.Step.Condition(column: each.column, comparison: each.as, rowsKept: nil)
+            if !found.contains(condition) { found.append(condition) }
+        }
     }
 
     private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
@@ -564,21 +576,31 @@ enum PostgresPlan {
     /// part of any table. Nor in a comparison with a collation of its own,
     /// which an index in the column's does not serve.
     static func column(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool)? {
+        QueryPlan.Step.Condition.column(in: filter, and: " AND ", comparison)
+    }
+
+    /// The same of each comparison, where they are of several columns.
+    static func comparisons(in filter: String) -> [(column: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool, text: Substring)]? {
+        QueryPlan.Step.Condition.comparisons(in: filter, and: " AND ", comparison)
+    }
+
+    /// The comparison that a text starts with.
+    private static func comparison(
+        _ text: Substring
+    ) -> (column: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool, end: String.Index)? {
         // A name, then `::text` where a `varchar` is compared as one.
         let left =
             #/\((?<cast>\()?(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?<text>\)::text)? (?<sign>=|<=|>=|<|>) /#
         // A number, or a text with its type.
         let value =
             /(?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::(?:character varying|double precision|bit varying|(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*))(?:\([0-9,]+\))?(?: with(?:out)? time zone)?)\)/
-        return QueryPlan.Step.Condition.column(in: filter, and: " AND ") { text in
-            guard let match = text.prefixMatch(of: left), (match.cast == nil) == (match.text == nil) else { return nil }
-            let isRange = match.sign != "=", rest = text[match.range.upperBound...]
-            guard let end = rest.prefixMatch(of: value)?.range.upperBound
-                ?? (isRange ? nil : rest.prefixMatch(of: /\$[0-9]+\)/)?.range.upperBound)
-            else { return nil }
-            let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
-            return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
-        }
+        guard let match = text.prefixMatch(of: left), (match.cast == nil) == (match.text == nil) else { return nil }
+        let isRange = match.sign != "=", rest = text[match.range.upperBound...]
+        guard let end = rest.prefixMatch(of: value)?.range.upperBound
+            ?? (isRange ? nil : rest.prefixMatch(of: /\$[0-9]+\)/)?.range.upperBound)
+        else { return nil }
+        let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
+        return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
     }
 
     /// The names in a statement, outside its strings and comments: a bare one in lower case, as the server reads it.
@@ -616,9 +638,11 @@ enum PostgresPlan {
         var known: Bool?
         func checked(_ step: QueryPlan.Step) throws -> QueryPlan.Step {
             var step = step
-            if step.condition != nil, !comparesNoText(step.details.first { $0.label == "Filter" }?.value ?? "") {
+            let filter = step.conditions.isEmpty ? nil : step.details.first { $0.label == "Filter" }?.value
+            let texts = Set((filter.flatMap(comparisons) ?? []).filter { !comparesNoText(String($0.text)) }.map(\.column))
+            if step.conditions.contains(where: { texts.contains($0.column) }) {
                 if known == nil { known = try !names.contains("collate") && areTables(names) }
-                if known != true || !names.contains(step.table ?? "") { step.condition = nil }
+                if known != true || !names.contains(step.table ?? "") { step.conditions.removeAll { texts.contains($0.column) } }
             }
             step.steps = try step.steps.map(checked)
             return step

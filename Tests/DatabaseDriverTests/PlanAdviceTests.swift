@@ -5,7 +5,7 @@ import Testing
     private typealias Condition = QueryPlan.Step.Condition
 
     private func scan(_ cost: Double, _ condition: Condition?, index: String? = nil) -> QueryPlan.Step {
-        .init(.scan, name: "Seq Scan", table: "orders", index: index, ownCost: cost, condition: condition)
+        .init(.scan, name: "Seq Scan", table: "orders", index: index, ownCost: cost, conditions: condition.map { [$0] } ?? [])
     }
 
     private let few = Condition(column: "customer_id", rowsKept: 10)
@@ -87,8 +87,21 @@ import Testing
     }
 
     @Test func aGuessIsSaidToBeOne() {
-        let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, isGuess: true)
+        let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, index: .init(sql: "", isGuess: true))
         #expect(guess.contains("only guesses") && !guess.contains("100"))
-        #expect(!PlanAdvice.reason(scan(1, few), few, rows: 1_000_000, isGuess: false).contains("guess"))
+        #expect(!PlanAdvice.reason(scan(1, few), few, rows: 1_000_000, index: .init(sql: "")).contains("guess"))
+    }
+
+    @Test func ofSeveralColumnsTheOneWithTheFewestRowsForAnyValueIsBest() {
+        func best(_ most: [Double?]) -> String? {
+            PlanAdvice.best(of: most.enumerated().map { (Condition(column: "c\($0)", rowsKept: nil), .init(sql: "", mostInOneValue: $1)) })?.condition.column
+        }
+        #expect(best([0.04, 0.001, 0.002]) == "c1")
+        #expect(best([0.3, nil, 0.05]) == "c2")
+        #expect(best([0.3, nil, 0.051]) == nil && best([]) == nil)
+        // The plan says nothing of one column alone.
+        #expect(!PlanAdvice.keepsFew(.init(column: "a", rowsKept: nil), rows: 1_000_000, isGuess: false))
+        let reason = PlanAdvice.reason(scan(1, few), .init(column: "customer_id", rowsKept: nil), rows: 1_000_000, index: .init(sql: "", mostInOneValue: 0.0002))
+        #expect(reason.contains("no value of customer_id is in more than about 200. An index on customer_id may help"))
     }
 }

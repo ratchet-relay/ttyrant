@@ -184,7 +184,7 @@ private struct FakeServer: DatabaseDriver {
         func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
             log.add("plan \(sql) @ \(now).\(path.joined(separator: ","))")
             if sql == "advised" {
-                return QueryPlan(steps: [.init(.scan, name: "Scan", table: "orders", ownCost: 1, condition: .init(column: "a", rowsKept: 1))])
+                return QueryPlan(steps: [.init(.scan, name: "Scan", table: "orders", ownCost: 1, conditions: [.init(column: "a", rowsKept: 1)])])
             }
             return QueryPlan(steps: [.init(.scan, name: "Scan")])
         }
