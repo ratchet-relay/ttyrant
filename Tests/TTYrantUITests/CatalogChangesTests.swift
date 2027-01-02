@@ -39,6 +39,14 @@ import TTYrantKit
         expect("DROP DATABASE IF EXISTS x; create table t (id int)", driver, ["app"], list: true)
     }
 
+    @Test func aRoutineMadeAfterADelimiterLineCounts() {
+        let driver = MySQLDriver()
+        expect("delimiter //\ncreate procedure p() begin select 1; end //\ndelimiter ;", driver, ["app"])
+        expect("delimiter //\ncreate database shop//", driver, [], list: true)
+        expect("delimiter //\nuse shop//\ncreate table t (id int)//", driver, ["shop"])
+        #expect(changes("delimiter //\nselect 1//", driver).isEmpty)
+    }
+
     /// T-SQL needs no semicolon, so what changes the list of databases can be anywhere.
     @Test func aDatabaseMadeAnywhereInABatchCounts() {
         let driver = SQLServerDriver()

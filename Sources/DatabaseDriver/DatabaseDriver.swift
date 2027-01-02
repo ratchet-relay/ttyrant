@@ -742,6 +742,8 @@ public struct SQLDialect: Equatable, Sendable {
     /// Where every `BEGIN` opens a block, the words after it that make it another statement, as in `BEGIN TRANSACTION`.
     /// Nil where one outside of a routine starts a transaction.
     public var statementsWithBegin: Set<String>?
+    /// True where scripts have `DELIMITER` lines, which the database's own client reads.
+    public var hasDelimiterCommand: Bool
 
     public struct BodyLanguage: Equatable, Sendable {
         public var name: String
@@ -774,7 +776,7 @@ public struct SQLDialect: Equatable, Sendable {
         limitsWithTop: Bool = false, callWords: Set<String> = ["call"], callsHaveParentheses: Bool = true,
         functionsNeedSchema: Bool = false, nameMarks: Set<Character> = [], globalVariables: Set<String> = [],
         stringPrefixes: Set<Character> = [], bareNamesKeepCase: Bool = false, transactionStart: String = "BEGIN",
-        statementsWithBegin: Set<String>? = nil
+        statementsWithBegin: Set<String>? = nil, hasDelimiterCommand: Bool = false
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -803,6 +805,7 @@ public struct SQLDialect: Equatable, Sendable {
         self.bareNamesKeepCase = bareNamesKeepCase
         self.transactionStart = transactionStart
         self.statementsWithBegin = statementsWithBegin
+        self.hasDelimiterCommand = hasDelimiterCommand
     }
 
     /// The statement that gives an object another name, where it is. A function is named with its arguments:

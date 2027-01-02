@@ -29,7 +29,8 @@ struct CatalogChanges: Equatable {
     init(sql: String, database: String?, driver: any DatabaseDriver) {
         let dialect = driver.dialect
         var current = database
-        for statement in QueryText.statements(in: sql, dialect: dialect) {
+        let pieces = SQLScript.pieces(in: sql, dialect: dialect)?.map(\.text) ?? [sql]
+        for statement in pieces.flatMap({ QueryText.statements(in: $0, dialect: dialect) }) {
             // Where no semicolon is needed, a statement can start at any word. To read the list once too often does no harm.
             if dialect.batchSeparator != nil, zip(statement.words, statement.words.dropFirst()).contains(where: { word, next in
                 ["create", "alter", "drop", "restore"].contains(word) && next == "database"

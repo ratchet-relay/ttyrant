@@ -702,8 +702,11 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// open transaction too.
     private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
         let mysql = try open()
-        let statements = SQLScript.statements(in: sql, dialect: Self.dialect(of: mysql))
-        guard statements.count > 1 else {
+        let dialect = Self.dialect(of: mysql)
+        let pieces = SQLScript.pieces(in: sql, dialect: dialect)
+        let statements = pieces?.flatMap { $0.statements(dialect: dialect) } ?? SQLScript.statements(in: sql, dialect: dialect)
+        // With `DELIMITER` lines, which the server does not know, never the text as it is.
+        guard statements.count > 1 || pieces != nil else {
             var results = try runBlocking(sql, rowLimit: rowLimit)
             if let statement = statements.first { Self.markSkipped(&results, statement) }
             return results
@@ -1165,5 +1168,6 @@ extension SQLDialect {
         stringQuotes: ["'", "\""],
         stringsUseBackslashEscapes: true,
         // `--` starts a comment only when a space or a control character follows it.
-        lineCommentStarts: ["-- ", "--\t", "#", "--\r", "--\u{0B}", "--\u{0C}"])
+        lineCommentStarts: ["-- ", "--\t", "#", "--\r", "--\u{0B}", "--\u{0C}"],
+        hasDelimiterCommand: true)
 }
