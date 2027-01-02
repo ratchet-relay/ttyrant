@@ -243,7 +243,7 @@ extension PostgresConnection {
         server.parameters = parameters
         var steps = try PostgresPlan.steps(fromJSON: text ?? "", asking: server)
         steps = try PostgresPlan.leavingOutCollations(steps, in: sql, areTables: areTables)
-        steps = try PostgresPlan.leavingOutRenamed(steps, in: sql, areTables: areTables)
+        steps = try PostgresPlan.leavingOutRenamed(steps, in: sql, definitions: definitions)
         guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
     }
@@ -264,6 +264,23 @@ extension PostgresConnection {
                     """)
             }.isEmpty
         } catch let error as DatabaseError where error.kind != .canceled { return false }
+    }
+
+    /// What the views and the functions in SQL with one of the names say, in any schema. Nil without an answer.
+    /// The source of a function is a string in its definition, and is empty where that has statements instead.
+    private func definitions(of names: Set<String>) throws -> [String]? {
+        let list = names.map(Self.literal).joined(separator: ", ")
+        do {
+            return try withFullNames(find: {}) {
+                try rows(
+                    """
+                    select pg_get_viewdef(oid) from pg_class where relkind = 'v' and relname in (\(list))
+                    union all
+                    select case when p.prosrc = '' then pg_get_functiondef(p.oid) else p.prosrc end from pg_proc p join pg_language l on l.oid = p.prolang join pg_namespace n on n.oid = p.pronamespace
+                    where l.lanname = 'sql' and n.nspname <> 'pg_catalog' and p.proname in (\(list))
+                    """)
+            }.compactMap { $0.first ?? nil }
+        } catch let error as DatabaseError where error.kind != .canceled { return nil }
     }
 
     /// For a plain table's own column of a type that has an order, as an
@@ -630,51 +647,62 @@ enum PostgresPlan {
     }
 
     /// The names in a statement, outside its strings and comments: a bare one in lower case, as the server reads it.
-    static func names(in sql: String) -> Set<String> { Set(namesInOrder(in: sql).map(\.name)) }
+    static func names(in sql: String) -> Set<String> { namesAndAliases(in: sql).names }
 
-    /// The same, each with whether a parenthesis comes next, as where an alias renames columns: `from orders o (a, b)`.
-    private static func namesInOrder(in sql: String) -> [(name: String, opens: Bool)] {
-        let units = Array(sql.utf16)
-        var bare = units, quoted: [(name: String, end: Int)] = []
-        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
-            let range = token.range.location..<min(NSMaxRange(token.range), units.count)
-            if token.kind == .quotedIdentifier {
-                let name = String(decoding: units[range].dropFirst().dropLast(), as: UTF16.self).replacingOccurrences(of: "\"\"", with: "\"")
-                quoted.append((name, range.upperBound))
-            }
-            for place in range { bare[place] = 0x20 }
+    /// The same, and those of them that come right before a parenthesis, as an alias
+    /// that renames columns does: `from orders o (a, b)`. Not the table of `insert into orders (a, b)`.
+    static func namesAndAliases(in sql: String) -> (names: Set<String>, renaming: Set<String>) {
+        var units = Array(sql.utf16)
+        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment].contains(token.kind) {
+            for place in token.range.location..<min(NSMaxRange(token.range), units.count) { units[place] = 0x20 }
         }
-        let text = String(decoding: bare, as: UTF16.self)
-        return quoted.map { ($0.name, bare[$0.end...].first { ![0x20, 0x09, 0x0A, 0x0C, 0x0D].contains($0) } == 0x28) }
-            + text.matches(of: /([\p{L}_][\p{L}\p{N}_$]*)(\s*\()?/).map { ($0.output.1.lowercased(), $0.output.2 != nil) }
+        var names: Set<String> = [], renaming: Set<String> = []
+        /// The name that may come right before, whether it is the table that an `INSERT` is into, and whether a part of it follows.
+        var last: String?, isTarget = false, isInto = false, isPart = false
+        for match in String(decoding: units, as: UTF16.self).matches(of: /"((?:[^"]|"")+)"|([\p{L}_][\p{L}\p{N}_$]*)|\S/) {
+            let name = match.output.1.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.output.2.map { $0.lowercased() }
+            if let name { names.insert(name) }
+            if match.output.0 == "(", let last, !isTarget { renaming.insert(last) }
+            if match.output.0 == "." { isPart = true; continue }
+            if !isPart { isTarget = isInto }
+            (last, isPart) = (name, false)
+            isInto = match.output.2?.lowercased() == "into"
+        }
+        return (names, renaming)
     }
 
     /// The steps without what is said of a column that may have another name in
-    /// its table: a plan has the one that the table's alias gives it. That alias can be
-    /// in the statement, or in a view or a function there, as `areTables` says. A condition
-    /// from one of those is kept, as many read a table by an alias.
+    /// its table: a plan has the one that the table's alias gives it. That alias can be in
+    /// the statement, or in a view or a function there, or in one that those read: `definitions` has what they say.
     static func leavingOutRenamed(
-        _ steps: [QueryPlan.Step], in sql: String, areTables: (Set<String>) throws -> Bool
+        _ steps: [QueryPlan.Step], in sql: String, definitions: (Set<String>) throws -> [String]?
     ) rethrows -> [QueryPlan.Step] {
-        let names = namesInOrder(in: sql), renaming = Set(names.filter(\.opens).map(\.name))
-        var known: Bool?
-        func scan(in step: QueryPlan.Step) -> QueryPlan.Step? { step.table != nil ? step : step.steps.first.flatMap(scan) }
-        func checked(_ step: QueryPlan.Step) throws -> QueryPlan.Step {
-            var step = step
-            if step.condition != nil || step.firstRows != nil, let scan = scan(in: step) {
-                let alias = scan.details.first { $0.label == "Alias" }?.value ?? ""
-                // The second `o` in a plan is `o_1`.
-                let aliases: Set = [alias, alias.replacing(/_\d+$/, with: "")]
-                if !renaming.isDisjoint(with: aliases) { (step.condition, step.firstRows) = (nil, nil) }
-                if step.firstRows != nil, !aliases.contains(scan.table ?? "") {
-                    if known == nil { known = try areTables(Set(names.map(\.name))) }
-                    if known != true { step.firstRows = nil }
-                }
+        func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
+        guard all(steps).contains(where: { $0.condition != nil || $0.firstRows != nil }) else { return steps }
+        var (names, renaming) = namesAndAliases(in: sql)
+        var asked: Set<String> = [], isKnown = true
+        while isKnown, !names.isSubset(of: asked) {
+            let found = try definitions(names.subtracting(asked))
+            asked = names
+            isKnown = found != nil
+            for text in found ?? [] {
+                let inside = namesAndAliases(in: text)
+                names.formUnion(inside.names)
+                renaming.formUnion(inside.renaming)
             }
-            step.steps = try step.steps.map(checked)
+        }
+        func scan(in step: QueryPlan.Step) -> QueryPlan.Step? { step.table != nil ? step : step.steps.first.flatMap(scan) }
+        func checked(_ step: QueryPlan.Step) -> QueryPlan.Step {
+            var step = step
+            if step.condition != nil || step.firstRows != nil {
+                let alias = scan(in: step)?.details.first { $0.label == "Alias" }?.value ?? ""
+                // The second `o` in a plan is `o_1`.
+                if !isKnown || !renaming.isDisjoint(with: [alias, alias.replacing(/_\d+$/, with: "")]) { (step.condition, step.firstRows) = (nil, nil) }
+            }
+            step.steps = step.steps.map(checked)
             return step
         }
-        return try steps.map(checked)
+        return steps.map(checked)
     }
 
     /// Whether what a filter compares has no collation: only numbers and what is no text.

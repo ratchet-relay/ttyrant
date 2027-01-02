@@ -3342,6 +3342,15 @@ struct PostgresPlanTests {
         }
     }
 
+    @Test func anAliasThatRenamesColumnsIsFound() {
+        func renaming(_ sql: String) -> Set<String> { PostgresPlan.namesAndAliases(in: sql).renaming }
+        #expect(renaming(#"select * from big B (a), shop."Big" as "My o" /* x */ (a, b)"#) == ["b", "My o"])
+        #expect(renaming("insert into big (a) select a from big").isEmpty)
+        #expect(renaming(#"INSERT INTO shop."Big" (a) select a from "Big" "Big"(b)"#) == ["Big"])
+        #expect(renaming(#"select 1 from "into" b(a)"#) == ["b"])
+        #expect(renaming("select 'from b (a)' -- b (a)").isEmpty)
+    }
+
     @Test func aSortKeyIsOneColumnInAnIndexsOrder() {
         #expect(PostgresPlan.sortedColumn(in: "o.created_at") == "created_at")
         #expect(PostgresPlan.sortedColumn(in: #""My o"."Made ""at""" DESC"#) == #"Made "at""#)
@@ -3362,6 +3371,11 @@ struct PostgresPlanTests {
             create view collated as select id, name collate "C" as name from big;
             create view renamed as select * from big b(id, name, made);
             create view plain as select * from big;
+            create view short as select * from big b;
+            create view own_name as select * from big as big(id, name, made);
+            create view nested as select * from own_name;
+            create function renaming() returns setof int stable language sql as 'select b.name from big b(id, name, made) order by b.made limit 20';
+            create function atomic() returns setof int stable language sql begin atomic select b.name from big b(id, name, made) order by b.made limit 20; end;
             analyze big; analyze small; analyze parts;
             alter database plan_first set max_parallel_workers_per_gather = 0;
             """) { (writer, looker) async throws in
@@ -3384,7 +3398,8 @@ struct PostgresPlanTests {
                 "select *, (select count(*) from small) from big order by made limit 20",
                 "with x as materialized (select * from small) select *, (select count(*) from x) from big order by made limit 20",
                 "select *, exists (select 1 from small where made > 7) from big order by made limit 20",
-                "select * from plain order by made limit 20",
+                "select * from plain order by made limit 20", "select * from short order by made limit 20",
+                "insert into big (id, made) select id + 100000, made from big order by made limit 20",
             ] { #expect(try await advice(sql).count == 1, "\(sql)") }
             for sql in [
                 // Not the order that an index has.
@@ -3404,6 +3419,8 @@ struct PostgresPlanTests {
                 // `made` is another column of the table here.
                 "select * from big b(id, name, made) order by b.made limit 20", #"select * from big as "B" /* x */ (id, name, made) order by made limit 20"#,
                 "select * from renamed order by made limit 20", "select * from big b(id, name, made) where name = 7",
+                "select * from own_name order by made limit 20", "select * from nested order by made limit 20",
+                "select * from own_name where name = 7", "select * from nested where name = 7", "select * from renaming()", "select * from atomic()",
                 // Rows that are left out, or more than one table.
                 "select * from big where id % 2 = 0 order by made limit 20", "select distinct made from big order by made limit 20",
                 "select made, count(*) from big group by made order by made limit 20",
@@ -3487,6 +3504,10 @@ struct PostgresPlanTests {
                 #"select * from "Big" where kind = 1"#, #"select * from "Big" where customer + 0 = 7"#, "select * from parts where customer = 7",
                 #"select * from "Big" where id = 7"#, #"select * from "Big" where customer::text = '7'"#,
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // The columns of an `INSERT` are no alias's.
+            for target in [#""Big""#, #"plan_advice . "Big""#] {
+                #expect(try await advice(#"insert into \#(target) (id, customer) select id + 100000, kind from "Big" where customer = 7"#).count == 1)
+            }
             // What a parameter's range covers, and what is in a column not looked at yet, are guesses.
             #expect(try await advice(#"select * from "Big" where customer = $1"#).count == 1)
             #expect(try await advice(#"select * from "Big" where customer >= $1 and customer < $2"#).isEmpty)
