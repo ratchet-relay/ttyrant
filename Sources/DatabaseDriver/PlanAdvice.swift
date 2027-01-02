@@ -29,14 +29,14 @@ public struct PlanAdvice: Equatable, Sendable {
 
     /// A table that the server has no statistics on.
     public struct MissingStatistics: Equatable, Sendable {
-        /// About how many rows it has, by its size alone. Nil where that is not known.
-        public var rows: Int?
+        /// About how many rows it has, by its size alone.
+        public var rows: Int
         /// The statement that has the server collect them.
         public var sql: String
         /// The columns of each unique index, by its name.
         public var uniqueIndexes: [String: Set<String>]
 
-        public init(rows: Int?, sql: String, uniqueIndexes: [String: Set<String>] = [:]) {
+        public init(rows: Int, sql: String, uniqueIndexes: [String: Set<String>] = [:]) {
             self.rows = rows
             self.sql = sql
             self.uniqueIndexes = uniqueIndexes
@@ -108,24 +108,20 @@ public struct PlanAdvice: Equatable, Sendable {
         return found
     }
 
-    /// Whether the plan's estimates go by statistics that the server does not have.
-    static func isGuess(_ plan: QueryPlan, missing: [CatalogObject: MissingStatistics]) -> Bool {
-        all(plan.steps).contains { lacking($0, missing) != nil }
-    }
-
     /// Advice to collect statistics, each on the first step whose estimate
     /// needs them. Only where there are many rows in all that one statement is for, such as the partitions of a table, and once for those.
-    static func onStatistics(in plan: QueryPlan, missing: [CatalogObject: MissingStatistics]) -> [Int: PlanAdvice] {
+    /// Where it comes instead of other advice, it is for every such step: that advice is never left out without a word.
+    static func onStatistics(in plan: QueryPlan, missing: [CatalogObject: MissingStatistics], insteadOfOther: Bool) -> [Int: PlanAdvice] {
         let steps = all(plan.steps), hasJoin = steps.contains { $0.role == .join }
-        let rows = tablesRead(in: plan).compactMap { missing[$0] }.reduce(into: [:]) { $0[$1.sql, default: 0] += $1.rows ?? 0 }
+        let rows = tablesRead(in: plan).compactMap { missing[$0] }.reduce(into: [:]) { $0[$1.sql, default: 0] += $1.rows }
         var given: Set<String> = []
         return steps.enumerated().reduce(into: [:]) { advice, each in
             let step = each.element
-            guard let found = lacking(step, missing), rows[found.sql, default: 0] >= leastRows,
-                step.isSelective || hasJoin, given.insert(found.sql).inserted
+            guard let found = lacking(step, missing),
+                insteadOfOther || (rows[found.sql, default: 0] >= leastRows && (step.isSelective || hasJoin)), given.insert(found.sql).inserted
             else { return }
             advice[each.offset] = PlanAdvice(
-                reason: "The server has no statistics on \(step.table ?? ""), so it guesses how many rows match, and the plan may be a poor one. "
+                reason: "The server has no statistics on \(step.table ?? ""), so it guesses how many rows there are, and the plan may be a poor one. "
                     + "Collect them, then run Explain again: the plan and the advice on it may change.",
                 sql: found.sql)
         }
@@ -185,7 +181,9 @@ extension DatabaseConnection {
         // Without an answer, advice goes by the plan alone.
         let missing = read.isEmpty ? [:] : (try? await missingStatistics(among: read)) ?? [:]
         // How often a count is made, and its part of the cost, depend on every table of the plan, also on a small one.
-        var advice = !PlanAdvice.isGuess(plan, missing: missing) ? PlanAdvice.onCounts(in: plan) : PlanAdvice.onStatistics(in: plan, missing: missing)
+        let counts = PlanAdvice.onCounts(in: plan)
+        let statistics = PlanAdvice.onStatistics(in: plan, missing: missing, insteadOfOther: !counts.isEmpty)
+        var advice = statistics.isEmpty ? counts : statistics
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
         for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {

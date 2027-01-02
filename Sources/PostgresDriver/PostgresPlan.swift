@@ -314,9 +314,9 @@ extension PostgresConnection {
     /// Those without a row in `pg_stats`, whether or not the server has
     /// counted their rows, as `VACUUM` does. That view leaves out what
     /// this user may not read, and a table that had no rows when it was
-    /// analyzed has none there either: neither is known to lack them. Before
-    /// version 14 the planner takes an empty table to have rows all the same,
-    /// but in no version one that others inherit from.
+    /// analyzed has none there either: neither is known to lack them. Nor
+    /// is an empty one that others inherit from: the planner takes it to be empty.
+    /// A foreign table is left out, as its server can have the estimates.
     /// `ANALYZE` of a partitioned table is for its partitions too.
     func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] {
         let tables = Array(tables)
@@ -325,24 +325,23 @@ extension PostgresConnection {
             try self.checkIsRestricted()
             let found = try self.withFullNames(find: {}) { try self.rows(Self.tablesWithoutStatistics(tables, serverVersion: self.serverVersion)) }
             return found.reduce(into: [:]) { missing, row in
-                guard row.count == 5, let place = row[0].flatMap(Int.init), let schema = row[2], let name = row[3] else { return }
+                guard row.count == 5, let place = row[0].flatMap(Int.init), let schema = row[2], let name = row[3], let rows = row[1].flatMap(Int.init) else { return }
                 let identifier = { SQLDialect.postgres.identifier($0) }
                 let unique = row[4].flatMap { try? JSONDecoder().decode([String: Set<String>].self, from: Data($0.utf8)) }
                 missing[tables[place]] = .init(
-                    rows: row[1].flatMap(Int.init), sql: "ANALYZE \(identifier(schema)).\(identifier(name));", uniqueIndexes: unique ?? [:])
+                    rows: rows, sql: "ANALYZE \(identifier(schema)).\(identifier(name));", uniqueIndexes: unique ?? [:])
             }
         }
     }
 
     /// Each by its place, with its rows, what to analyze, and the columns of its unique indexes. The rows are
     /// those that fit in its file, as the planner has it: 28 bytes for each
-    /// row, and 32 for a value without a fixed length. A foreign table has no file, and its rows are not known.
+    /// row, and 32 for a value without a fixed length.
     /// `pg_stats` is read once: joined to, the server may read all of it again for each table.
     private static func tablesWithoutStatistics(_ tables: [CatalogObject], serverVersion: Int32) -> String {
         // Older versions do that with every `with`, and have no word for it.
         let materialized = serverVersion >= 120000 ? "materialized" : ""
         let keyCount = serverVersion >= 110000 ? "i.indnkeyatts" : "i.indnatts"
-        let isKnownEmpty = serverVersion >= 140000 ? "(c.relpages > 0 or (c.relkind <> 'f' and pg_relation_size(c.oid) = 0))" : "c.relpages > 0"
         let names = tables.enumerated().map { place, table in
             "(\(place), \(table.schema.map(literal) ?? "null")::name, \(literal(table.name))::name)"
         }
@@ -351,13 +350,13 @@ extension PostgresConnection {
                 select distinct s.schemaname, s.tablename from pg_stats s
                 where s.tablename in (\(Set(tables.map(\.name)).map(literal).joined(separator: ", ")))
             ), found as (
-                select v.place, c.oid, c.relkind
+                select v.place, c.oid
                 from (values \(names.joined(separator: ", "))) v (place, schema, name)
                     join pg_namespace n on n.nspname = v.schema
                     join pg_class c on c.relnamespace = n.oid and c.relname = v.name
-                where c.relkind in ('r', 'm', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
-                  and not (c.reltuples = 0 and \(isKnownEmpty)) and not row_security_active(c.oid)
-                  and not (c.relhassubclass and c.relkind <> 'f' and pg_relation_size(c.oid) = 0)
+                where c.relkind in ('r', 'm') and n.nspname not in ('pg_catalog', 'information_schema')
+                  and not (c.reltuples = 0 and (c.relpages > 0 or pg_relation_size(c.oid) = 0)) and not row_security_active(c.oid)
+                  and not (c.relhassubclass and pg_relation_size(c.oid) = 0)
                   and exists (select 1 from pg_attribute a
                               where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                                 and coalesce(a.attstattarget, -1) <> 0 and has_column_privilege(c.oid, a.attnum, 'select'))
@@ -369,9 +368,9 @@ extension PostgresConnection {
                     join pg_inherits i on i.inhrelid = c.oid
             )
             select found.place,
-                   case when found.relkind <> 'f' then (pg_relation_size(found.oid) / (
+                   (pg_relation_size(found.oid) / (
                        select 28 + coalesce(sum(case when a.attlen > 0 then a.attlen else 32 end), 0) from pg_attribute a
-                       where a.attrelid = found.oid and a.attnum > 0 and not a.attisdropped))::bigint end,
+                       where a.attrelid = found.oid and a.attnum > 0 and not a.attisdropped))::bigint,
                    n.nspname, c.relname,
                    (select json_object_agg(x.relname, (
                         select json_agg(a.attname) from pg_attribute a

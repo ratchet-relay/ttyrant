@@ -83,14 +83,16 @@ import Testing
         func read(_ name: String, _ role: QueryPlan.Step.Role = .scan, rows: Double = 50, isSelective: Bool = true) -> QueryPlan.Step {
             .init(role, name: "Scan", table: name, rowCount: rows, isSelective: isSelective)
         }
-        func places(_ steps: [QueryPlan.Step], rows: Int? = 50_000) -> [Int] {
+        func places(_ steps: [QueryPlan.Step], rows: Int = 50_000, insteadOfOther: Bool = false) -> [Int] {
             let missing = Dictionary(uniqueKeysWithValues: ["a", "b", "b_1", "b_2"].map { name in
                 (CatalogObject(kind: .table, name: name), PlanAdvice.MissingStatistics(rows: rows, sql: "ANALYZE \(name.prefix(1));"))
             })
-            return PlanAdvice.onStatistics(in: QueryPlan(steps: steps), missing: missing).keys.sorted()
+            return PlanAdvice.onStatistics(in: QueryPlan(steps: steps), missing: missing, insteadOfOther: insteadOfOther).keys.sorted()
         }
         #expect(places([read("a")]) == [0])
-        #expect(places([read("a")], rows: 9_999).isEmpty && places([read("a")], rows: nil).isEmpty)
+        #expect(places([read("a")], rows: 9_999).isEmpty)
+        // Other advice is not left out without a word, however few rows there are.
+        #expect(places([read("a", isSelective: false), read("known")], rows: 0, insteadOfOther: true) == [0])
         #expect(places([read("known")]).isEmpty && places([read("a", .other)]).isEmpty)
         // All rows of one table are read the same way, whatever their number is.
         #expect(places([read("a", isSelective: false)]).isEmpty)
@@ -103,17 +105,19 @@ import Testing
         #expect(missing.isUnique(.any([unique, unique])) && !missing.isUnique(.any([unique, other])))
         #expect(missing.isUnique(.all([unique, other])) && !missing.isUnique(.all([other, other])))
         var step = read("a", .indexLookup, rows: 1)
-        func isGuess() -> Bool { PlanAdvice.isGuess(QueryPlan(steps: [read("known"), step]), missing: [.init(kind: .table, name: "a"): missing]) }
-        #expect(isGuess())
+        func isAdvised() -> Bool {
+            !PlanAdvice.onStatistics(in: QueryPlan(steps: [read("known"), step]), missing: [.init(kind: .table, name: "a"): missing], insteadOfOther: true).isEmpty
+        }
+        #expect(isAdvised())
         step.lookup = unique
-        #expect(!isGuess())
+        #expect(!isAdvised())
         // Once for a table, and for all partitions of one.
         #expect(places([.init(.other, name: "Append", steps: [read("b_1"), read("b_2"), read("a"), read("a")])]) == [1, 3])
         // Those are large together.
         let parts = QueryPlan(steps: [.init(.other, name: "Append", steps: [read("b_1"), read("b_2"), read("b_2")])])
         func isAdvised(_ rows: Int) -> Bool {
             let missing = PlanAdvice.MissingStatistics(rows: rows, sql: "ANALYZE b;")
-            return !PlanAdvice.onStatistics(in: parts, missing: [.init(kind: .table, name: "b_1"): missing, .init(kind: .table, name: "b_2"): missing]).isEmpty
+            return !PlanAdvice.onStatistics(in: parts, missing: [.init(kind: .table, name: "b_1"): missing, .init(kind: .table, name: "b_2"): missing], insteadOfOther: false).isEmpty
         }
         #expect(isAdvised(5_000) && !isAdvised(4_999))
     }

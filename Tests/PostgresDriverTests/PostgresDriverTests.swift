@@ -3375,6 +3375,9 @@ struct PostgresPlanTests {
             insert into guessed select n, n % 2, n % 3, n, n from generate_series(1, 100000) n; create index on guessed (a);
             create table parent (id int, kind int) with (autovacuum_enabled = off);
             create table child () inherits (parent); insert into child select id, kind from known; analyze child;
+            create table months (id int, kind int) partition by range (id);
+            create table months_1 partition of months for values from (0) to (100000); insert into months select id, kind from known; analyze months;
+            create table months_2 partition of months for values from (100000) to (200000) with (autovacuum_enabled = off);
             create role plan_unknown_reader; grant usage on schema plan_unknown to plan_unknown_reader;
             create view through as select * from "Never"; grant select on through, filled to plan_unknown_reader;
             """) { (writer, looker) async throws in
@@ -3411,9 +3414,11 @@ struct PostgresPlanTests {
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
             // The server takes a table of 5 rows that it never looked at to have thousands.
             let counting = "select id from small s where (select count(*) from known k where k.kind = s.id) > 0"
-            let plan = try await looker.plan(counting, values: [])
-            #expect(!PlanAdvice.onCounts(in: plan).isEmpty)
-            #expect(await looker.advice(on: plan).isEmpty)
+            #expect(try await statements(counting) == ["ANALYZE plan_unknown.small;"])
+            // Advice on a count is never left out without a word, also where the table is read whole or is empty.
+            func counted(for table: String) -> String { "select id, (select count(*) from known k where k.kind = t.id) > 0 has from \(table) t" }
+            #expect(try await statements(counted(for: #""Never""#)) == [analyze])
+            #expect(try await statements(counted(for: "months")) == ["ANALYZE plan_unknown.months;"])
             // One that was analyzed while it was empty, as a partition made ahead of time, is known to be.
             let ahead = "select id, (select count(*) from known k where k.kind = a.id) > 0 has from ahead a"
             #expect(try await advice(ahead).contains { $0.reason.contains("Use exists (") })
@@ -3437,7 +3442,11 @@ struct PostgresPlanTests {
             #expect(try await seenByReader("filled").count == 1)
             await reader.close()
             // What it says works, and then there can be other advice.
-            _ = try await writer.run(analyze + "analyze parts", rowLimit: 1)
+            _ = try await writer.run(analyze + "analyze parts; analyze plan_unknown.months", rowLimit: 1)
+            for table in [#""Never""#, "months"] {
+                let found = try await advice(counted(for: table))
+                #expect(found.count == 1 && found.first?.reason.contains("Use exists (") == true, "\(table)")
+            }
             #expect(try await statements(#"select * from "Never" where kind = 7"#) == [#"CREATE INDEX CONCURRENTLY ON plan_unknown."Never" (kind);"#])
             #expect(try await advice("select * from parts where kind = 7").isEmpty)
         }
