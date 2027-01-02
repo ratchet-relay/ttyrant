@@ -375,8 +375,7 @@ struct AgentDetailBody: View {
             }
             if !agent.approvals.isEmpty {
                 block("Asking to run") {
-                    ApprovalList(
-                        approvals: agent.approvals, answer: answer, lines: 12)
+                    ApprovalList(approvals: agent.approvals, answer: answer)
                 }
             } else if agent.question == nil, agent.state == .blocked, let tool = agent.toolLine {
                 // At work, the running turn's card names the latest call:

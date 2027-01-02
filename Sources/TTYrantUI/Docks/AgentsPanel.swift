@@ -686,37 +686,85 @@ struct AgentGitLine: View {
 }
 
 /// The tool calls an agent asks to make, each with its answer: the same
-/// yes or no Claude asks for in the pane.
+/// yes or no Claude asks for in the pane. Each is shown whole, above its
+/// buttons: nobody gets to Allow without what they allow.
 struct ApprovalList: View {
     let approvals: [Agent.Approval]
     let answer: (String, Bool) -> Void
-    /// How many lines of a call to show.
-    var lines = 2
-    /// How many more wait beyond `approvals`, shown beside the buttons.
-    var more = 0
     @Environment(\.surface) private var surface
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(approvals) { approval in
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(approval.line)
-                        .lineLimit(lines)
-                        .truncationMode(.middle)
+                    Text(approval.whole ?? approval.line)
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(Color.part(.text, on: surface))
+                    if approval.whole == nil {
+                        Text("Too long to show here. Answer in the pane to allow it.")
+                            .foregroundStyle(Color.part(.faintText, on: surface))
+                    }
                     HStack(spacing: 6) {
-                        Button("Allow") { answer(approval.id, true) }
-                            .accentButton()
+                        if approval.whole != nil {
+                            Button("Allow") { answer(approval.id, true) }
+                                .accentButton()
+                        }
                         Button("Deny") { answer(approval.id, false) }
                             .buttonStyle(.bordered)
-                        if more > 0, approval.id == approvals.last?.id {
-                            Text("+\(more) more")
-                                .foregroundStyle(Color.part(.faintText, on: surface))
-                        }
                     }
                     .controlSize(.small)
                 }
             }
+        }
+    }
+}
+
+/// The first call an agent asks to make, on one line of its row. It can be
+/// allowed there only when that line shows all of it; else a button leads to
+/// the agent, whose detail and pane do.
+struct ApprovalLine: View {
+    let approval: Agent.Approval
+    /// How many more calls wait.
+    let more: Int
+    let answer: (String, Bool) -> Void
+    let show: () -> Void
+    @Environment(\.surface) private var surface
+
+    var body: some View {
+        if let line = approval.wholeLine {
+            // The first that is no wider than the row.
+            ViewThatFits(in: .horizontal) {
+                content(line, isWhole: true)
+                content(line, isWhole: false)
+            }
+        } else {
+            content(approval.line, isWhole: false)
+        }
+    }
+
+    private func content(_ line: String, isWhole: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(line)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(Color.part(.text, on: surface))
+            HStack(spacing: 6) {
+                if isWhole {
+                    Button("Allow") { answer(approval.id, true) }
+                        .accentButton()
+                } else {
+                    Button("Show All", action: show)
+                        .buttonStyle(.bordered)
+                        .help("Show the whole request before you allow it")
+                }
+                Button("Deny") { answer(approval.id, false) }
+                    .buttonStyle(.bordered)
+                if more > 0 {
+                    Text("+\(more) more")
+                        .foregroundStyle(Color.part(.faintText, on: surface))
+                }
+            }
+            .controlSize(.small)
         }
     }
 }
@@ -932,7 +980,7 @@ struct AgentRow: View {
             Reserved(lines: activityLines) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let first = agent.approvals.first {
-                        ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
+                        ApprovalLine(approval: first, more: agent.approvals.count - 1, answer: answer, show: select)
                     } else if let question = agent.question {
                         // Answered in the pane: its choices are Claude's to show.
                         Text(question)

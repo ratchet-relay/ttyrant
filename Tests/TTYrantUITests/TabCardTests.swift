@@ -41,7 +41,7 @@ import Testing
         #expect(card.lines == [agent.toolLine, "Fable · 42%"])
 
         agent.state = .blocked
-        agent.approvals = [Agent.Approval(id: "1", toolName: "Bash", toolDetail: "rm -rf build")]
+        agent.approvals = [Agent.Approval(id: "1", toolName: "Bash", toolDetail: "rm -rf build", request: "rm -rf build")]
         card = .agent(agent, title: "Fix the bar", place: nil)
         #expect(card.state == "Needs permission" && card.tone == .blocked)
         #expect(card.lines.first == "Bash: rm -rf build" && card.detail == nil)

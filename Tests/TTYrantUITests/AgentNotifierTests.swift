@@ -1,4 +1,5 @@
 import Testing
+import TTYrantKit
 @testable import TTYrantUI
 
 @Suite struct AgentNotifierTests {
@@ -14,6 +15,17 @@ import Testing
         #expect(text?.title == "Build[31m")
         #expect(text?.body.hasPrefix("lineone") == true)
         #expect(text?.body.count == 300)
+    }
+
+    @Test func onlyARequestShownWholeCanBeAllowedFromItsNotification() {
+        func text(_ request: String?) -> (body: String, isWhole: Bool) {
+            AgentNotifier.approvalText(Agent.Approval(id: "r", toolName: "Bash", toolDetail: "make", request: request))
+        }
+        #expect(text("make") == ("Bash: make", true))
+        for request in ["make\ntouch hidden", "make " + String(repeating: "x", count: 80), nil] {
+            let part = text(request)
+            #expect(!part.isWhole && part.body.hasSuffix("\nBash: make …"))
+        }
     }
 
     @Test func anEmptyNotificationIsNotPosted() {

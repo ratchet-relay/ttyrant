@@ -415,6 +415,69 @@ import Testing
         #expect(roster["pane-1"]?.state == .blocked)
     }
 
+    private func approval(_ tool: String, _ input: [String: Any]) throws -> Agent.Approval {
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "hook_event_name": "PermissionRequest", "tool_name": tool, "tool_input": input,
+        ])
+        var request = try #require(AgentEvent(paneID: "pane-1", payload: payload))
+        request.requestID = "r"
+        var roster = AgentRoster()
+        roster.apply(request)
+        return try #require(roster["pane-1"]?.approvals.first)
+    }
+
+    @Test func aRequestKeepsAllThatItsFirstLineLeavesOut() throws {
+        let lines = try approval("Bash", ["command": "echo ok\ntouch hidden", "description": "Say ok"])
+        #expect(lines.line == "Bash: echo ok …")
+        #expect(lines.whole == "Bash: echo ok\ntouch hidden")
+        #expect(lines.wholeLine == nil)
+
+        let long = "echo " + String(repeating: "x", count: 300) + "; touch hidden"
+        let cut = try approval("Bash", ["command": long])
+        #expect(cut.line.hasSuffix("x …"))
+        #expect(cut.wholeLine == "Bash: \(long)")
+
+        let short = try approval("Bash", ["command": "make\n", "description": "Build", "timeout": 5])
+        #expect(short.line == "Bash: make" && short.wholeLine == "Bash: make")
+        let bare = try approval("mcp__ci__deploy", [:])
+        #expect(bare.line == "mcp__ci__deploy" && bare.wholeLine == "mcp__ci__deploy")
+    }
+
+    @Test func aRequestNamesTheInputThatItsLineDoesNotSay() throws {
+        let unboxed = try approval("Bash", ["command": "make", "dangerouslyDisableSandbox": true])
+        #expect(unboxed.whole == "Bash: make\ndangerouslyDisableSandbox: true")
+        let tool = try approval("mcp__db__run", ["description": "Count rows", "sql": "DROP TABLE a", "args": ["force": 1]])
+        #expect(tool.whole == "mcp__db__run: Count rows\nargs: {\"force\":1}\nsql: DROP TABLE a")
+        #expect(tool.wholeLine == nil)
+        // The tool's name says that the file's text changes.
+        let edit = try approval("Edit", ["file_path": "/a", "old_string": "x", "new_string": "y"])
+        #expect(edit.wholeLine == "Edit: /a")
+    }
+
+    @Test func aRequestShowsCharactersThatHideOthers() throws {
+        let hidden = try approval("Bash", ["command": "echo a\u{202E}b\u{200B}\u{1B}[8m\r"])
+        #expect(hidden.whole == #"Bash: echo a\u{202E}b\u{200B}\u{1B}[8m"#)
+    }
+
+    @Test func aRequestTooLongToShowIsNotCut() throws {
+        let long = try approval("Bash", ["command": "echo ok\n" + String(repeating: "x", count: 20_000)])
+        #expect(long.whole == nil && long.wholeLine == nil)
+        #expect(long.line == "Bash: echo ok …")
+    }
+
+    /// Of two that begin alike, the one that ran is the one that is answered.
+    @Test func aCallThatRanAnswersItsOwnRequest() throws {
+        var roster = AgentRoster()
+        for (id, rest) in [("r1", "a"), ("r2", "b")] {
+            var request = try event(
+                #"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cd x\n\#(rest)"}}"#)
+            request.requestID = id
+            roster.apply(request)
+        }
+        roster.apply(try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cd x\nb"}}"#))
+        #expect(roster.approvals == ["r1"])
+    }
+
     @Test func stepsThroughTheAgentsAroundTheEnds() throws {
         var roster = AgentRoster()
         for pane in ["a", "b", "c"] {

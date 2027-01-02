@@ -15,6 +15,9 @@ public struct AgentEvent: Equatable, Sendable {
     /// A command or path given to the tool, whole: what tells which working
     /// trees it works in.
     public var toolInput: String?
+    /// Everything a call would do, for the user to read before they allow it
+    /// (see `request(_:tool:)`). Nil when it is not known or too long to show.
+    public var toolRequest: String?
     public var lastMessage: String?
     /// `Notification`'s kind, such as `permission_prompt` or `idle_prompt`.
     public var notificationType: String?
@@ -92,6 +95,9 @@ public struct AgentEvent: Equatable, Sendable {
         if let input = json["tool_input"] as? [String: Any] {
             let texts = ["command", "file_path", "notebook_path", "path"].compactMap { input[$0] as? String }
             if !texts.isEmpty { toolInput = String(texts.joined(separator: "\n").prefix(20_000)) }
+            if ["PermissionRequest", "PostToolUse", "PostToolUseFailure"].contains(name) {
+                toolRequest = Self.request(input, tool: toolName)
+            }
         }
         lastMessage = json["last_assistant_message"] as? String
         notificationType = json["notification_type"] as? String
@@ -191,6 +197,60 @@ public struct AgentEvent: Equatable, Sendable {
         else { return nil }
         return String(String(decoding: data, as: UTF8.self).prefix(100_000))
     }
+
+    /// The most bytes of a request that are shown. A longer one is not cut, as the
+    /// user would allow what they were not shown: it is answered in the pane.
+    static let requestLimit = 20_000
+
+    /// What a tool's name and `detail` already say, or that changes nothing about
+    /// what runs. Everything else a tool is given is shown, also what a later
+    /// version of Claude Code adds.
+    private static let impliedKeys: [String: Set<String>] = [
+        "Bash": ["description", "timeout", "run_in_background"],
+        "Edit": ["old_string", "new_string", "replace_all"],
+        "MultiEdit": ["edits"],
+        "Write": ["content"],
+        "NotebookEdit": ["new_source", "cell_id", "cell_type", "edit_mode"],
+        "WebFetch": ["prompt"],
+    ]
+
+    /// All of a tool's input the user has to see to allow the call: the whole of
+    /// what `detail` gives a line of, then the rest by name. Nil when it is too long.
+    static func request(_ input: [String: Any], tool: String?) -> String? {
+        let main = detailKeys.first { (input[$0] as? String)?.isEmpty == false }
+        var parts = main.flatMap { input[$0] as? String }.map { [$0] } ?? []
+        let implied = tool.flatMap { impliedKeys[$0] } ?? []
+        for key in input.keys.sorted() where key != main && !implied.contains(key) {
+            guard let value = input[key] else { continue }
+            if let text = value as? String {
+                parts.append("\(key): \(text)")
+            } else if let data = try? JSONSerialization.data(
+                withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys, .withoutEscapingSlashes])
+            {
+                parts.append("\(key): \(String(decoding: data, as: UTF8.self))")
+            } else {
+                return nil
+            }
+        }
+        let whole = parts.joined(separator: "\n")
+        guard whole.utf8.count <= requestLimit else { return nil }
+        return visible(whole.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The text with what would not show, or would show other text in another
+    /// order, written as its code: control characters, and those that turn the
+    /// direction of writing or have no width.
+    private static func visible(_ text: String) -> String {
+        var shown = ""
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control where scalar != "\n" && scalar != "\t", .format, .lineSeparator, .paragraphSeparator:
+                shown += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+            default: shown.unicodeScalars.append(scalar)
+            }
+        }
+        return shown
+    }
 }
 
 /// A Claude session running in a pane, as its hooks have described it.
@@ -234,8 +294,29 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public let id: String
         public var toolName: String
         public var toolDetail: String?
+        /// Everything the call would do (see `AgentEvent.toolRequest`).
+        public var request: String?
 
-        public var line: String { toolDetail.map { "\(toolName): \($0)" } ?? toolName }
+        public init(id: String, toolName: String, toolDetail: String?, request: String?) {
+            self.id = id
+            self.toolName = toolName
+            self.toolDetail = toolDetail
+            self.request = request
+        }
+
+        /// The call in one line, to know it by. It ends in an ellipsis when there
+        /// is more to it, and is never enough to allow the call.
+        public var line: String {
+            let line = toolDetail.map { "\(toolName): \($0)" } ?? toolName
+            return line == whole ? line : line + " …"
+        }
+
+        /// All the user allows with a yes. Nil when it cannot be shown, and so
+        /// not be allowed but in the pane.
+        public var whole: String? { request.map { $0.isEmpty ? toolName : "\(toolName): \($0)" } }
+
+        /// The same when it is a single line.
+        public var wholeLine: String? { whole.flatMap { $0.contains(where: \.isNewline) ? nil : $0 } }
     }
 
     /// The tool Claude asks the user a multiple-choice question with. It comes
@@ -1837,9 +1918,11 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.reviewsPlan = false
             }
             // The call ran, so its request was answered in the pane.
-            if let asked = agent.approvals.firstIndex(where: {
-                $0.toolName == event.toolName && $0.toolDetail == event.toolDetail
-            }) {
+            let alike = agent.approvals.indices.filter {
+                agent.approvals[$0].toolName == event.toolName && agent.approvals[$0].toolDetail == event.toolDetail
+            }
+            // Two can begin with the same line.
+            if let asked = alike.first(where: { agent.approvals[$0].request == event.toolRequest }) ?? alike.first {
                 agent.approvals.remove(at: asked)
             }
             // Another call may still wait for its answer.
@@ -1853,7 +1936,7 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.question = "Review the plan in the pane."
                 agent.reviewsPlan = true
             } else if let id = event.requestID, let name = event.toolName {
-                agent.approvals.append(Agent.Approval(id: id, toolName: name, toolDetail: event.toolDetail))
+                agent.approvals.append(Agent.Approval(id: id, toolName: name, toolDetail: event.toolDetail, request: event.toolRequest))
             }
             enter(.blocked)
         case "PermissionDenied":
