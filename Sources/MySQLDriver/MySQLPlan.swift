@@ -112,18 +112,6 @@ extension MySQLConnection {
                       <= IF(t.ROW_FORMAT IN ('Dynamic', 'Compressed'), LEAST(3072, @@innodb_page_size * 3 DIV 16), 767)
                 """)
             guard let record = found.first, let column = record["NAME"] else { return nil }
-            let place = table.schema.map { Self.quoted($0) + "." } ?? ""
-            let inTable = "TABLE_SCHEMA = \(Self.literal(record["PLACE"] ?? "")) AND TABLE_NAME = \(Self.literal(table.name))"
-            let taken = Set(
-                try self.records("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE \(inTable)")
-                    .compactMap { $0["INDEX_NAME"]?.lowercased() })
-            // A name has 64 characters at most.
-            let start = String("\(table.name)_\(column)".prefix(56)) + "_idx"
-            var name = start, number = 2
-            while taken.contains(name.lowercased()) {
-                name = "\(start)\(number)"
-                number += 1
-            }
             // Version 5.7 has no histograms, and no such table.
             let histograms = try? self.records(
                 """
@@ -132,8 +120,91 @@ extension MySQLConnection {
                   AND COLUMN_NAME = \(Self.literal(column))
                 """)
             return .init(
-                sql: "CREATE INDEX \(Self.quoted(name)) ON \(place)\(Self.quoted(table.name)) (\(Self.quoted(column)));",
+                sql: try self.newIndex(on: table, in: record["PLACE"] ?? "", named: column, of: Self.quoted(column)),
                 isGuess: histograms?.isEmpty != false)
+        }
+    }
+
+    /// The statement for an index with a name that is free.
+    private func newIndex(on table: CatalogObject, in schema: String, named column: String, of part: String) throws -> String {
+        let place = table.schema.map { Self.quoted($0) + "." } ?? ""
+        let inTable = "TABLE_SCHEMA = \(Self.literal(schema)) AND TABLE_NAME = \(Self.literal(table.name))"
+        let taken = Set(
+            try records("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE \(inTable)")
+                .compactMap { $0["INDEX_NAME"]?.lowercased() })
+        // A name has 64 characters at most.
+        let start = String("\(table.name)_\(column)".prefix(56)) + "_idx"
+        var name = start, number = 2
+        while taken.contains(name.lowercased()) {
+            name = "\(start)\(number)"
+            number += 1
+        }
+        return "CREATE INDEX \(Self.quoted(name)) ON \(place)\(Self.quoted(table.name)) (\(part));"
+    }
+
+    /// The server has no idea how many rows such a condition keeps, and says
+    /// all of them. What it does know is how many values the column's index
+    /// has: with few, no index on them helps. Of the days of a time it knows
+    /// nothing. A text without regard to case needs no `lower`, and one that
+    /// is compared with a number is read as one, row by row.
+    func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? {
+        let isReadAsNumber = condition.wrapper == nil && condition.comparison == .number
+        guard condition.wrapper != nil || isReadAsNumber else { return nil }
+        let integers = "'tinyint', 'smallint', 'mediumint', 'int', 'bigint'"
+        let types =
+            switch condition.wrapper {
+            case .lower, .upper, .trim, nil: "'char', 'varchar'"
+            case .day: "'datetime', 'timestamp'"
+            case .cast: integers
+            case .fallback: "'char', 'varchar', " + integers
+            }
+        return try await reading {
+            try self.checkIsRestricted()
+            let found = try self.records(
+                """
+                SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME, c.COLLATION_NAME AS COLLATED,
+                       (SELECT COUNT(*) FROM information_schema.COLUMNS e WHERE e.TABLE_SCHEMA = 'information_schema'
+                            AND e.TABLE_NAME = 'STATISTICS' AND e.COLUMN_NAME = 'EXPRESSION') AS EXPRESSIONS
+                FROM information_schema.COLUMNS c JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
+                WHERE c.TABLE_SCHEMA = \(table.schema.map(Self.literal) ?? "DATABASE()") AND c.TABLE_NAME = \(Self.literal(table.name))
+                  AND c.COLUMN_NAME = \(Self.literal(condition.column)) AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'
+                  AND c.TABLE_SCHEMA NOT IN ('mysql', 'sys') AND c.DATA_TYPE IN (\(types))
+                  AND (SELECT MAX(s.CARDINALITY) FROM information_schema.STATISTICS s
+                       WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME AND s.COLUMN_NAME = c.COLUMN_NAME
+                         AND s.SEQ_IN_INDEX = 1) >= \(Int((1 / PlanAdvice.mostKept).rounded()))
+                """)
+            guard let record = found.first, let column = record["NAME"] else { return nil }
+            let ignoresCase = record["COLLATED"]?.hasSuffix("_ci") == true
+            func index(_ function: String, _ other: String) throws -> PlanAdvice.UnusedIndex? {
+                // Since version 8.0.13.
+                guard record["EXPRESSIONS"] == "1" else { return nil }
+                return .init(
+                    subject: "\(function)(\(column))",
+                    remedy: "An index on \(function)(\(column)) may help, but makes writes to the table slower. \(other)",
+                    sql: try self.newIndex(on: table, in: record["PLACE"] ?? "", named: column, of: "(\(function)(\(Self.quoted(column))))"),
+                    isGuess: true)
+            }
+            switch condition.wrapper {
+            case .lower, .upper:
+                let function = condition.wrapper == .lower ? "lower" : "upper"
+                guard ignoresCase else {
+                    return try index(function, "If all values are in \(function) case already, compare \(column) itself instead.")
+                }
+                return .init(
+                    subject: "\(function)(\(column))",
+                    remedy: "Compare \(column) itself instead: its collation ignores case already.", isGuess: true)
+            case .trim: return try index("trim", "If no value has spaces around it, compare \(column) itself instead.")
+            case .day: return .init(subject: "the date of \(column)", remedy: PlanAdvice.dayRemedy(column), isGuess: true)
+            case .fallback: return .init(subject: "coalesce(\(column), …)", remedy: PlanAdvice.fallbackRemedy(column), isGuess: true)
+            case .cast:
+                return .init(
+                    subject: "\(column) converted to text", remedy: "Compare \(column) itself with a number instead.", isGuess: true)
+            case nil:
+                return .init(
+                    subject: "\(column) converted to a number, as it is compared with one",
+                    remedy: "Write the value as text instead, in quotes. That finds only the values written the same way: '5' does not match '05'.",
+                    isGuess: true)
+            }
         }
     }
 
@@ -327,6 +398,28 @@ enum MySQLPlan {
             let kind: QueryPlan.Step.Condition.Comparison = match.number != nil ? .number : match.time != nil ? .itself : .text
             return (match.name.replacingOccurrences(of: "``", with: "`"), kind, match.sign != "=", match.range.upperBound)
         }
+    }
+
+    /// The column in "(lower(`shop`.`o`.`name`) = 'x')", or in another
+    /// expression on one column alone that something better can be said for.
+    /// Only where it is compared with one value by `=`.
+    static func wrappedColumn(in condition: String) -> (name: String, wrapper: QueryPlan.Step.Condition.Wrapper)? {
+        let pattern =
+            /\((?:(?<call>lower|upper|trim|cast|coalesce|ifnull)\((?:`(?:[^`]|``)+`\.){0,2}`(?<name>(?:[^`]|``)+)`(?<rest> as date| as char charset [a-z0-9_]+|,(?<other>-?[0-9]+|'(?:[^'\\]|\\.|'')*'))?\)) = (?<value>-?[0-9]+|(?:DATE)?'(?:[^'\\]|\\.|'')*')\)/
+        guard let match = condition.wholeMatch(of: pattern) else { return nil }
+        let wrapper: QueryPlan.Step.Condition.Wrapper
+        switch (match.call, match.rest) {
+        case ("lower", nil): wrapper = .lower
+        case ("upper", nil): wrapper = .upper
+        case ("trim", nil): wrapper = .trim
+        case ("cast", " as date"): wrapper = .day
+        case ("cast", let rest?) where rest.hasPrefix(" as char") && !rest.hasSuffix(" binary"): wrapper = .cast
+        case ("coalesce", _), ("ifnull", _):
+            guard let other = match.other, QueryPlan.Step.Condition.areDifferent(String(other), String(match.value)) else { return nil }
+            wrapper = .fallback
+        default: return nil
+        }
+        return (match.name.replacingOccurrences(of: "``", with: "`"), wrapper)
     }
 
     private static func tableNames(in value: PlanJSON) -> [String] {
@@ -615,9 +708,10 @@ enum MySQLPlan {
         /// for a table in partitions: it may read only some, and faster than by an index.
         private func condition(_ node: PlanJSON.Object, _ examined: Double?) -> QueryPlan.Step.Condition? {
             guard node["partitions"] == nil, let text = node["attached_condition"]?.string, let examined, let filtered = node["filtered"]?.double,
-                let alias = node["table_name"]?.string, names.mayUseNewIndex(alias), let column = MySQLPlan.column(in: text)
+                let alias = node["table_name"]?.string, names.mayUseNewIndex(alias), case let kept = examined * filtered / 100
             else { return nil }
-            return .init(column: column.name, comparison: column.as, rowsKept: examined * filtered / 100, isRange: column.isRange)
+            if let column = MySQLPlan.column(in: text) { return .init(column: column.name, comparison: column.as, rowsKept: kept, isRange: column.isRange) }
+            return MySQLPlan.wrappedColumn(in: text).map { .init(column: $0.name, rowsKept: kept, wrapper: $0.wrapper) }
         }
 
         /// What it says itself, and not what is said inside it.

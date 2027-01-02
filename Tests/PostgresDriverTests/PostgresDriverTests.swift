@@ -3342,6 +3342,76 @@ struct PostgresPlanTests {
         }
     }
 
+    @Test func anExpressionOnOneColumnIsUnderstood() {
+        func wrapped(_ filter: String) -> String? { PostgresPlan.wrappedColumn(in: filter).map { "\($0.name) \($0.wrapper)" } }
+        #expect(wrapped("(lower((o.name)::text) = 'x'::text)") == "name lower")
+        #expect(wrapped(#"(upper(o."a""B") = 'it''s = (x)'::text)"#) == #"a"B upper"#)
+        #expect(wrapped("(lower(name) = $1)") == "name lower")
+        #expect(wrapped("(TRIM(BOTH FROM o.name) = 'x'::text)") == "name trim" && wrapped("(btrim((name)::text) = 'x'::text)") == "name trim")
+        #expect(wrapped("((o.at)::date = '2026-01-01'::date)") == "at day" && wrapped("(date(o.at) = '2026-01-01'::date)") == "at day")
+        #expect(wrapped("((o.n)::numeric = 5.0)") == "n cast" && wrapped("((o.n)::double precision = '5'::double precision)") == "n cast")
+        #expect(wrapped("(COALESCE(o.n, 0) = 5)") == "n fallback" && wrapped("(COALESCE(o.name, ''::text) = 'x'::text)") == "name fallback")
+        #expect(wrapped("((COALESCE(o.name, ''::character varying))::text = 'x'::text)") == "name fallback")
+        for other in [
+            "((o.n)::numeric = 5.5)", "((o.n)::numeric = $1)", "(COALESCE(o.n, 0) = 0)", "(COALESCE(o.name, 'X'::text) = 'x'::text)", "(COALESCE(o.n, 0) = $1)",
+            "(COALESCE(o.a, o.b) = 5)", "(lower(o.name) = o.other)", "(lower(o.name) <> 'x'::text)", "(lower(o.name) ~~ 'x%'::text)",
+            "((lower(o.name) = 'x'::text) AND (o.n = 5))", "((lower(o.name) = 'x'::text) OR (lower(o.name) = 'y'::text))", "(lower((o.a || o.b)) = 'x'::text)",
+            "(btrim(o.name, 'x'::text) = 'y'::text)", "(length(o.name) = 5)", "((o.n + 1) = 5)", "((o.price)::integer = 5)", "(my.lower(o.name) = 'x'::text)",
+            "(lower((SubPlan 1)) = 'x'::text)", "(lower(o.name) = 'x'::text COLLATE \"C\")",
+        ] { #expect(wrapped(other) == nil, "\(other)") }
+    }
+
+    /// What the advice says to do is done, and the server uses an index then.
+    @Test func anIndexThatIsNotUsedIsExplained() async throws {
+        try await looking(in: "plan_unused", ofDatabase: "plan_unused", """
+            create table big (id int, email varchar(40), name text, kind text, code char(8), n int, at timestamp, tz timestamptz, late timestamp, body text, part text);
+            insert into big select n, 'E' || n, 'N' || n, 'K' || n % 3, 'c' || n, n, timestamp '2020-01-01' + n * interval '1 hour',
+                timestamptz '2020-01-01' + n * interval '1 hour', timestamp '2020-01-01' + n * interval '1 second', repeat(md5(n::text), 10), 'p' || n
+            from generate_series(1, 20000) n;
+            create index on big (email); create index on big (name); create index on big (kind); create index on big (code); create index on big (n);
+            create index on big (at); create index on big (tz); create index on big (late); create index on big (body); create index on big (part) where n > 5;
+            create view some_big as select * from big;
+            analyze big;
+            """) { (writer, looker) async throws in
+            func advice(_ test: String, from table: String = "big") async throws -> PlanAdvice? {
+                await looker.advice(on: try await looker.plan("select * from \(table) where \(test)", values: [])).values.first
+            }
+            func usesIndex(_ test: String) async throws -> Bool {
+                func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
+                return all(try await looker.plan("select * from big where \(test)", values: []).steps).contains { $0.index != nil }
+            }
+            // The user's own statement is what to change.
+            for (test, better) in [
+                ("at::date = '2020-02-01'", "at >= '2020-02-01' and at < '2020-02-02'"), ("date(at) = '2020-02-01'", "at >= '2020-02-01' and at < '2020-02-02'"),
+                ("tz::date = '2020-02-01'", "tz >= '2020-02-01' and tz < '2020-02-02'"), ("n = 5.0", "n = 5"), ("n::text = '5'", "n = 5"),
+                ("code = 'c5'::text", "code = 'c5'"), ("coalesce(name, '') = 'N5'", "name = 'N5'"), ("coalesce(n, 0) = 5", "n = 5"),
+                ("coalesce(email, '') = 'E5'", "email = 'E5'"),
+            ] {
+                let found = try await advice(test)
+                #expect(found != nil && found?.sql == nil, "\(test)")
+                #expect(found?.reason.contains("itself") == true && found?.reason.contains("guess") == false, "\(test)")
+                #expect(try await usesIndex(better), "\(better)")
+                let rows = { (sql: String) in try await writer.run("select id from big where \(sql) order by id", rowLimit: 100).first?.rows }
+                #expect(try await rows(test) == rows(better), "\(test)")
+            }
+            for test in [
+                // Few kinds, few days, a partial index, no index, a value that is the fallback, and what is not understood.
+                "lower(kind) = 'k1'", "late::date = '2020-01-01'", "lower(part) = 'p5'", "id::text = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3",
+                "at::date > '2020-02-01'", "lower(name) in ('n5', 'n6')", "lower(body) = 'x'", "lower(name) = 'n5' and n > 5", "lower(name) = 'n5' collate \"C\"",
+            ] { #expect(try await advice(test) == nil, "\(test)") }
+            #expect(try await advice("lower(name) = 'n5'", from: "some_big") == nil)
+            // And what an index on the expression serves.
+            for (test, expression) in [("lower(email) = 'e5'", "lower(email)"), ("upper(name) = $1", "upper(name)"), ("trim(name) = 'N5'", "btrim(name)")] {
+                let found = try #require(try await advice(test))
+                #expect(found.sql == "CREATE INDEX CONCURRENTLY ON plan_unused.big (\(expression));", "\(test)")
+                #expect(found.reason.contains("The condition is on \(expression), which the index on"), "\(test)")
+                _ = try await writer.run(try #require(found.sql), rowLimit: 1)
+                #expect(try await usesIndex(test), "\(test)")
+                _ = try await writer.run("drop index plan_unused.big_\(expression.prefix { $0 != "(" })_idx", rowLimit: 1)
+            }
+        }
+    }
+
     @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
         try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
             create table big (id int, low int);
