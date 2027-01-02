@@ -6,6 +6,8 @@ import Foundation
 public struct ProcessOrigin: Hashable, Sendable {
     /// The Claude session whose command it is, or was started by.
     public var sessionID: String?
+    /// The process of the Claude that session ran in.
+    public var claude: pid_t?
     /// The terminal it was started in.
     public var paneID: String?
     /// The app it says it is part of. One opened with `open` has its own
@@ -15,8 +17,11 @@ public struct ProcessOrigin: Hashable, Sendable {
     /// development build has its own, and its terminals are not the installed app's.
     public var root: String?
 
-    public init(sessionID: String? = nil, paneID: String? = nil, bundleID: String? = nil, root: String? = nil) {
+    public init(
+        sessionID: String? = nil, claude: pid_t? = nil, paneID: String? = nil, bundleID: String? = nil, root: String? = nil
+    ) {
         self.sessionID = sessionID
+        self.claude = claude
         self.paneID = paneID
         self.bundleID = bundleID
         self.root = root
@@ -101,6 +106,7 @@ struct ProcessArguments {
                 return isNamed ? String(decoding: variable.dropFirst(length + 1), as: UTF8.self) : nil
             }
             if let id = value("CLAUDE_CODE_SESSION_ID") { found.sessionID = id }
+            if let pid = value("CLAUDE_PID") { found.claude = pid_t(pid) }
             if let id = value("TTYRANT_PANE_ID") { found.paneID = id }
             if let id = value("__CFBundleIdentifier") { found.bundleID = id }
             if let path = value("TTYRANT_SHELL_DIR") { found.root = path }

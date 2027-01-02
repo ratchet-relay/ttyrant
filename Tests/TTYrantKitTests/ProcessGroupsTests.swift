@@ -8,11 +8,11 @@ struct ProcessGroupsTests {
     private static let app: pid_t = 10
 
     private func process(
-        _ pid: pid_t, under parent: pid_t, _ name: String = "node", session: String? = nil, pane: String? = nil,
+        _ pid: pid_t, under parent: pid_t, _ name: String = "node", session: String? = nil, claude: pid_t? = nil, pane: String? = nil,
         bundle: String? = "com.ttyrant.TTYrant", root: String = "/ours", cpu: Double? = 1
     ) -> RunningProcess {
         let origin = session == nil && pane == nil
-            ? nil : ProcessOrigin(sessionID: session, paneID: pane, bundleID: bundle, root: root)
+            ? nil : ProcessOrigin(sessionID: session, claude: claude, paneID: pane, bundleID: bundle, root: root)
         return RunningProcess(
             id: ProcessIdentity(pid: pid, seconds: UInt64(pid)), parent: parent, name: name, origin: origin, cpu: cpu, memory: 100)
     }
@@ -65,6 +65,66 @@ struct ProcessGroupsTests {
             ], [terminal])
         #expect(found.map(\.id) == [.terminal("A")])
         #expect(pids(found.first) == [20, 21, 22, 23])
+    }
+
+    @Test func whatASessionInsideASessionHasInTheBackgroundIsNotLeftRunning() {
+        let orphans = [process(33, under: 1, "mysqld", session: "nested", claude: 22), process(34, under: 33, "sleep")]
+        let outer = [process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A")]
+        let working = groups(outer + [process(22, under: 21, "claude", session: "now", claude: 21)] + orphans, [terminal])
+        #expect(working.map(\.id) == [.terminal("A")])
+        #expect(pids(working.first) == [20, 21, 22, 33, 34])
+
+        let over = groups(outer + orphans, [terminal])
+        #expect(over.map(\.id) == [.terminal("A"), .endedSession("nested")])
+        #expect(pids(over.last) == [33, 34])
+    }
+
+    @Test func aSessionInsideAnEndedOneKeepsWhatItStartedWithIt() {
+        let found = groups(
+            [
+                process(20, under: Self.app, "zsh"), process(22, under: 1, "claude", session: "before", claude: 19),
+                process(33, under: 1, "mysqld", session: "nested", claude: 22),
+            ], [terminal])
+        #expect(found.map(\.id) == [.terminal("A"), .endedSession("before")])
+        #expect(pids(found.last) == [22, 33])
+    }
+
+    @Test func aLaterProcessWithTheNumberOfAnEndedClaudeIsNotIt() {
+        let found = groups(
+            [
+                process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A"),
+                process(50, under: 21, "node", session: "now", claude: 21), process(33, under: 1, "mysqld", session: "nested", claude: 50),
+            ], [terminal])
+        #expect(pids(found.first) == [20, 21, 50])
+        #expect(found.last?.id == .endedSession("nested") && pids(found.last) == [33])
+    }
+
+    @Test func aClaudeThatWentOnToAnotherSessionDoesNotKeepTheLastOnes() {
+        let found = groups(
+            [
+                process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A"),
+                process(33, under: 1, "mysqld", session: "before", claude: 21, pane: "A"),
+            ], [terminal])
+        #expect(pids(found.first) == [20, 21])
+        #expect(found.last?.id == .endedSession("before") && pids(found.last) == [33])
+    }
+
+    @Test func aNestedClaudeThatWentOnKeepsOnlyWhatItsNewSessionStarted() {
+        let running = [
+            process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A"),
+            process(27, under: 21, "claude", session: "now", claude: 21), process(33, under: 1, "mysqld", session: "nested1", claude: 27),
+        ]
+        // Nothing tells of the new session before it runs something.
+        #expect(pids(groups(running, [terminal]).first) == [20, 21, 27, 33])
+
+        // What the earlier session left starts more, later than all of the new one's.
+        let found = groups(
+            running + [
+                process(40, under: 1, "node", session: "nested2", claude: 27), process(45, under: 33, "mysqld", session: "nested1", claude: 27),
+            ], [terminal])
+        #expect(found.map(\.id) == [.terminal("A"), .endedSession("nested1")])
+        #expect(pids(found.first) == [20, 21, 27, 40])
+        #expect(pids(found.last) == [33, 45])
     }
 
     @Test func aClaudeThatDoesNotReportKeepsWhatItStarted() {
@@ -166,11 +226,11 @@ struct ProcessGroupsTests {
 
     @Test func theOriginIsReadFromTheEnvironmentAndNotFromTheArguments() throws {
         let read = try #require(ProcessArguments(layout(3, [
-            "x", "", "TTYRANT_PANE_ID=argument", "SECRET=1", "TTYRANT_PANE_ID=A", "CLAUDE_CODE_SESSION_ID=s", "TTYRANT_SHELL_DIR=/ours", "",
+            "x", "", "TTYRANT_PANE_ID=argument", "SECRET=1", "TTYRANT_PANE_ID=A", "CLAUDE_CODE_SESSION_ID=s", "CLAUDE_PID=7", "TTYRANT_SHELL_DIR=/ours", "",
             "TTYRANT_PANE_ID=after",
         ])))
         #expect(read.arguments == ["x", "", "TTYRANT_PANE_ID=argument"])
-        #expect(read.origin == ProcessOrigin(sessionID: "s", paneID: "A", root: "/ours"))
+        #expect(read.origin == ProcessOrigin(sessionID: "s", claude: 7, paneID: "A", root: "/ours"))
         #expect(try #require(ProcessArguments(layout(1, ["x", "SECRET=1"]))).origin == nil)
         #expect(ProcessArguments(layout(3, ["x"])) == nil)
         #expect(ProcessArguments([1, 0]) == nil)
