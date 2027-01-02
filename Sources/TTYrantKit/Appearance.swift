@@ -149,6 +149,8 @@ public struct Appearance: Equatable, Sendable {
     public var databaseCompletesObjects = true
     /// Whether it shows what a call takes while one is written.
     public var databaseHintsParameters = true
+    /// Whether Explain says what could make a query's plan cheaper.
+    public var databaseAdvisesOnPlans = false
 
     /// How the editors of code indent, by the id of the language, for each
     /// one that does not have the standard. An id the app does not know is
@@ -417,6 +419,7 @@ public struct Appearance: Equatable, Sendable {
             if let completes = database["autocomplete"] as? Bool { databaseCompletes = completes }
             if let objects = database["autocompleteObjects"] as? Bool { databaseCompletesObjects = objects }
             if let hints = database["parameterHints"] as? Bool { databaseHintsParameters = hints }
+            if let advises = database["planAdvice"] as? Bool { databaseAdvisesOnPlans = advises }
         }
         if let editor = object["editor"] as? [String: Any], let languages = editor["languages"] as? [String: Any] {
             for (id, entry) in languages.sorted(by: { $0.key < $1.key }) {
@@ -588,6 +591,7 @@ public struct Appearance: Equatable, Sendable {
         copy.databaseCompletes = defaults.databaseCompletes
         copy.databaseCompletesObjects = defaults.databaseCompletesObjects
         copy.databaseHintsParameters = defaults.databaseHintsParameters
+        copy.databaseAdvisesOnPlans = defaults.databaseAdvisesOnPlans
         return copy
     }
 
@@ -669,6 +673,7 @@ public struct Appearance: Equatable, Sendable {
             database["autocompleteObjects"] = databaseCompletesObjects
         }
         if databaseHintsParameters != defaults.databaseHintsParameters { database["parameterHints"] = databaseHintsParameters }
+        if databaseAdvisesOnPlans != defaults.databaseAdvisesOnPlans { database["planAdvice"] = databaseAdvisesOnPlans }
         if !database.isEmpty { object["database"] = database }
         var languages: [String: Any] = [:]
         for (id, indent) in editorIndents {

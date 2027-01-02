@@ -529,6 +529,7 @@ final class QueryPane: NSObject, Pane {
 
     func apply(_ appearance: Appearance) {
         self.appearance = appearance
+        if !appearance.databaseAdvisesOnPlans { stopAdvising() }
         rowLimit = appearance.databaseRowLimit
         maxRows = appearance.databaseMaxRows
         maxFileMegabytes = appearance.databaseMaxFileMegabytes
@@ -836,8 +837,8 @@ final class QueryPane: NSObject, Pane {
             settingsOfPlan = place
             advisedPlace = (target.connection, opened.database)
             // Apart from the plan, which shows at once and stays if this is stopped.
-            advising = Task { [weak self, adviceRound] in
-                let advice = await opened.advice(on: plan)
+            advising = Task { [weak self, adviceRound, isWanted = appearance.databaseAdvisesOnPlans] in
+                let advice = isWanted ? await opened.advice(on: plan) : [:]
                 await opened.close()
                 guard let self, self.adviceRound == adviceRound else { return }
                 planPane.add(advice)

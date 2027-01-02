@@ -242,7 +242,9 @@ private struct FakeServer: DatabaseDriver {
     }
 
     private func pane(_ settings: [String: String]) -> QueryPane {
-        QueryPane(settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: Appearance(), connections: store)
+        var appearance = Appearance()
+        appearance.databaseAdvisesOnPlans = true
+        return QueryPane(settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: appearance, connections: store)
     }
 
     /// A macro's query starts where its connection lands, and its menus are read from the server.
@@ -1010,6 +1012,23 @@ private struct FakeServer: DatabaseDriver {
         log.isHeld = false
         await pane.advising?.value
         #expect(hasAdvice())
+        // Turned off in Settings, what is being worked out stops, and the next plan has none.
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        let unwanted = pane.advising
+        pane.apply(Appearance())
+        await unwanted?.value
+        #expect(unwanted != nil && log.lines.contains("stopped") && !hasAdvice())
+        log.isHeld = false
+        pane.explain()
+        await settle(pane)
+        await pane.advising?.value
+        #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
+        #expect(log.stillOpen == 1)
+        var advises = Appearance()
+        advises.databaseAdvisesOnPlans = true
+        pane.apply(advises)
         // Closing the tab stops it, and the plan is left as it is.
         log.isHeld = true
         pane.explain()
