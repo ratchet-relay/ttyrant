@@ -285,7 +285,8 @@ public protocol DatabaseConnection: Sendable {
 
     /// The statement that makes an index which a step with this condition
     /// could use; nil where the column cannot have one, or it would not be
-    /// used. It does not look at the indexes there are.
+    /// used. It throws where the driver cannot tell, as another column may not
+    /// be the better one then. It does not look at the indexes there are.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
     /// Those of a plan's tables that the server has never looked at, so that what it says of their rows is a guess.

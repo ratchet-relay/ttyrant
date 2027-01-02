@@ -2996,7 +2996,7 @@ struct PostgresPlanTests {
                 {"Node Type": "Gather", "Workers Planned": \(workers), "Plans": [
                   {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Parallel Aware": \(isParallel), "Relation Name": "big",
                    "Plan Rows": 3870, "Filter": "(big.low = 7)"}]}
-                """)[1].condition?.rowsKept
+                """)[1].conditions.first?.rowsKept
         }
         #expect(abs(try #require(try kept(workers: 2, isParallel: true)) - 9288) < 0.01)
         #expect(try kept(workers: 4, isParallel: true) == 15480)
@@ -3116,7 +3116,7 @@ struct PostgresPlanTests {
         func sort(_ relationship: String, _ inside: String...) -> String {
             #"{"Node Type": "Sort", "Parent Relationship": "\#(relationship)", "Startup Cost": 100, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4, "Plans": [\#(inside.joined(separator: ", "))]}"#
         }
-        func advised(_ plan: String) throws -> Set<String> { Set(try steps(plan).filter { $0.condition != nil }.compactMap(\.table)) }
+        func advised(_ plan: String) throws -> Set<String> { Set(try steps(plan).filter { !$0.conditions.isEmpty }.compactMap(\.table)) }
         // Each nested in the other's query, the inner one read to its end: it is not known which of the two that is.
         for inner in ["x", "x_1"] {
             let plan = sort("", query("x", "outer"), sort("Outer", query(inner, "inner"), read("x")))
@@ -3146,7 +3146,7 @@ struct PostgresPlanTests {
                "Total Cost": 100, "Plan Rows": 1, "Plan Width": 4, "Output": ["max(x.id)"], "Plans": [
                 {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", \#(cost)}]}]}
             """#)
-        #expect((try #require(all.first { $0.table == "big" }).condition != nil) == isAdvised)
+        #expect((try #require(all.first { $0.table == "big" }).conditions.isEmpty) != isAdvised)
     }
 
     /// A hash takes all rows of its side before the join gives one; the other side stops with the join.
@@ -3167,7 +3167,7 @@ struct PostgresPlanTests {
                   {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", "Startup Cost": 0, "Total Cost": 100,
                    "Plan Rows": 100, "Plan Width": 4}]}
                 """)
-            return try #require(all.first { $0.table == "big" }).condition
+            return try #require(all.first { $0.table == "big" }).conditions.first
         }
         #expect(try scan(under: "hash") != nil)
         #expect(try scan(under: "join") == nil)
@@ -3462,7 +3462,7 @@ struct PostgresPlanTests {
             """) { (_, looker) async throws in
             let plan = try await looker.plan("select count(*) from big where low = 7", values: [])
             let scan = try #require(all(plan.steps).first { $0.table == "big" })
-            #expect(scan.isPerProcess && abs((scan.condition?.rowsKept ?? 0) - 9091) < 1000)
+            #expect(scan.isPerProcess && abs((scan.conditions.first?.rowsKept ?? 0) - 9091) < 1000)
             #expect(await looker.advice(on: plan).count == 1)
         }
     }
@@ -3508,6 +3508,84 @@ struct PostgresPlanTests {
             let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])
             #expect(all(plan.steps).contains { $0.index == "Big_customer_idx" })
             #expect(await looker.advice(on: plan).isEmpty)
+        }
+    }
+
+    @Test func eachOfSeveralConditionsIsUnderstood() {
+        func columns(_ filter: String) -> [String]? { PostgresPlan.comparisons(in: filter)?.map { "\($0.column) \($0.as)\($0.isRange ? " range" : "")" } }
+        #expect(columns("((o.customer_id = 7) AND ((o.status)::text = 'a) AND (b'::text) AND (o.at >= '2026-01-01'::date))")
+            == ["customer_id itself", "status text", "at itself range"])
+        #expect(columns("((o.a = $1) AND (o.b = $2))") == ["a itself", "b itself"])
+        for other in [
+            "((o.a = 1) OR (o.b = 2))", "((o.a = 1) AND ((o.b = 2) OR (o.c = 3)))", "((o.a = 1) AND (o.b > $1))", "((o.a = 1) AND o.flag)",
+            "((o.a = 1) AND (o.b = o.c))", "((o.a = 1) AND (o.b <> 2))",
+        ] { #expect(columns(other) == nil, "\(other)") }
+    }
+
+    @Test func ofSeveralColumnsTheOneWithFewRowsForAnyValueGetsAdvice() async throws {
+        try await looking(in: "plan_several", ofDatabase: "plan_several", """
+            create table big (id int, customer int, shop int, kind int, skewed int, status varchar(10), code varchar(10), at date, doc jsonb, fresh int, flag boolean);
+            insert into big select n, n % 5000, n % 100, n % 3, case when n % 2 = 0 then 0 else n end, 's' || n % 4, 'c' || n,
+                '2026-01-01'::date + n % 300, '{}', null, n % 2 = 0 from generate_series(1, 60000) n;
+            analyze big;
+            create view big_view as select id, customer, kind, code collate "C" as code, status from big;
+            create extension citext;
+            """) { (writer, looker) async throws in
+            func advice(_ condition: String, from table: String = "big") async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan("select * from \(table) where \(condition)", values: [])).values)
+            }
+            func column(_ condition: String, from table: String = "big") async throws -> String? {
+                try await advice(condition, from: table).first?.sql?.firstMatch(of: /\((\w+)\);$/).map { String($0.1) }
+            }
+            let found = try await advice("customer = 7 and status = 's3'")
+            #expect(found.map(\.sql) == ["CREATE INDEX CONCURRENTLY ON plan_several.big (customer);"])
+            #expect(found.first?.reason.contains("no value of customer is in more than about") == true)
+            for (condition, expected) in [
+                ("status = 's3' and customer = 7", "customer"), ("shop = 7 and customer = 7", "customer"), ("shop = 7 and kind = 1", "shop"),
+                ("customer = $1 and status = $2", "customer"), ("code = 'c7' and kind = 1", "code"), ("kind = 1 and at = '2026-02-01'", "at"),
+                ("customer = 7 and at >= '2026-02-01'", "customer"), ("customer = 7 and customer > 5 and kind = 1", "customer"),
+                ("id = 7 and kind = 1", "id"),
+                // Here the other column is the worse one, by what the plan keeps.
+                ("skewed = 0 and shop = 7", "shop"), ("shop = 7 and at >= '2026-02-01'", "shop"), ("shop = 7 and kind = 1 and at >= '2026-02-01'", "shop"),
+            ] { #expect(try await column(condition) == expected, "\(condition)") }
+            for condition in [
+                "status = 's3' and kind = 1", "skewed = 7 and kind = 1", "customer = 7 or kind = 1", "customer = 7 and (kind = 1 or shop = 7)",
+                "customer > 4990 and kind = 1", "customer = 7 and id > $1", "customer = 7 and kind <> 1", "customer = 7 and kind = 1 limit 1",
+                "code = 'c7' collate \"C\" and kind = 1", "customer = 7 and flag", "fresh = 1 and kind = 1",
+                // The other one is better for this value, and an index on it is not advised.
+                "skewed = 7 and shop = 7", "skewed = $1 and shop = $2", "shop = 7 and at >= '2026-10-27'", "shop = 7 and id > 59990",
+                "doc = '[]' and shop = 7",
+            ] { #expect(try await column(condition) == nil, "\(condition)") }
+            // A collation that the plan may not show rules out a text, and what is worse than it.
+            #expect(try await column("code = 'c7' and kind = 1", from: "big_view") == nil)
+            #expect(try await column("code = 'c7' and customer = 7", from: "big_view") == nil)
+            #expect(try await column("status = 's3' and customer = 7", from: "big_view") == "customer")
+            #expect(try await column("code = 'c7' and customer = 7") == "code")
+
+            // One that cannot be judged may be the better one, so a lesser one is not advised in its place.
+            _ = try await writer.run("""
+                create domain word as varchar(20);
+                create table odd (email citext, tags int[], word word, long text, shop int, customer int);
+                insert into odd select 'u' || n, array[n], 'w' || n, repeat(md5(n::text), 10), n % 50, n % 5000 from generate_series(1, 60000) n;
+                analyze odd;
+                """, rowLimit: 1)
+            for condition in ["email = 'u7'", "tags = '{7}'", "word = 'w7'", "long = 'x'"] {
+                #expect(try await column("\(condition) and shop = 7", from: "odd") == nil, "\(condition)")
+            }
+            // An index on the column does not serve this.
+            #expect(try await column("customer::text = '7' and shop = 7", from: "odd") == "shop")
+
+            // Not looked at yet.
+            _ = try await writer.run("alter table big add later int default 1", rowLimit: 1)
+            #expect(try await column("later = 1 and kind = 1") == nil)
+            #expect(try await column("later = 1 and customer = 7") == nil)
+            #expect(try await column("later >= 1 and customer = 7") == nil)
+            _ = try await writer.run(try #require(found.first?.sql), rowLimit: 1)
+            let plan = try await looker.plan("select * from big where customer = 7 and status = 's3'", values: [])
+            #expect(all(plan.steps).contains { $0.index == "big_customer_idx" })
+            // A lesser column gets none beside it, even where the server passes the index over.
+            _ = try await writer.run("update pg_index set indisvalid = false where indexrelid = 'big_customer_idx'::regclass", rowLimit: 1)
+            #expect(try await column("customer = 7 and shop = 7") == nil)
         }
     }
 
