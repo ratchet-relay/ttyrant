@@ -260,6 +260,8 @@ final class QueryPane: NSObject, Pane {
     private var isPlanning = false
     /// Works out the advice on the plan that shows.
     private(set) var advising: Task<Void, Never>?
+    /// Another number each time the advice being worked out is no longer wanted.
+    private var adviceRound = 0
     private var resultsTable: StackedView?
     let resultPicker = NSPopUpButton()
     let footer = StatusText()
@@ -554,7 +556,6 @@ final class QueryPane: NSObject, Pane {
     func terminate() {
         if isReading { stopReading(isClosing: true) }
         running?.cancel()
-        advising?.cancel()
         readingView?.cancel()
         readingNames?.task.cancel()
         checkingPlace?.cancel()
@@ -578,11 +579,11 @@ final class QueryPane: NSObject, Pane {
         keptOpen = nil
         whyNotConnected = "Not connected"
         // It has a connection of its own to the same database.
-        advising?.cancel()
+        let advising = stopAdvising()
         guard let old = connection else { return advising }
         connection = nil
         connectedTo = nil
-        return Task { [advising] in
+        return Task {
             await old.close()
             await advising?.value
         }
@@ -836,11 +837,11 @@ final class QueryPane: NSObject, Pane {
             show(plan)
             settingsOfPlan = place
             // Apart from the plan, which shows at once and stays if this is stopped.
-            advising = Task { [weak self] in
+            advising = Task { [weak self, adviceRound] in
                 let advice = await opened.advice(on: plan)
                 await opened.close()
-                guard !Task.isCancelled else { return }
-                self?.planPane.add(advice)
+                guard let self, self.adviceRound == adviceRound else { return }
+                planPane.add(advice)
             }
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
@@ -902,12 +903,23 @@ final class QueryPane: NSObject, Pane {
 
     /// Puts a plan in the grid's place, or the results back for nil.
     private func showPlan(_ plan: QueryPlan?) {
-        advising?.cancel()
-        advising = nil
+        stopAdvising()
         planPane.show(plan)
         settingsOfPlan = nil
         hasPlan = plan != nil
         placeResults()
+    }
+
+    /// Leaves the plan that shows without advice. What is returned ends once the advice's connection is closed.
+    /// Not canceled here: the driver asks the server to stop on the thread that cancels, and a link that is gone holds
+    /// that up for seconds. Nothing else runs on that connection that a late stop could reach.
+    @discardableResult
+    private func stopAdvising() -> Task<Void, Never>? {
+        guard let advising else { return nil }
+        self.advising = nil
+        adviceRound += 1
+        Task.detached { advising.cancel() }
+        return advising
     }
 
     private var hasMessages: Bool { runHasMessages || problem != nil }
@@ -4057,8 +4069,7 @@ extension QueryPane: SavedConnectionUser {
         if isReading { stopReading(isClosing: true) }
         guard connection != nil else {
             if isConnecting { stopConnecting() }
-            advising?.cancel()
-            return advising
+            return stopAdvising()
         }
         connection?.cancel()
         running?.cancel()

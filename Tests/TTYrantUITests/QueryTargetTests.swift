@@ -189,7 +189,11 @@ private struct FakeServer: DatabaseDriver {
             return QueryPlan(steps: [.init(.scan, name: "Scan")])
         }
         func statistics(of table: CatalogObject) async throws -> TableStatistics {
-            while log.isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            try await withTaskCancellationHandler {
+                while log.isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            } onCancel: {
+                log.add(Thread.isMainThread ? "stopped on main" : "stopped")
+            }
             return TableStatistics(rowCount: 1_000_000)
         }
         func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
@@ -1027,6 +1031,8 @@ private struct FakeServer: DatabaseDriver {
         #expect(log.stillOpen == 2)
         await pane.letGoOfConnection()?.value
         #expect(log.stillOpen == 0)
+        // A driver waits for the server there, which would hold up the app.
+        #expect(log.lines.contains("stopped") && !log.lines.contains("stopped on main"))
         #expect(pane.planPane.graphView.graph.nodes.count == 1)
         log.isHeld = false
         pane.terminate()
