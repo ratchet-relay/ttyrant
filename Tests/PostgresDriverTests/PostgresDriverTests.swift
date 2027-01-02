@@ -3043,15 +3043,19 @@ struct PostgresPlanTests {
             create table big (id int, kind int); create table small (id int);
             insert into big select n, n % 25 from generate_series(1, 100000) n;
             insert into small select generate_series(1, 1000);
-            analyze big; analyze small;
+            create table mid as select generate_series(1, 20000) id;
+            analyze big; analyze small; analyze mid;
             """) { (_, looker) async throws in
             func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
             let x = "with x as materialized (select * from big where kind = 3)"
+            let hashed = "select m.id from mid m join big b on b.id = m.id where b.kind = 3"
             for sql in [
                 "\(x) select count(*) from x a join x b using (id)", "\(x) select * from x", "\(x) select * from x order by id limit 10",
                 "\(x) select (select count(*) from x), exists (select 1 from x)",
                 "\(x), y as materialized (select * from x where id > 5) select count(*) from y",
                 "with x as materialized (select from big where kind = 3) select count(*) from x",
+                "with x as materialized (select id, count(*) from big where kind = 3 group by id) select exists (select 1 from x)",
+                "with x as materialized (select id from small union all \(hashed)) select count(*) from x",
                 "with gone as (delete from big where kind = 3) select 1",
                 "with gone as (delete from big where kind = 3 returning id) select * from gone limit 1",
                 "with moved as (update big set id = 0 where kind = 3 returning id) select exists (select 1 from moved)",
@@ -3062,8 +3066,38 @@ struct PostgresPlanTests {
                 "\(x) select * from (select * from x limit 1) a, (select * from x limit 2) b",
                 // The name is another query's where it is read to its end.
                 "\(x) select (select id from x limit 1), (with x as materialized (select * from small) select count(*) from x)",
+                // The join's hash or the sort would take all of it, but never starts.
+                "with x as materialized (\(hashed)) select id from small union all select id from x limit 1",
+                "with x as materialized (select id from small union all \(hashed)) select * from x limit 1",
+                "\(x), y as materialized (select id from small union all (select id from x order by kind, id limit 5)) select * from y limit 1",
+                "with recursive r as (select id from small union all select r.id from r join big b on b.id = r.id where b.kind = 3) select * from r limit 1",
             ] { #expect(try await count(sql) == 0, "\(sql)") }
         }
+    }
+
+    /// Version 19 numbers the second `WITH` query of a name, and its scans still have the name as it was written.
+    @Test func aWithQuerysReadersAreFoundByTheNamesOfVersion19() throws {
+        let cost = #""Startup Cost": 0, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4"#
+        func query(_ name: String, _ table: String) -> String {
+            #"{"Node Type": "Seq Scan", "Parent Relationship": "InitPlan", "Subplan Name": "CTE \#(name)", "Relation Name": "\#(table)", \#(cost), "Filter": "(\#(table).kind = 3)"}"#
+        }
+        func read(_ name: String) -> String { #"{"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "\#(name)", "Alias": "\#(name)", \#(cost)}"# }
+        func sort(_ relationship: String, _ inside: String...) -> String {
+            #"{"Node Type": "Sort", "Parent Relationship": "\#(relationship)", "Startup Cost": 100, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4, "Plans": [\#(inside.joined(separator: ", "))]}"#
+        }
+        func advised(_ plan: String) throws -> Set<String> { Set(try steps(plan).filter { $0.condition != nil }.compactMap(\.table)) }
+        // Each nested in the other's query, the inner one read to its end: it is not known which of the two that is.
+        for inner in ["x", "x_1"] {
+            let plan = sort("", query("x", "outer"), sort("Outer", query(inner, "inner"), read("x")))
+            #expect(try advised(plan) == (inner == "x" ? ["inner"] : []), "\(inner)")
+        }
+        // Beside each other, each is only seen where it is.
+        let beside = #"{"Node Type": "Append", "Startup Cost": 0, "Total Cost": 200, "Plan Rows": 200, "Plan Width": 4, "Plans": [\#(sort("Member", query("x", "first"), read("x"))), \#(sort("Member", query("x_1", "second"), read("x")))]}"#
+        #expect(try advised(beside) == ["first", "second"])
+        // Two that are named so in the statement, and one that is read before another of its name is there.
+        #expect(try advised(sort("", query("x", "one"), query("x_1", "two"), read("x"))) == ["one"])
+        let z = sort("InitPlan", read("y")).replacingOccurrences(of: #""InitPlan""#, with: #""InitPlan", "Subplan Name": "CTE z""#)
+        #expect(try advised(sort("", query("y", "one"), sort("Outer", z, query("y", "two"), read("z")))) == ["one"])
     }
 
     /// A hash takes all rows of its side before the join gives one; the other side stops with the join.
