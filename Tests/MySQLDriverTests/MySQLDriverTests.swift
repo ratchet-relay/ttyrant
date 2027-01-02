@@ -114,6 +114,23 @@ private final class TestServer: Sendable {
         if server.isRunning { kill(server.processIdentifier, SIGKILL) }
     }
 
+    /// Loads a file with the `mysql` command, as a user does; returns what it says went wrong, or nil.
+    func load(_ script: String, into database: String) throws -> String? {
+        let file = directory + "/\(UUID().uuidString).sql"
+        try script.write(toFile: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let (process, errors) = (Process(), Pipe())
+        process.executableURL = URL(fileURLWithPath: try #require(Self.bin) + "/mysql")
+        process.arguments = ["--no-defaults", "--socket=\(socket)", "-uroot", database]
+        process.standardInput = try FileHandle(forReadingFrom: URL(fileURLWithPath: file))
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        try process.run()
+        let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? nil : said
+    }
+
     @discardableResult
     static func run(_ executable: String, _ arguments: [String]) -> Bool {
         let process = Process()
@@ -972,6 +989,72 @@ struct MySQLDriverTests {
         }
         await copy.close()
         await original.close()
+    }
+
+    /// The `mysql` command ends a statement at the first semicolon, unless the file says otherwise.
+    @Test func anExportWithTriggersLoadsWithTheMySQLCommandAndInTheApp() async throws {
+        let original = try await freshDatabase("export_triggers")
+        for sql in [
+            "create table t (id int primary key, a int default 0, note varchar(20))", "insert into t values (1, 5, 'a;b')",
+            "create trigger plain before insert on t for each row set new.a = new.a + 1",
+            "create trigger noted before insert on t for each row set new.a = new.a * 10 -- it's ten",
+            "create trigger block before insert on t for each row begin set new.a = new.a + 2; /* ;; */ set new.note = ';;;'; end",
+            "create trigger last_one before update on t for each row begin if new.a > 1 then set new.a = 1; end if; end",
+        ] { _ = try await original.run(sql, rowLimit: 1) }
+        let table = CatalogObject(kind: .table, name: "t")
+        let whole = try await exported(.structureAndData, table, driver: driver) { try await connect { $0["database"] = "export_triggers" } }
+        let wanted = try await original.describe(table).triggers
+        #expect(wanted.count == 4)
+
+        let byCommand = try await freshDatabase("export_triggers_command")
+        #expect(try #require(TestServer.shared).load(whole, into: "export_triggers_command") == nil, "\(whole)")
+        let byApp = try await freshDatabase("export_triggers_app")
+        do { _ = try await byApp.run(whole, rowLimit: 1) } catch { Issue.record("\(error)\n\(whole)") }
+        for copy in [byCommand, byApp] {
+            #expect(try await copy.describe(table).triggers == wanted)
+            #expect(try await copy.run("select * from t", rowLimit: 9).last?.rows == [["1", "5", "a;b"]])
+            _ = try await copy.run("insert into t values (2, 0, '')", rowLimit: 1)
+            #expect(try await copy.run("select a, note from t where id = 2", rowLimit: 9).last?.rows == [["12", ";;;"]])
+            await copy.close()
+        }
+        await original.close()
+    }
+
+    @Test func aScriptWithDelimiterLinesRuns() async throws {
+        let connection = try await freshDatabase("delimiter_lines")
+        let script = """
+            create table t (
+            delimiter int);
+            -- two routines
+            delimiter //
+            create procedure one() begin select 1; select '//'; end //
+            create procedure two() begin select 2; end//
+            DELIMITER ;
+            call one(); call two();
+            """
+        let results = try await connection.run(script, rowLimit: 9)
+        #expect(results.flatMap(\.rows) == [["1"], ["//"], ["2"]])
+        // An error is still where it is in the script.
+        let wrong = "delimiter $$\nselect 1$$\nselect 2 from where$$"
+        let error = await #expect(throws: DatabaseError.self) { try await connection.run(wrong, rowLimit: 9) }
+        let place = try #require(wrong.range(of: "where")).lowerBound
+        #expect(error?.position == wrong.distance(from: wrong.startIndex, to: place) + 1, "\(String(describing: error))")
+        await connection.close()
+    }
+
+    @Test(arguments: [
+        ("select 1; select 2", "select 1; select 2"),
+        ("delimiter //\na; b //\ndelimiter ;\nc;", "            \na; b ; \n           \nc;"),
+        ("DELIMITER ;;\r\na;;", "            \r\na; "),
+        // Not the command: a name, a string, a comment, and none named.
+        ("select\ndelimiter // from t", "select\ndelimiter // from t"), ("'\ndelimiter //\n' //", "'\ndelimiter //\n' //"),
+        ("/*\ndelimiter //\n*/ a //", "/*\ndelimiter //\n*/ a //"), ("delimiter\na //", "delimiter\na //"),
+        ("delimiters // a", "delimiters // a"),
+        // The delimiter in a string or a comment ends nothing.
+        ("delimiter $$\n'$$' /* $$ */ $$", "            \n'$$' /* $$ */ ; "),
+    ])
+    func delimiterLinesAreTakenOut(script: String, expected: String) {
+        #expect(MySQLDelimiter.removed(from: script, dialect: .mysql) == expected)
     }
 
     // MARK: Duplicates

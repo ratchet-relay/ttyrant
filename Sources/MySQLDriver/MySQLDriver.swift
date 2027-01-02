@@ -702,7 +702,9 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// open transaction too.
     private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
         let mysql = try open()
-        let statements = SQLScript.statements(in: sql, dialect: Self.dialect(of: mysql))
+        let dialect = Self.dialect(of: mysql)
+        let sql = MySQLDelimiter.removed(from: sql, dialect: dialect)
+        let statements = SQLScript.statements(in: sql, dialect: dialect)
         guard statements.count > 1 else {
             var results = try runBlocking(sql, rowLimit: rowLimit)
             if let statement = statements.first { Self.markSkipped(&results, statement) }

@@ -42,7 +42,8 @@ struct CatalogChanges: Equatable {
             switch statement.words.first {
             case "use" where !driver.hasSchemas:
                 current = QueryText.usedDatabase(statement.sql, dialect: dialect) ?? current
-            case "create", "alter", "drop", "rename":
+            // What comes after a `DELIMITER` line counts as one statement with it, and is mostly a routine.
+            case "create", "alter", "drop", "rename", "delimiter":
                 let object = statement.words.dropFirst().first
                 if object == "database" || (object == "schema" && !driver.hasSchemas) {
                     listOfDatabases = true

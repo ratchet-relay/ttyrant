@@ -250,7 +250,7 @@ extension MySQLConnection {
         try await reading {
             let made = try self.created("TABLE", Self.qualified(table.schema, table.name))
             let triggers = try self.triggers(of: table).map(\.definition)
-            return TableScriptAroundRows(before: made + ";\n", after: triggers.map { $0 + ";\n" }.joined(separator: "\n"))
+            return TableScriptAroundRows(before: made + ";\n", after: triggers.map(MySQLDelimiter.ended).joined(separator: "\n"))
         }
     }
 

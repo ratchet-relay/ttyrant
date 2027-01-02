@@ -161,7 +161,7 @@ package enum SQLScript {
         return !pieces.dropFirst().contains(where: makesRoutine)
     }
 
-    static func isSpace(_ unit: UInt16) -> Bool {
+    package static func isSpace(_ unit: UInt16) -> Bool {
         UnicodeScalar(unit).map(Character.init)?.isWhitespace ?? false
     }
 
