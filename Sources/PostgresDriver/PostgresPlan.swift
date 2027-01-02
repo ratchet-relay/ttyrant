@@ -241,8 +241,9 @@ extension PostgresConnection {
         if isMadeForNulls { _ = try runBlocking("begin read only" + limitSettings, rowLimit: 1, isCancelable: false) }
         var server = whatPlansLeaveOut
         server.parameters = parameters
-        let steps = try PostgresPlan.leavingOutCollations(
-            try PostgresPlan.steps(fromJSON: text ?? "", asking: server), in: sql, areTables: areTables)
+        var steps = try PostgresPlan.steps(fromJSON: text ?? "", asking: server)
+        steps = try PostgresPlan.leavingOutCollations(steps, in: sql, areTables: areTables)
+        steps = try PostgresPlan.leavingOutRenamed(steps, in: sql, definitions: definitions)
         guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
     }
@@ -265,14 +266,52 @@ extension PostgresConnection {
         } catch let error as DatabaseError where error.kind != .canceled { return false }
     }
 
+    /// What the views and the functions in SQL with one of the names say, in any schema. Nil without an answer.
+    /// The source of a function is a string in its definition, and is empty where that has statements instead.
+    private func definitions(of names: Set<String>) throws -> [String]? {
+        let list = names.map(Self.literal).joined(separator: ", ")
+        do {
+            return try withFullNames(find: {}) {
+                try rows(
+                    """
+                    select pg_get_viewdef(oid) from pg_class where relkind = 'v' and relname in (\(list))
+                    union all
+                    select case when p.prosrc = '' then pg_get_functiondef(p.oid) else p.prosrc end from pg_proc p join pg_language l on l.oid = p.prolang join pg_namespace n on n.oid = p.pronamespace
+                    where l.lanname = 'sql' and n.nspname <> 'pg_catalog' and p.proname in (\(list))
+                    """)
+            }.compactMap { $0.first ?? nil }
+        } catch let error as DatabaseError where error.kind != .canceled { return nil }
+    }
+
     /// For a plain table's own column of a type that has an order, as an
     /// index needs. A `varchar` is compared as text, and its index serves
-    /// that; a number compared as text has no use for one. Nil too where the
+    /// that; a number compared as text has no use for one. Not known where the
     /// server has not looked at the column's values since it was added: what
-    /// it says of them is a guess then. An entry of an index takes 2,704 bytes
+    /// it says of them is a guess then. Nor for a type that is not taken but may well have an index, such as `citext` or `jsonb`, nor for texts that are long as a rule. An entry of an index takes 2,704 bytes
     /// at most, and a row with a longer value is refused: of the types
-    /// without a fixed length only texts and numbers are taken, and no texts that are long as a rule.
+    /// without a fixed length only texts and numbers are taken.
+    ///
+    /// Where the server lists no most common values, it saw none that stands
+    /// out, and each is taken to be in as many rows as the others.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+        try await indexStatement(on: condition.column, of: table,
+            where: condition.comparison == .text ? "t.typname = 'varchar'" : Self.hasOrder,
+            neverWhere: condition.comparison == .text ? "t.typname <> 'varchar' and t.typtype <> 'd'" : "false")
+    }
+
+    /// A plan names a sort's collation where it is not the usual one of the
+    /// type. One that it does not name is the column's only if that has the usual one too.
+    func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+        try await indexStatement(on: column, of: table, where: "a.attcollation = t.typcollation and \(Self.hasOrder)")
+    }
+
+    private static let hasOrder = """
+        (t.typtype = 'e' or t.typname = 'varchar' or exists (
+            select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
+            where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
+        """
+
+    private func indexStatement(on column: String, of table: CatalogObject, where fits: String, neverWhere unfit: String = "false") async throws -> PlanAdvice.Index? {
         try await reading {
             try self.checkIsRestricted()
             let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
@@ -280,30 +319,31 @@ extension PostgresConnection {
                 try self.rows(
                     """
                     select n.nspname,
-                           t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675))
+                           t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675)),
+                           coalesce(s.most_common_freqs[1]::float8, (1 - s.null_frac) / d.values),
+                           case when d.values > 1 then greatest(1 - s.null_frac - s.most_common_freqs[1]::float8, 0) / (d.values - 1) end,
+                           case when \(unfit) then 'unfit'
+                               when s.avg_width <= 200 and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric')) and \(fits) then 'fit'
+                           end
                     from pg_class c join pg_namespace n on n.oid = c.relnamespace
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
-                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
-                      and exists (select 1 from pg_stats s
-                                  where s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
-                                    and s.avg_width <= 200)
-                      and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
+                        left join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
+                        cross join lateral (select case when s.n_distinct > 0 then s.n_distinct::float8
+                                                        when s.n_distinct < 0 and c.reltuples > 0 then -s.n_distinct::float8 * c.reltuples end) d (values)
+                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(column))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
-                      and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
-                            (t.typtype = 'e' or t.typname = 'varchar' or exists (
-                                select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
-                                where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
-                            """)
                     """)
             }
-            guard let schema = found.first?.first ?? nil else { return nil }
+            guard let row = found.first, let schema = row[0], row[4] != "unfit" else { return nil }
+            guard row[4] == "fit" else { throw Self.ownError("It is not known whether an index on this column would help.") }
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
             // Without `CONCURRENTLY`, every write to the table waits until the index is made.
             return .init(
-                sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));",
-                note: Self.indexNote(column: condition.column, canBeTooLong: found.first?.last == "t"))
+                sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(column)));",
+                note: Self.indexNote(column: column, canBeTooLong: row[1] == "t"),
+                mostInOneValue: row[2].flatMap(Double.init), usualInOneValue: row[3].flatMap(Double.init))
         }
     }
 
@@ -583,21 +623,33 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
+            conditions: conditions(of: node), testedCount: testedCount(of: node), firstRows: firstRows(of: node), steps: node.children.map(step))
     }
 
-    private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
+    private static func conditions(of node: Node) -> [QueryPlan.Step.Condition] {
         guard node.type == "Seq Scan", node.isReadToItsEnd, let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
-            case let kept = rows * (node.isParallel ? node.processes : 1)
-        else { return nil }
-        if let column = column(in: filter) {
-            return .init(
-                column: column.name, comparison: column.as, rowsKept: kept, isRange: column.isRange,
-                typesOfValue: column.as == .text && !column.isRange ? typesOfValue(in: filter) : [], value: column.isRange ? nil : value(in: filter))
+            case let rowsKept = rows * (node.isParallel ? node.processes : 1)
+        else { return [] }
+        guard let comparisons = comparisons(in: filter) else {
+            return wrappedColumn(in: filter).map {
+                [.init(
+                    column: $0.name, comparison: $0.as, rowsKept: rowsKept, wrapper: $0.wrapper,
+                    typesOfValue: $0.wrapper == .cast ? typesOfValue(in: filter) : [], value: value(in: filter))]
+            } ?? []
         }
-        return wrappedColumn(in: filter).map {
-            .init(column: $0.name, comparison: $0.as, rowsKept: kept, wrapper: $0.wrapper, typesOfValue: $0.wrapper == .cast ? typesOfValue(in: filter) : [],
-                value: value(in: filter))
+        // The value is only read where it is all there is.
+        if comparisons.count == 1, let only = comparisons.first, !only.isRange {
+            return [.init(
+                column: only.column, comparison: only.as, rowsKept: rowsKept,
+                typesOfValue: only.as == .text ? typesOfValue(in: filter) : [], value: value(in: filter))]
+        }
+        return comparisons.reduce(into: []) { found, each in
+            if let place = found.firstIndex(where: { $0.column == each.column && $0.comparison == each.as }) {
+                // With one value there too, it is for no more than that.
+                if !each.isRange { found[place].isRange = false }
+            } else {
+                found.append(.init(column: each.column, comparison: each.as, rowsKept: rowsKept, isRange: each.isRange))
+            }
         }
     }
 
@@ -761,41 +813,130 @@ enum PostgresPlan {
         }
     }
 
+    /// For a sort right above a scan of a whole table, and below a limit with
+    /// nothing in between that leaves rows out. In a parallel plan each process sorts its part, and a gather merges them.
+    private static func firstRows(of sort: Node) -> QueryPlan.Step.FirstRows? {
+        guard sort.type == "Sort", let keys = sort.json["Sort Key"] as? [String], keys.count == 1, let column = sortedColumn(in: keys[0]),
+            let inside = sort.outer, let scan = inside.type == "Gather" ? inside.outer : inside,
+            scan.type == "Seq Scan", scan.json["Filter"] == nil, scan.isReadToItsEnd
+        else { return nil }
+        var last = sort
+        while last.relationship == "Outer", let above = last.parent, passesAllRows(above) { last = above }
+        guard last.relationship == "Outer", let limit = last.parent, limit.type == "Limit", last.run > 0 else { return nil }
+        // Subqueries that run once are in the limit's cost, an `EXISTS` only up to its first row.
+        let others = limit.inner.filter { $0.relationship == "InitPlan" }
+            .reduce(0) { $0 + ($1.number("Plan Width") == 0 ? $1.start + $1.run / $1.rows : $1.cost) }
+        // The plan does not say what an offset passes over, but the limit pays for those rows too.
+        let paid = (limit.cost - others - last.start) / last.run
+        return .init(column: column, share: min(max(paid, limit.rows / last.rows), 1))
+    }
+
+    /// Whether a step gives each row it takes, in the same order.
+    private static func passesAllRows(_ node: Node) -> Bool {
+        switch node.type {
+        case "Gather Merge", "LockRows": true
+        case "Result": node.json["Filter"] == nil && node.json["One-Time Filter"] == nil
+        default: false
+        }
+    }
+
+    /// The column in `o.at` or `o.at DESC`. An index gives nulls last, or first from its other end,
+    /// and the plan names them only where they are elsewhere. It also names a collation or an operator that is not the usual one.
+    static func sortedColumn(in key: String) -> String? {
+        let pattern = /(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?: DESC)?/
+        guard let match = key.wholeMatch(of: pattern) else { return nil }
+        return match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
+    }
+
     /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.
     /// Not in a range against parameters: the server takes that for a fixed
     /// part of any table. Nor in a comparison with a collation of its own,
     /// which an index in the column's does not serve.
     static func column(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool)? {
+        QueryPlan.Step.Condition.column(in: filter, and: " AND ", comparison)
+    }
+
+    /// The same of each comparison, where they are of several columns.
+    static func comparisons(in filter: String) -> [(column: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool, text: Substring)]? {
+        QueryPlan.Step.Condition.comparisons(in: filter, and: " AND ", comparison)
+    }
+
+    /// The comparison that a text starts with.
+    private static func comparison(
+        _ text: Substring
+    ) -> (column: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool, end: String.Index)? {
         // A name, then `::text` where a `varchar` is compared as one.
         let left =
             #/\((?<cast>\()?(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?<text>\)::text)? (?<sign>=|<=|>=|<|>) /#
         // A number, or a text with its type.
         let value =
             /(?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::(?:character varying|double precision|bit varying|(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*))(?:\([0-9,]+\))?(?: with(?:out)? time zone)?)\)/
-        return QueryPlan.Step.Condition.column(in: filter, and: " AND ") { text in
-            guard let match = text.prefixMatch(of: left), (match.cast == nil) == (match.text == nil) else { return nil }
-            let isRange = match.sign != "=", rest = text[match.range.upperBound...]
-            guard let end = rest.prefixMatch(of: value)?.range.upperBound
-                ?? (isRange ? nil : rest.prefixMatch(of: /\$[0-9]+\)/)?.range.upperBound)
-            else { return nil }
-            let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
-            return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
-        }
+        guard let match = text.prefixMatch(of: left), (match.cast == nil) == (match.text == nil) else { return nil }
+        let isRange = match.sign != "=", rest = text[match.range.upperBound...]
+        guard let end = rest.prefixMatch(of: value)?.range.upperBound
+            ?? (isRange ? nil : rest.prefixMatch(of: /\$[0-9]+\)/)?.range.upperBound)
+        else { return nil }
+        let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
+        return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
     }
 
     /// The names in a statement, outside its strings and comments: a bare one in lower case, as the server reads it.
-    static func names(in sql: String) -> Set<String> {
-        let units = Array(sql.utf16)
-        var bare = units, names: Set<String> = []
-        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
-            let range = token.range.location..<min(NSMaxRange(token.range), units.count)
-            if token.kind == .quotedIdentifier {
-                names.insert(String(decoding: units[range].dropFirst().dropLast(), as: UTF16.self).replacingOccurrences(of: "\"\"", with: "\""))
-            }
-            for place in range { bare[place] = 0x20 }
+    static func names(in sql: String) -> Set<String> { namesAndAliases(in: sql).names }
+
+    /// The same, and those of them that come right before a parenthesis, as an alias
+    /// that renames columns does: `from orders o (a, b)`. Not the table of `insert into orders (a, b)`.
+    static func namesAndAliases(in sql: String) -> (names: Set<String>, renaming: Set<String>) {
+        var units = Array(sql.utf16)
+        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment].contains(token.kind) {
+            for place in token.range.location..<min(NSMaxRange(token.range), units.count) { units[place] = 0x20 }
         }
-        for word in String(decoding: bare, as: UTF16.self).matches(of: /[\p{L}_][\p{L}\p{N}_$]*/) { names.insert(word.output.lowercased()) }
-        return names
+        var names: Set<String> = [], renaming: Set<String> = []
+        /// The name that may come right before, whether it is the table that an `INSERT` is into, and whether a part of it follows.
+        var last: String?, isTarget = false, isInto = false, isPart = false
+        for match in String(decoding: units, as: UTF16.self).matches(of: /"((?:[^"]|"")+)"|([\p{L}_][\p{L}\p{N}_$]*)|\S/) {
+            let name = match.output.1.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.output.2.map { $0.lowercased() }
+            if let name { names.insert(name) }
+            if match.output.0 == "(", let last, !isTarget { renaming.insert(last) }
+            if match.output.0 == "." { isPart = true; continue }
+            if !isPart { isTarget = isInto }
+            (last, isPart) = (name, false)
+            isInto = match.output.2?.lowercased() == "into"
+        }
+        return (names, renaming)
+    }
+
+    /// The steps without what is said of a column that may have another name in
+    /// its table: a plan has the one that the table's alias gives it. That alias can be in
+    /// the statement, or in a view or a function there, or in one that those read: `definitions` has what they say.
+    static func leavingOutRenamed(
+        _ steps: [QueryPlan.Step], in sql: String, definitions: (Set<String>) throws -> [String]?
+    ) rethrows -> [QueryPlan.Step] {
+        func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
+        guard all(steps).contains(where: { !$0.conditions.isEmpty || $0.firstRows != nil }) else { return steps }
+        var (names, renaming) = namesAndAliases(in: sql)
+        var asked: Set<String> = [], isKnown = true
+        while isKnown, !names.isSubset(of: asked) {
+            let found = try definitions(names.subtracting(asked))
+            asked = names
+            isKnown = found != nil
+            for text in found ?? [] {
+                let inside = namesAndAliases(in: text)
+                names.formUnion(inside.names)
+                renaming.formUnion(inside.renaming)
+            }
+        }
+        func scan(in step: QueryPlan.Step) -> QueryPlan.Step? { step.table != nil ? step : step.steps.first.flatMap(scan) }
+        func checked(_ step: QueryPlan.Step) -> QueryPlan.Step {
+            var step = step
+            if !step.conditions.isEmpty || step.firstRows != nil {
+                let alias = scan(in: step)?.details.first { $0.label == "Alias" }?.value ?? ""
+                // The second `o` in a plan is `o_1`.
+                if !isKnown || !renaming.isDisjoint(with: [alias, alias.replacing(/_\d+$/, with: "")]) { (step.conditions, step.firstRows) = ([], nil) }
+            }
+            step.steps = step.steps.map(checked)
+            return step
+        }
+        return steps.map(checked)
     }
 
     /// Whether what a filter compares has no collation: only numbers and what is no text.
@@ -818,9 +959,18 @@ enum PostgresPlan {
         var known: Bool?
         func checked(_ step: QueryPlan.Step) throws -> QueryPlan.Step {
             var step = step
-            if step.condition != nil, !comparesNoText(step.details.first { $0.label == "Filter" }?.value ?? "") {
+            let filter = step.conditions.isEmpty ? nil : step.details.first { $0.label == "Filter" }?.value
+            // In an expression on a column there is only that one.
+            let texts = if let compared = filter.flatMap(comparisons) {
+                Set(compared.filter { !comparesNoText(String($0.text)) }.map(\.column))
+            } else { filter.map(comparesNoText) == false ? Set(step.conditions.map(\.column)) : [] }
+            if step.conditions.contains(where: { texts.contains($0.column) }) {
                 if known == nil { known = try !names.contains("collate") && areTables(names) }
-                if known != true || !names.contains(step.table ?? "") { step.condition = nil }
+                if known != true || !names.contains(step.table ?? "") {
+                    for place in step.conditions.indices where texts.contains(step.conditions[place].column) { step.conditions[place].isInDoubt = true }
+                    // By itself it gets none. Among others it still counts for which is best.
+                    if step.conditions.allSatisfy(\.isInDoubt) { step.conditions = [] }
+                }
             }
             step.steps = try step.steps.map(checked)
             return step

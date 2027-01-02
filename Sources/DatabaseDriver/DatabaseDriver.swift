@@ -285,13 +285,18 @@ public protocol DatabaseConnection: Sendable {
 
     /// The statement that makes an index which a step with this condition
     /// could use; nil where the column cannot have one, or it would not be
-    /// used. It does not look at the indexes there are.
+    /// used. It throws where the driver cannot tell, as another column may not
+    /// be the better one then. It does not look at the indexes there are.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
     /// Why an index on the column does not serve a step with this condition,
     /// and what would; nil where that is not known, or would not help. Asked
     /// only where there is such an index.
     func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex?
+
+    /// The same for an index that gives a table's rows in the order of a
+    /// column. Only asked by a driver whose plans have a step's `firstRows`.
+    func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
     /// The statements that have the counters behind a table's columns go on
     /// from where they are; empty when its rows see to that by themselves.
@@ -407,6 +412,7 @@ extension DatabaseConnection {
     public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
     public func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
     public func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? { nil }
+    public func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
     private static var cannotLook: DatabaseError {
         var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
         error.isMessageFreeOfValues = true

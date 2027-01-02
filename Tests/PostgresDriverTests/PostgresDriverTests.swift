@@ -2996,7 +2996,7 @@ struct PostgresPlanTests {
                 {"Node Type": "Gather", "Workers Planned": \(workers), "Plans": [
                   {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Parallel Aware": \(isParallel), "Relation Name": "big",
                    "Plan Rows": 3870, "Filter": "(big.low = 7)"}]}
-                """)[1].condition?.rowsKept
+                """)[1].conditions.first?.rowsKept
         }
         #expect(abs(try #require(try kept(workers: 2, isParallel: true)) - 9288) < 0.01)
         #expect(try kept(workers: 4, isParallel: true) == 15480)
@@ -3116,7 +3116,7 @@ struct PostgresPlanTests {
         func sort(_ relationship: String, _ inside: String...) -> String {
             #"{"Node Type": "Sort", "Parent Relationship": "\#(relationship)", "Startup Cost": 100, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4, "Plans": [\#(inside.joined(separator: ", "))]}"#
         }
-        func advised(_ plan: String) throws -> Set<String> { Set(try steps(plan).filter { $0.condition != nil }.compactMap(\.table)) }
+        func advised(_ plan: String) throws -> Set<String> { Set(try steps(plan).filter { !$0.conditions.isEmpty }.compactMap(\.table)) }
         // Each nested in the other's query, the inner one read to its end: it is not known which of the two that is.
         for inner in ["x", "x_1"] {
             let plan = sort("", query("x", "outer"), sort("Outer", query(inner, "inner"), read("x")))
@@ -3146,7 +3146,7 @@ struct PostgresPlanTests {
                "Total Cost": 100, "Plan Rows": 1, "Plan Width": 4, "Output": ["max(x.id)"], "Plans": [
                 {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", \#(cost)}]}]}
             """#)
-        #expect((try #require(all.first { $0.table == "big" }).condition != nil) == isAdvised)
+        #expect((try #require(all.first { $0.table == "big" }).conditions.isEmpty) != isAdvised)
     }
 
     /// A hash takes all rows of its side before the join gives one; the other side stops with the join.
@@ -3167,7 +3167,7 @@ struct PostgresPlanTests {
                   {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", "Startup Cost": 0, "Total Cost": 100,
                    "Plan Rows": 100, "Plan Width": 4}]}
                 """)
-            return try #require(all.first { $0.table == "big" }).condition
+            return try #require(all.first { $0.table == "big" }).conditions.first
         }
         #expect(try scan(under: "hash") != nil)
         #expect(try scan(under: "join") == nil)
@@ -3342,7 +3342,6 @@ struct PostgresPlanTests {
         }
     }
 
-
     @Test func anExpressionOnOneColumnIsUnderstood() {
         func wrapped(_ filter: String) -> String? { PostgresPlan.wrappedColumn(in: filter).map { "\($0.name) \($0.wrapper)" } }
         #expect(wrapped("(lower((o.name)::text) = 'x'::text)") == "name lower")
@@ -3467,6 +3466,131 @@ struct PostgresPlanTests {
         }
     }
 
+    @Test func anAliasThatRenamesColumnsIsFound() {
+        func renaming(_ sql: String) -> Set<String> { PostgresPlan.namesAndAliases(in: sql).renaming }
+        #expect(renaming(#"select * from big B (a), shop."Big" as "My o" /* x */ (a, b)"#) == ["b", "My o"])
+        #expect(renaming("insert into big (a) select a from big").isEmpty)
+        #expect(renaming(#"INSERT INTO shop."Big" (a) select a from "Big" "Big"(b)"#) == ["Big"])
+        #expect(renaming(#"select 1 from "into" b(a)"#) == ["b"])
+        #expect(renaming("select 'from b (a)' -- b (a)").isEmpty)
+    }
+
+    @Test func aSortKeyIsOneColumnInAnIndexsOrder() {
+        #expect(PostgresPlan.sortedColumn(in: "o.created_at") == "created_at")
+        #expect(PostgresPlan.sortedColumn(in: #""My o"."Made ""at""" DESC"#) == #"Made "at""#)
+        for key in [
+            "o.at NULLS FIRST", "o.at DESC NULLS LAST", #"o.name COLLATE "C""#, "o.at USING ~<~", "((o.at + 1))", "lower(o.name)", "(o.place).x",
+            "created_at", "(count(*)) DESC",
+        ] { #expect(PostgresPlan.sortedColumn(in: key) == nil, "\(key)") }
+    }
+
+    @Test func anIndexIsAdvisedForTheFirstRowsInAnOrder() async throws {
+        try await looking(in: "plan_first", ofDatabase: "plan_first", """
+            create table big (id int primary key, made int, name text, own text collate "C", place point, body text);
+            insert into big select n, (n * 7919) % 100003, 'n' || n, n, point(n, n), repeat(md5(n::text), 10) from generate_series(1, 60000) n;
+            create table small as select id, made from big limit 5000;
+            create table parts (id int, made int) partition by range (id);
+            create table parts_1 partition of parts for values from (0) to (100000);
+            insert into parts select id, made from big;
+            create view collated as select id, name collate "C" as name from big;
+            create view renamed as select * from big b(id, name, made);
+            create view plain as select * from big;
+            create view short as select * from big b;
+            create view own_name as select * from big as big(id, name, made);
+            create view nested as select * from own_name;
+            create function renaming() returns setof int stable language sql as 'select b.name from big b(id, name, made) order by b.made limit 20';
+            create function atomic() returns setof int stable language sql begin atomic select b.name from big b(id, name, made) order by b.made limit 20; end;
+            analyze big; analyze small; analyze parts;
+            alter database plan_first set max_parallel_workers_per_gather = 0;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            let first = "select * from big order by made desc limit 20"
+            let plan = try await looker.plan(first, values: [])
+            let found = await looker.advice(on: plan)
+            #expect(found.values.map(\.sql) == ["CREATE INDEX CONCURRENTLY ON plan_first.big (made);"])
+            #expect(found.keys.map { all(plan.steps)[$0].name } == ["Sort"])
+            #expect(found.values.first?.reason.contains("60,000") == true)
+            for sql in [
+                "select * from big order by made limit 20 offset 100", "select * from big order by made fetch first 5 rows with ties",
+                "select b.made as m from big b order by m limit 20", "select * from big order by name limit 20",
+                "select *, (select s.made from small s where s.id = b.id) as other from big b order by made limit 3",
+                "select * from big order by made limit 20 for update",
+                "select * from small s, lateral (select * from big order by made limit 3) b",
+                // The limit has the cost of what runs once.
+                "select *, (select count(*) from small) from big order by made limit 20",
+                "with x as materialized (select * from small) select *, (select count(*) from x) from big order by made limit 20",
+                "select *, exists (select 1 from small where made > 7) from big order by made limit 20",
+                "select * from plain order by made limit 20", "select * from short order by made limit 20",
+                "insert into big (id, made) select id + 100000, made from big order by made limit 20",
+            ] { #expect(try await advice(sql).count == 1, "\(sql)") }
+            for sql in [
+                // Not the order that an index has.
+                "select * from big order by made nulls first limit 20", "select * from big order by made desc nulls last limit 20",
+                "select * from big order by made + 1 limit 20", "select * from big order by made, name limit 20",
+                // Another collation than the column's, shown in the plan or not.
+                #"select * from big order by name collate "C" limit 20"#, "select * from collated order by name limit 20",
+                #"select * from big order by own collate "default" limit 20"#,
+                // Too much of the table, or not known how much.
+                "select * from big order by made", "select * from big order by made limit 3000",
+                "select * from big order by made limit 20 offset 3000", "select * from big order by made limit $1",
+                // The same, with a subquery that costs more than those rows, or that is charged for one row only.
+                "select *, (select count(*) from small) from big order by made limit 20 offset 3000",
+                "select *, exists (select 1 from small where made > 7) from big order by made limit 3000",
+                "select *, exists (select 1 from small where made > 7) from big order by made limit 20 offset 3000",
+                "select * from big order by made limit (select count(*) from small)",
+                // `made` is another column of the table here.
+                "select * from big b(id, name, made) order by b.made limit 20", #"select * from big as "B" /* x */ (id, name, made) order by made limit 20"#,
+                "select * from renamed order by made limit 20", "select * from big b(id, name, made) where name = 7",
+                "select * from own_name order by made limit 20", "select * from nested order by made limit 20",
+                "select * from own_name where name = 7", "select * from nested where name = 7", "select * from renaming()", "select * from atomic()",
+                // Rows that are left out, or more than one table.
+                "select * from big where id % 2 = 0 order by made limit 20", "select distinct made from big order by made limit 20",
+                "select made, count(*) from big group by made order by made limit 20",
+                "select b.* from big b join small s on s.id = b.id order by b.made limit 20",
+                "select * from big order by id limit 20", "select * from small order by made limit 20",
+                "select * from big order by body limit 20", "select * from parts order by made limit 20",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What it says works, from either end.
+            _ = try await writer.run(try #require(found.values.first?.sql), rowLimit: 1)
+            for sql in [first, "select * from big order by made limit 20"] {
+                let plan = try await looker.plan(sql, values: [])
+                #expect(all(plan.steps).contains { $0.index == "big_made_idx" } && !all(plan.steps).contains { $0.role == .sort })
+                #expect(await looker.advice(on: plan).isEmpty)
+            }
+            // An index that starts with the column is for the user to look at.
+            #expect(try await advice("select * from big order by made nulls first limit 20").isEmpty)
+        }
+    }
+
+    @Test func aParallelSortGetsTheAdviceOfAPlainOne() async throws {
+        try await looking(in: "plan_sorts", ofDatabase: "plan_sorts", """
+            create table big (id int, made int);
+            insert into big select n, (n * 7919) % 100003 from generate_series(1, 200000) n;
+            analyze big;
+            alter database plan_sorts set min_parallel_table_scan_size = 0;
+            alter database plan_sorts set parallel_setup_cost = 0;
+            """) { (_, looker) async throws in
+            let plan = try await looker.plan("select * from big order by made limit 20", values: [])
+            let steps = all(plan.steps)
+            #expect(steps.contains { $0.name == "Gather Merge" } && steps.contains { $0.name == "Seq Scan" && $0.isPerProcess })
+            #expect(try #require(steps.first { $0.role == .sort }?.firstRows).share < 0.001)
+            #expect(await looker.advice(on: plan).count == 1)
+        }
+        // The other way: one process sorts what the others read.
+        let gathered = try steps("""
+            {"Node Type": "Limit", "Startup Cost": 300, "Total Cost": 300.5, "Plan Rows": 20, "Plan Width": 8, "Plans": [
+              {"Node Type": "Sort", "Parent Relationship": "Outer", "Startup Cost": 300, "Total Cost": 800, "Plan Rows": 20000, "Plan Width": 8,
+               "Sort Key": ["big.made DESC"], "Plans": [
+                {"Node Type": "Gather", "Parent Relationship": "Outer", "Startup Cost": 0, "Total Cost": 200, "Plan Rows": 20000, "Plan Width": 8,
+                 "Workers Planned": 2, "Plans": [
+                  {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Parallel Aware": true, "Relation Name": "big", "Schema": "public",
+                   "Alias": "big", "Startup Cost": 0, "Total Cost": 200, "Plan Rows": 8333, "Plan Width": 8}]}]}]}
+            """)
+        #expect(gathered.first { $0.role == .sort }?.firstRows == .init(column: "made", share: 0.001))
+    }
+
     @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
         try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
             create table big (id int, low int);
@@ -3477,7 +3601,7 @@ struct PostgresPlanTests {
             """) { (_, looker) async throws in
             let plan = try await looker.plan("select count(*) from big where low = 7", values: [])
             let scan = try #require(all(plan.steps).first { $0.table == "big" })
-            #expect(scan.isPerProcess && abs((scan.condition?.rowsKept ?? 0) - 9091) < 1000)
+            #expect(scan.isPerProcess && abs((scan.conditions.first?.rowsKept ?? 0) - 9091) < 1000)
             #expect(await looker.advice(on: plan).count == 1)
         }
     }
@@ -3504,6 +3628,10 @@ struct PostgresPlanTests {
                 #"select * from "Big" where kind = 1"#, #"select * from "Big" where customer + 0 = 7"#, "select * from parts where customer = 7",
                 #"select * from "Big" where id = 7"#, #"select * from "Big" where customer::text = '7'"#,
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // The columns of an `INSERT` are no alias's.
+            for target in [#""Big""#, #"plan_advice . "Big""#] {
+                #expect(try await advice(#"insert into \#(target) (id, customer) select id + 100000, kind from "Big" where customer = 7"#).count == 1)
+            }
             // What a parameter's range covers, and what is in a column not looked at yet, are guesses.
             #expect(try await advice(#"select * from "Big" where customer = $1"#).count == 1)
             #expect(try await advice(#"select * from "Big" where customer >= $1 and customer < $2"#).isEmpty)
@@ -3523,6 +3651,84 @@ struct PostgresPlanTests {
             let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])
             #expect(all(plan.steps).contains { $0.index == "Big_customer_idx" })
             #expect(await looker.advice(on: plan).isEmpty)
+        }
+    }
+
+    @Test func eachOfSeveralConditionsIsUnderstood() {
+        func columns(_ filter: String) -> [String]? { PostgresPlan.comparisons(in: filter)?.map { "\($0.column) \($0.as)\($0.isRange ? " range" : "")" } }
+        #expect(columns("((o.customer_id = 7) AND ((o.status)::text = 'a) AND (b'::text) AND (o.at >= '2026-01-01'::date))")
+            == ["customer_id itself", "status text", "at itself range"])
+        #expect(columns("((o.a = $1) AND (o.b = $2))") == ["a itself", "b itself"])
+        for other in [
+            "((o.a = 1) OR (o.b = 2))", "((o.a = 1) AND ((o.b = 2) OR (o.c = 3)))", "((o.a = 1) AND (o.b > $1))", "((o.a = 1) AND o.flag)",
+            "((o.a = 1) AND (o.b = o.c))", "((o.a = 1) AND (o.b <> 2))",
+        ] { #expect(columns(other) == nil, "\(other)") }
+    }
+
+    @Test func ofSeveralColumnsTheOneWithFewRowsForAnyValueGetsAdvice() async throws {
+        try await looking(in: "plan_several", ofDatabase: "plan_several", """
+            create table big (id int, customer int, shop int, kind int, skewed int, status varchar(10), code varchar(10), at date, doc jsonb, fresh int, flag boolean);
+            insert into big select n, n % 5000, n % 100, n % 3, case when n % 2 = 0 then 0 else n end, 's' || n % 4, 'c' || n,
+                '2026-01-01'::date + n % 300, '{}', null, n % 2 = 0 from generate_series(1, 60000) n;
+            analyze big;
+            create view big_view as select id, customer, kind, code collate "C" as code, status from big;
+            create extension citext;
+            """) { (writer, looker) async throws in
+            func advice(_ condition: String, from table: String = "big") async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan("select * from \(table) where \(condition)", values: [])).values)
+            }
+            func column(_ condition: String, from table: String = "big") async throws -> String? {
+                try await advice(condition, from: table).first?.sql?.firstMatch(of: /\((\w+)\);$/).map { String($0.1) }
+            }
+            let found = try await advice("customer = 7 and status = 's3'")
+            #expect(found.map(\.sql) == ["CREATE INDEX CONCURRENTLY ON plan_several.big (customer);"])
+            #expect(found.first?.reason.contains("no value of customer is in more than about") == true)
+            for (condition, expected) in [
+                ("status = 's3' and customer = 7", "customer"), ("shop = 7 and customer = 7", "customer"), ("shop = 7 and kind = 1", "shop"),
+                ("customer = $1 and status = $2", "customer"), ("code = 'c7' and kind = 1", "code"), ("kind = 1 and at = '2026-02-01'", "at"),
+                ("customer = 7 and at >= '2026-02-01'", "customer"), ("customer = 7 and customer > 5 and kind = 1", "customer"),
+                ("id = 7 and kind = 1", "id"),
+                // Here the other column is the worse one, by what the plan keeps.
+                ("skewed = 0 and shop = 7", "shop"), ("shop = 7 and at >= '2026-02-01'", "shop"), ("shop = 7 and kind = 1 and at >= '2026-02-01'", "shop"),
+            ] { #expect(try await column(condition) == expected, "\(condition)") }
+            for condition in [
+                "status = 's3' and kind = 1", "skewed = 7 and kind = 1", "customer = 7 or kind = 1", "customer = 7 and (kind = 1 or shop = 7)",
+                "customer > 4990 and kind = 1", "customer = 7 and id > $1", "customer = 7 and kind <> 1", "customer = 7 and kind = 1 limit 1",
+                "code = 'c7' collate \"C\" and kind = 1", "customer = 7 and flag", "fresh = 1 and kind = 1",
+                // The other one is better for this value, and an index on it is not advised.
+                "skewed = 7 and shop = 7", "skewed = $1 and shop = $2", "shop = 7 and at >= '2026-10-27'", "shop = 7 and id > 59990",
+                "doc = '[]' and shop = 7",
+            ] { #expect(try await column(condition) == nil, "\(condition)") }
+            // A collation that the plan may not show rules out a text, and what is worse than it.
+            #expect(try await column("code = 'c7' and kind = 1", from: "big_view") == nil)
+            #expect(try await column("code = 'c7' and customer = 7", from: "big_view") == nil)
+            #expect(try await column("status = 's3' and customer = 7", from: "big_view") == "customer")
+            #expect(try await column("code = 'c7' and customer = 7") == "code")
+
+            // One that cannot be judged may be the better one, so a lesser one is not advised in its place.
+            _ = try await writer.run("""
+                create domain word as varchar(20);
+                create table odd (email citext, tags int[], word word, long text, shop int, customer int);
+                insert into odd select 'u' || n, array[n], 'w' || n, repeat(md5(n::text), 10), n % 50, n % 5000 from generate_series(1, 60000) n;
+                analyze odd;
+                """, rowLimit: 1)
+            for condition in ["email = 'u7'", "tags = '{7}'", "word = 'w7'", "long = 'x'"] {
+                #expect(try await column("\(condition) and shop = 7", from: "odd") == nil, "\(condition)")
+            }
+            // An index on the column does not serve this.
+            #expect(try await column("customer::text = '7' and shop = 7", from: "odd") == "shop")
+
+            // Not looked at yet.
+            _ = try await writer.run("alter table big add later int default 1", rowLimit: 1)
+            #expect(try await column("later = 1 and kind = 1") == nil)
+            #expect(try await column("later = 1 and customer = 7") == nil)
+            #expect(try await column("later >= 1 and customer = 7") == nil)
+            _ = try await writer.run(try #require(found.first?.sql), rowLimit: 1)
+            let plan = try await looker.plan("select * from big where customer = 7 and status = 's3'", values: [])
+            #expect(all(plan.steps).contains { $0.index == "big_customer_idx" })
+            // A lesser column gets none beside it, even where the server passes the index over.
+            _ = try await writer.run("update pg_index set indisvalid = false where indexrelid = 'big_customer_idx'::regclass", rowLimit: 1)
+            #expect(try await column("customer = 7 and shop = 7") == nil)
         }
     }
 

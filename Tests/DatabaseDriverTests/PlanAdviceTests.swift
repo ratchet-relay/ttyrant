@@ -5,7 +5,7 @@ import Testing
     private typealias Condition = QueryPlan.Step.Condition
 
     private func scan(_ cost: Double, _ condition: Condition?, index: String? = nil) -> QueryPlan.Step {
-        .init(.scan, name: "Seq Scan", table: "orders", index: index, ownCost: cost, condition: condition)
+        .init(.scan, name: "Seq Scan", table: "orders", index: index, ownCost: cost, conditions: condition.map { [$0] } ?? [])
     }
 
     private let few = Condition(column: "customer_id", rowsKept: 10)
@@ -19,6 +19,19 @@ import Testing
         #expect(places([scan(0, few)]).isEmpty)
     }
 
+    @Test func onlyACostlySortForFewOfItsRowsIsOne() {
+        func places(share: Double = 0.001, sort: Double = 30, scan cost: Double = 60, other: Double = 10, index: String? = nil) -> [Int] {
+            let gather = QueryPlan.Step(.other, name: "Gather", steps: [scan(cost, nil, index: index)])
+            let sorted = QueryPlan.Step(.sort, name: "Sort", ownCost: sort, firstRows: .init(column: "created_at", share: share), steps: [gather])
+            return PlanAdvice.sorts(in: QueryPlan(steps: [.init(.other, name: "Limit", ownCost: other, steps: [sorted])])).map(\.place)
+        }
+        #expect(places() == [1] && places(share: 0.01) == [1])
+        #expect(places(share: 0.011).isEmpty)
+        #expect(places(index: "orders_pkey").isEmpty)
+        // Neither of the two is enough by itself.
+        #expect(places(sort: 10, scan: 10, other: 80) == [1] && places(sort: 5, scan: 5, other: 90).isEmpty)
+    }
+
     @Test func anIndexIsForFewRowsOfALargeTable() {
         func keepsFew(_ kept: Double, isRange: Bool = false, isGuess: Bool = false) -> Bool {
             PlanAdvice.keepsFew(.init(column: "a", rowsKept: kept, isRange: isRange), rows: 1_000_000, isGuess: isGuess)
@@ -27,12 +40,12 @@ import Testing
         #expect(!keepsFew(60_000))
         // A guess is of no use for a range, however few rows it says.
         #expect(keepsFew(100_000, isGuess: true) && !keepsFew(10, isRange: true, isGuess: true))
-        #expect(PlanAdvice.lacksIndex(few, rows: 10_000, indexes: []) && !PlanAdvice.lacksIndex(few, rows: 9_999, indexes: []))
+        #expect(PlanAdvice.lacksIndex(on: "a", rows: 10_000, indexes: []) && !PlanAdvice.lacksIndex(on: "a", rows: 9_999, indexes: []))
     }
 
     @Test func anIndexThatStartsWithTheColumnIsEnough() {
         func isWorth(_ parts: [TableDescription.Index.Part], isInUse: Bool = true) -> Bool {
-            PlanAdvice.lacksIndex(few, rows: 1_000_000, indexes: [.init(name: "i", parts: parts, method: "btree", isInUse: isInUse)])
+            PlanAdvice.lacksIndex(on: "customer_id", rows: 1_000_000, indexes: [.init(name: "i", parts: parts, method: "btree", isInUse: isInUse)])
         }
         #expect(!isWorth([.init(.column("customer_id")), .init(.column("id"))]))
         #expect(!isWorth([.init(.column("customer_id"))], isInUse: false))
@@ -109,8 +122,34 @@ import Testing
     }
 
     @Test func aGuessIsSaidToBeOne() {
-        let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, isGuess: true)
+        let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, index: .init(sql: "", isGuess: true))
         #expect(guess.contains("only guesses") && !guess.contains("100"))
-        #expect(!PlanAdvice.reason(scan(1, few), few, rows: 1_000_000, isGuess: false).contains("guess"))
+        #expect(!PlanAdvice.reason(scan(1, few), few, rows: 1_000_000, index: .init(sql: "")).contains("guess"))
+    }
+
+    @Test func ofSeveralColumnsTheOneWithTheFewestRowsForAnyValueIsBest() {
+        func best(_ most: [Double?], usual: [Double?] = [], range: Int? = nil, kept: Double = 0) -> String? {
+            PlanAdvice.best(of: most.enumerated().map {
+                (Condition(column: "c\($0)", rowsKept: 1, isRange: $0 == range),
+                 .init(sql: "", mostInOneValue: $1, usualInOneValue: usual.isEmpty ? nil : usual[$0]))
+            }, kept: kept)?.condition.column
+        }
+        #expect(best([0.04, 0.001, 0.002]) == "c1")
+        #expect(best([0.3, 0.05]) == "c1")
+        #expect(best([0.3, 0.051]) == nil && best([]) == nil)
+        // The one that nothing is known of may be the best.
+        #expect(best([0.001, nil]) == nil)
+        // One with a single common value may be far better for the others, unless the plan keeps too much for that.
+        #expect(best([0.1, 0.04], usual: [0.000005, 0.04], kept: 0.000005) == nil)
+        #expect(best([0.1, 0.04], usual: [0.000005, 0.04], kept: 0.004) == "c1")
+        #expect(best([0.9, 0.001], usual: [0.03, 0.001]) == "c1")
+        // So may a range. What a third column keeps is not taken for the range's.
+        #expect(best([0.04, 0.1], range: 1, kept: 0.0001) == nil && best([0.04, 0.1], range: 1, kept: 0.02) == "c0")
+        #expect(best([0.04, 0.1, 0.25], range: 1, kept: 0.0012) == "c0" && best([0.04, 0.001], range: 1, kept: 0.02) == "c0")
+        #expect(best([0.3, 0.001], range: 1, kept: 0.02) == nil)
+        var several = scan(1, few)
+        several.conditions.append(.init(column: "status", rowsKept: 10))
+        let reason = PlanAdvice.reason(several, few, rows: 1_000_000, index: .init(sql: "", mostInOneValue: 0.0002))
+        #expect(reason.contains("no value of customer_id is in more than about 200. An index on customer_id may help"))
     }
 }

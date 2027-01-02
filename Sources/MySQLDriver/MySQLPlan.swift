@@ -382,7 +382,7 @@ enum MySQLPlan {
         func checked(_ step: QueryPlan.Step, _ whole: Whole, isForAllRows: Bool = false) -> QueryPlan.Step {
             var step = step
             let isReadWhole = whole != .none
-            if stop == .atAMatch || (stop == .atALimit && !isReadWhole) { step.condition = nil }
+            if stop == .atAMatch || (stop == .atALimit && !isReadWhole) { step.conditions = [] }
             if stop == .atAMatch || (stop == .atALimit && !isForAllRows) { step.testedCount = nil }
             func uses(_ label: String) -> Bool { step.details.contains { $0.label == label && $0.value == "yes" } }
             // Without a temporary table it sorts the first table of a join, and then joins the others row by row.
@@ -723,7 +723,7 @@ enum MySQLPlan {
                 rowCount: examined.map { $0 * (node["filtered"]?.double ?? 100) / 100 },
                 timesRun: around.timesRun, ownCost: around.inAll(MySQLPlan.ownCost(of: node)),
                 totalRows: around.inAll(node["rows_produced_per_join"]?.double),
-                details: details, condition: access == "ALL" && table != nil ? condition(node, examined) : nil,
+                details: details, conditions: access == "ALL" && table != nil ? [condition(node, examined)].compactMap { $0 } : [],
                 steps: children(of: node, around).all)
         }
 
