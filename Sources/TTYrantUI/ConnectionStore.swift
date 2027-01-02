@@ -15,6 +15,11 @@ protocol SavedConnectionUser: AnyObject {
     /// ends once it is closed; nil when it had none.
     @discardableResult
     func letGoOfConnection() -> Task<Void, Never>?
+    /// Stops the advice on a plan that was made there, which has a connection
+    /// of its own and goes on when the tab moves. A nil database is any. What
+    /// is returned ends once that is closed; nil when there is none.
+    @discardableResult
+    func stopAdvice(on connection: String, database: String?) -> Task<Void, Never>?
 }
 
 /// Where secrets are kept, by account name. The app uses the Keychain;
@@ -580,8 +585,8 @@ final class ConnectionStore {
         do {
             try await changeDatabases(id, sql: sql, dropped: name, willSend: willSend) { _ in
                 let closing = dropUsers(id, database: name)
-                hasLetGo = !closing.isEmpty
-                for task in closing { await task.value }
+                hasLetGo = !closing.sessions.isEmpty
+                for task in closing.sessions + closing.advice { await task.value }
             }
         } catch var error as DatabaseError where hasLetGo && error.kind != .canceled {
             error.message += "\nThe query tabs on “\(name)” were disconnected."
@@ -1060,12 +1065,14 @@ final class ConnectionStore {
         if live[id]?.isEmpty == true { live[id] = nil }
     }
 
-    /// Returns the closing of each connection there was.
+    /// Returns the closing of each connection there was: the tabs' own, and those for advice, also of tabs that are elsewhere now.
     @discardableResult
-    private func dropUsers(_ id: String, database: String?) -> [Task<Void, Never>] {
-        var closing: [Task<Void, Never>] = []
-        for case let user as SavedConnectionUser in users.allObjects where user.savedConnectionID == id {
-            if database == nil || user.connectedDatabase == database, let task = user.letGoOfConnection() { closing.append(task) }
+    private func dropUsers(_ id: String, database: String?) -> (sessions: [Task<Void, Never>], advice: [Task<Void, Never>]) {
+        var closing: (sessions: [Task<Void, Never>], advice: [Task<Void, Never>]) = ([], [])
+        for case let user as SavedConnectionUser in users.allObjects {
+            if let task = user.stopAdvice(on: id, database: database) { closing.advice.append(task) }
+            guard user.savedConnectionID == id, database == nil || user.connectedDatabase == database else { continue }
+            if let task = user.letGoOfConnection() { closing.sessions.append(task) }
         }
         return closing
     }

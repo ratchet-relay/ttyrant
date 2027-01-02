@@ -260,6 +260,8 @@ final class QueryPane: NSObject, Pane {
     private var isPlanning = false
     /// Works out the advice on the plan that shows.
     private(set) var advising: Task<Void, Never>?
+    /// What the advice's own connection is to, as the tab may have moved since.
+    private var advisedPlace: (connection: String?, database: String?)?
     /// Another number each time the advice being worked out is no longer wanted.
     private var adviceRound = 0
     private var resultsTable: StackedView?
@@ -561,6 +563,7 @@ final class QueryPane: NSObject, Pane {
         checkingPlace?.cancel()
         connection?.cancel()
         dropConnection()
+        stopAdvising()
     }
 
     /// Closes the connection, if there is one, and tells the store. What is
@@ -578,15 +581,10 @@ final class QueryPane: NSObject, Pane {
         isInTransaction = false
         keptOpen = nil
         whyNotConnected = "Not connected"
-        // It has a connection of its own to the same database.
-        let advising = stopAdvising()
-        guard let old = connection else { return advising }
+        guard let old = connection else { return nil }
         connection = nil
         connectedTo = nil
-        return Task {
-            await old.close()
-            await advising?.value
-        }
+        return Task { await old.close() }
     }
 
     /// After a run, or a connect: the connection closes once it has been
@@ -836,6 +834,7 @@ final class QueryPane: NSObject, Pane {
             waiting = nil
             show(plan)
             settingsOfPlan = place
+            advisedPlace = (target.connection, opened.database)
             // Apart from the plan, which shows at once and stays if this is stopped.
             advising = Task { [weak self, adviceRound] in
                 let advice = await opened.advice(on: plan)
@@ -917,6 +916,7 @@ final class QueryPane: NSObject, Pane {
     private func stopAdvising() -> Task<Void, Never>? {
         guard let advising else { return nil }
         self.advising = nil
+        advisedPlace = nil
         adviceRound += 1
         Task.detached { advising.cancel() }
         return advising
@@ -4069,12 +4069,18 @@ extension QueryPane: SavedConnectionUser {
         if isReading { stopReading(isClosing: true) }
         guard connection != nil else {
             if isConnecting { stopConnecting() }
-            return stopAdvising()
+            return nil
         }
         connection?.cancel()
         running?.cancel()
         let closing = dropConnection()
         whyNotConnected = "Disconnected from the Connections panel; the next run connects again"
         return closing
+    }
+
+    @discardableResult
+    func stopAdvice(on connection: String, database: String?) -> Task<Void, Never>? {
+        guard let advisedPlace, advisedPlace.connection == connection, database == nil || advisedPlace.database == database else { return nil }
+        return stopAdvising()
     }
 }

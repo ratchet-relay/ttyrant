@@ -559,18 +559,30 @@ enum PostgresPlan {
             // Whether a step takes all its rows before it gives any.
             var isTakenWhole = false
             while let above = node.parent {
+                // A `WITH` query is read as what takes its rows asks for them, and is charged whole too. One that writes always runs to its end.
+                if node.isWithQuery, !isTakenWhole { return node.type == "ModifyTable" || node.isWithQueryReadToItsEnd }
                 // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
-                if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
-                // A `WITH` query is read as what takes its rows asks for them, and is charged whole too.
-                if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return false }
+                if !node.isWithQuery, ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
-                if node.relationship == "Outer", above.type == "Sort" || isGrouping { isTakenWhole = true }
+                if node.relationship == "Outer", ["Sort", "Hash"].contains(above.type) || isGrouping { isTakenWhole = true }
                 let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
                 if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
                 node = above
             }
             return true
         }
+        private var isWithQuery: Bool { relationship == "InitPlan" && subplanName.hasPrefix("CTE ") }
+        /// Whether any step that reads this `WITH` query does so to its end. Kept, as each such query can read the one before it twice.
+        private lazy var isWithQueryReadToItsEnd: Bool = {
+            let name = String(subplanName.dropFirst("CTE ".count))
+            func isRead(in node: Node) -> Bool {
+                // Inside a query with another of that name, the name is that one's.
+                if node.children.contains(where: { $0 !== self && $0.isWithQuery && $0.subplanName == subplanName }) { return false }
+                if node.type == "CTE Scan", node.json["CTE Name"] as? String == name, node.isReadToItsEnd { return true }
+                return node.children.contains { $0 !== self && isRead(in: $0) }
+            }
+            return parent.map(isRead) ?? false
+        }()
         /// Whether the processes that run it divide its rows. Without that, each reads them all.
         var isParallel: Bool { isPerProcess && (json["Parallel Aware"] as? Bool) == true }
         /// What the planner divides the rows of a parallel step by. The

@@ -3037,6 +3037,59 @@ struct PostgresPlanTests {
         }
     }
 
+    /// What reads it may be read by something else in turn, and one of its readers is enough.
+    @Test func aScanInAWithQueryGetsAdviceWhereItRunsToItsEnd() async throws {
+        try await looking(in: "plan_with", ofDatabase: "plan_with", """
+            create table big (id int, kind int); create table small (id int);
+            insert into big select n, n % 25 from generate_series(1, 100000) n;
+            insert into small select generate_series(1, 1000);
+            analyze big; analyze small;
+            """) { (_, looker) async throws in
+            func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
+            let x = "with x as materialized (select * from big where kind = 3)"
+            for sql in [
+                "\(x) select count(*) from x a join x b using (id)", "\(x) select * from x", "\(x) select * from x order by id limit 10",
+                "\(x) select (select count(*) from x), exists (select 1 from x)",
+                "\(x), y as materialized (select * from x where id > 5) select count(*) from y",
+                "with x as materialized (select from big where kind = 3) select count(*) from x",
+                "with gone as (delete from big where kind = 3) select 1",
+                "with gone as (delete from big where kind = 3 returning id) select * from gone limit 1",
+                "with moved as (update big set id = 0 where kind = 3 returning id) select exists (select 1 from moved)",
+                "with x as materialized (select s.id from small s join big b on b.id = s.id where b.kind = 3) select count(*) from x",
+            ] { #expect(try await count(sql) == 1, "\(sql)") }
+            for sql in [
+                "\(x), y as materialized (select * from x where id > 5) select * from y limit 1",
+                "\(x) select * from (select * from x limit 1) a, (select * from x limit 2) b",
+                // The name is another query's where it is read to its end.
+                "\(x) select (select id from x limit 1), (with x as materialized (select * from small) select count(*) from x)",
+            ] { #expect(try await count(sql) == 0, "\(sql)") }
+        }
+    }
+
+    /// A hash takes all rows of its side before the join gives one; the other side stops with the join.
+    @Test func theHashedSideOfAJoinInAWithQueryIsReadToItsEnd() throws {
+        func scan(under side: String) throws -> QueryPlan.Step.Condition? {
+            let scan = """
+                {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Relation Name": "big", "Startup Cost": 0, "Total Cost": 100,
+                 "Plan Rows": 100, "Plan Width": 4, "Filter": "(big.kind = 3)"}
+                """
+            let other = scan.replacingOccurrences(of: "big", with: "small").replacingOccurrences(of: #""Filter": "(small.kind = 3)""#, with: #""Alias": "s""#)
+            let (outer, hashed) = side == "hash" ? (other, scan) : (scan, other)
+            let all = try steps("""
+                {"Node Type": "Limit", "Startup Cost": 210, "Total Cost": 211, "Plan Rows": 1, "Plan Width": 4, "Plans": [
+                  {"Node Type": "Hash Join", "Parent Relationship": "InitPlan", "Subplan Name": "CTE x", "Startup Cost": 100, "Total Cost": 210,
+                   "Plan Rows": 100, "Plan Width": 4, "Plans": [\(outer),
+                    {"Node Type": "Hash", "Parent Relationship": "Inner", "Startup Cost": 100, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4,
+                     "Plans": [\(hashed)]}]},
+                  {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", "Startup Cost": 0, "Total Cost": 100,
+                   "Plan Rows": 100, "Plan Width": 4}]}
+                """)
+            return try #require(all.first { $0.table == "big" }).condition
+        }
+        #expect(try scan(under: "hash") != nil)
+        #expect(try scan(under: "join") == nil)
+    }
+
     @Test func anIndexIsOnlyForValuesThatFit() async throws {
         try await looking(in: "plan_fits", ofDatabase: "plan_fits", """
             create table big (id int, doc jsonb, body text, name text, code varchar(20), wide varchar(2000));
