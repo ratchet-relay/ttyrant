@@ -8,8 +8,8 @@ public enum IssueForm {
     /// The bug report, with what the app knows filled in. The names of the fields are their ids
     /// in `.github/ISSUE_TEMPLATE/bug_report.yml`, and the chip is one of its options.
     ///
-    /// The version is left out for a build that is not a release, which has none or 0.0.0: the
-    /// form then asks for it, and takes a commit.
+    /// The version is left out for a build that is not a release, which has none, 0.0.0 or the
+    /// X.Y.999 of `Tools/install.sh`: the form then asks for it, and takes a commit.
     public static func bugReport(version: String?, macOS: OperatingSystemVersion, isAppleSilicon: Bool) -> URL {
         var system = "macOS \(macOS.majorVersion).\(macOS.minorVersion)"
         if macOS.patchVersion > 0 { system += ".\(macOS.patchVersion)" }
@@ -17,7 +17,7 @@ public enum IssueForm {
             URLQueryItem(name: "macos", value: system),
             URLQueryItem(name: "chip", value: isAppleSilicon ? "Apple silicon" : "Intel"),
         ]
-        if let version, version != "0.0.0" { fields.insert(URLQueryItem(name: "version", value: version), at: 0) }
+        if let version, version != "0.0.0", !version.hasSuffix(".999") { fields.insert(URLQueryItem(name: "version", value: version), at: 0) }
         return url(template: "bug_report.yml", fields)
     }
 

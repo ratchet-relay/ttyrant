@@ -28,7 +28,7 @@ struct IssueFormTests {
         #expect(try query(report(version: "0.6.1", patch: 1))["macos"] == "macOS 26.2.1")
     }
 
-    @Test(arguments: [nil, "0.0.0"]) func buildThatIsNotAReleaseLeavesTheVersionToThePerson(version: String?) throws {
+    @Test(arguments: [nil, "0.0.0", "0.6.999"]) func buildThatIsNotAReleaseLeavesTheVersionToThePerson(version: String?) throws {
         #expect(try query(report(version: version))["version"] == nil)
     }
 
