@@ -76,6 +76,8 @@ final class DockAreaView: NSView {
     let usageRing = UsageRing()
     /// Called with a panel's id when its button or tab is clicked.
     var onToggle: ((String) -> Void)?
+    /// Called with the panel the bottom dock shows when its hide button is clicked.
+    var onHide: ((String) -> Void)?
     /// Called with a panel dragged to a place, and its index there among the
     /// place's other panels.
     var onMove: ((String, DockPlace, Int) -> Void)?
@@ -178,7 +180,7 @@ final class DockAreaView: NSView {
         }
         bottomTabs.onHide = { [weak self] in
             guard let self, let shown = docks[.bottom]?[.upper].shown else { return }
-            onToggle?(shown)
+            onHide?(shown)
         }
         for divider in [leftDivider, rightDivider, bottomDivider, leftShareDivider, rightShareDivider] {
             divider.isHidden = true
@@ -813,13 +815,32 @@ private final class DockTabBar: NSView {
 
     override func layout() {
         super.layout()
+        hide.frame = NSRect(x: bounds.width - 28, y: 2, width: 24, height: bounds.height - 4)
         var x: CGFloat = 6
-        for tab in tabs {
-            let width = tab.fittingWidth
+        let room = hide.frame.minX - x - 2 * CGFloat(tabs.count)
+        for (tab, width) in zip(tabs, widths(in: max(0, room))) {
             tab.frame = NSRect(x: x, y: 3, width: width, height: bounds.height - 6)
             x += width + 2
         }
-        hide.frame = NSRect(x: bounds.width - 28, y: 2, width: 24, height: bounds.height - 4)
+    }
+
+    /// The tabs' widths, `room` at most in all. Where they do not fit, the
+    /// selected one keeps its width and the widest of the others give way.
+    private func widths(in room: CGFloat) -> [CGFloat] {
+        var widths = tabs.map(\.fittingWidth)
+        guard widths.reduce(0, +) > room else { return widths }
+        var left = room
+        if let selected = tabs.firstIndex(where: \.isSelected) {
+            widths[selected] = min(widths[selected], room)
+            left -= widths[selected]
+        }
+        // From the narrowest up, each takes no more than an even share of what is left.
+        let others = tabs.indices.filter { !tabs[$0].isSelected }.sorted { widths[$0] < widths[$1] }
+        for (taken, index) in others.enumerated() {
+            widths[index] = min(widths[index], (left / CGFloat(others.count - taken)).rounded(.down))
+            left -= widths[index]
+        }
+        return widths
     }
 }
 
@@ -835,6 +856,8 @@ private final class DockTab: NSView {
         didSet { if isHovered != oldValue { refresh() } }
     }
     private let label: NSTextField
+    /// What the whole title takes.
+    private var labelWidth: CGFloat = 0
 
     init(id: String, title: String) {
         self.id = id
@@ -844,6 +867,7 @@ private final class DockTab: NSView {
         layer?.cornerRadius = 6
         layer?.cornerCurve = .continuous
         label.font = .systemFont(ofSize: 12)
+        labelWidth = ceil(label.intrinsicContentSize.width) + 2
         addSubview(label)
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
@@ -854,7 +878,6 @@ private final class DockTab: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private var labelWidth: CGFloat { ceil(label.intrinsicContentSize.width) + 2 }
     var fittingWidth: CGFloat { labelWidth + 20 }
 
     func refresh() {
@@ -868,9 +891,15 @@ private final class DockTab: NSView {
 
     override func layout() {
         super.layout()
-        let size = label.intrinsicContentSize
+        let height = label.intrinsicContentSize.height
+        // A tab short of room gives up its margins before its title.
+        let margin = max(0, min(10, (bounds.width - labelWidth) / 2)).rounded(.down)
         label.frame = NSRect(
-            x: 10, y: ((bounds.height - size.height) / 2).rounded(), width: labelWidth, height: size.height)
+            x: margin, y: ((bounds.height - height) / 2).rounded(), width: min(labelWidth, bounds.width), height: height)
+        let isCut = bounds.width < labelWidth
+        // Only then: a label that may truncate does so a little before it has to.
+        label.lineBreakMode = isCut ? .byTruncatingTail : .byClipping
+        toolTip = isCut ? label.stringValue : nil
     }
 
     override func updateTrackingAreas() {

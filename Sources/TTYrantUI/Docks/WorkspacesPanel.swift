@@ -47,6 +47,9 @@ final class WorkspacesPanelModel {
     /// The workspace whose title is being typed, if any.
     var editing: WorkspaceID?
     var font = NSFont.systemFont(ofSize: 13)
+    /// Whether the panel is in the bottom dock, where its tab has its title and
+    /// the button that hides it.
+    var hasTab = false
     /// The workspace a dragged tab would go to, from the tab bar or the panel.
     var dropTarget: WorkspaceID?
     /// A drag inside the panel: a workspace being moved, or one of the tabs.
@@ -182,17 +185,9 @@ struct WorkspacesPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Workspaces")
-                    .font(Font(model.font as CTFont).weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                Spacer()
+            PanelHeader(title: "Workspaces", font: model.font, hasTab: model.hasTab, onHide: model.onHide) {
                 IconButton(icon: .add, help: "New Workspace", action: model.onNew)
-                IconButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: 40)
 
             ScrollViewReader { proxy in
                 ScrollView {

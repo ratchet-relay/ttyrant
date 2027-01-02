@@ -61,6 +61,11 @@ final class AgentsPanelModel {
     func foldFound() { found = nil }
 
     var font = NSFont.systemFont(ofSize: 13)
+    /// Whether the panel is in the bottom dock, where its tab has its title and
+    /// the button that hides it.
+    var hasTab = false
+    /// The same of the detail.
+    var detailHasTab = false
     /// When an agent is marked as due a `/clear`.
     var clearMark = Appearance().agentClearMark
     /// Whether rows and the detail show a bar of usage toward that mark.
@@ -330,11 +335,7 @@ struct AgentsPanelView: View {
     var body: some View {
         let agents = model.store.roster.agents
         VStack(spacing: 0) {
-            HStack {
-                Text("Agents")
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                Spacer()
+            PanelHeader(title: "Agents", font: model.font, hasTab: model.hasTab, onHide: model.onHide) {
                 IconButton(
                     icon: .stack, help: model.groupsByWorkspace ? "Stop Grouping by Workspace" : "Group by Workspace",
                     isOn: model.groupsByWorkspace, action: model.toggleGrouping)
@@ -343,11 +344,7 @@ struct AgentsPanelView: View {
                 IconButton(
                     icon: .panelRight, help: model.showsDetail ? "Hide Detail" : "Show Detail",
                     action: model.onToggleDetail)
-                IconButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: 40)
 
             let silent = model.store.silentPanes
             if !silent.isEmpty, !model.store.isSilenceDismissed {
