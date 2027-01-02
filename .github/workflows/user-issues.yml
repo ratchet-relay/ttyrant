@@ -1,0 +1,31 @@
+name: User issues
+
+# Puts each issue that someone else opens in the "User Submitted" milestone, to keep them apart
+# from our own. Ours are the ones opened by an account that can write to the repository, and
+# by bots. It asks for the author's permission, as the event can leave out that someone is a
+# member of the organization when their membership is private.
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  milestone:
+    name: milestone
+    if: github.event.issue.user.type != 'Bot' && !github.event.issue.milestone
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set the milestone unless the author can write to the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission)
+          case "$permission" in
+            admin | write) echo "The author can write to the repository: nothing to do." ;;
+            *) gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --milestone "User Submitted" ;;
+          esac
