@@ -2509,6 +2509,93 @@ struct MySQLPlanTests {
         }
     }
 
+    @Test func aConditionOnOneColumnIsUnderstood() {
+        func column(_ condition: String) -> String? { MySQLPlan.column(in: condition).map { "\($0.name) \($0.as)" } }
+        #expect(column("(`shop`.`o`.`id` = 5)") == "id number")
+        #expect(column("(`o`.`a``b` = 'it\\'s')") == "a`b text")
+        #expect(column("((`o`.`at` >= TIMESTAMP'2026-01-01 00:00:00') and (`o`.`at` < TIMESTAMP'2026-02-01 00:00:00'))") == "at itself")
+        for other in ["(`o`.`a` = `o`.`b`)", "(lower(`o`.`a`) = 'x')", "((`o`.`a` = 1) and (`o`.`b` = 2))", "(`o`.`a` <> 1)"] {
+            #expect(column(other) == nil, "\(other)")
+        }
+    }
+
+    @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
+        try await looking(in: "plan_advice", [
+            """
+            create table big (id int primary key, customer int, name varchar(20), note text, wide varchar(255), tenth int)
+                character set utf8mb4 stats_sample_pages = 1000
+            """,
+            """
+            insert into big select n, n % 5000, concat('n', n), 'x', n, n % 10 from
+                (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 + f.d * 10000 n from digits a, digits b, digits c, digits e, digits f where f.d < 4) m
+            """, "analyze table big",
+        ]) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            let found = try await advice("select * from big b where b.customer = 7")
+            #expect(found.map(\.sql) == ["CREATE INDEX `big_customer_idx` ON `big` (`customer`);"])
+            #expect(found.first?.reason.contains("only guesses") == true)
+            #expect(try await advice("select * from big where name = 'n7'").count == 1)
+            // A text compared with a number, a long text, and a range it guesses a third of the rows for.
+            for sql in ["name = 7", "note = 'x'", "customer > 7", "id = 7", "customer + 0 = 7"] {
+                #expect(try await advice("select * from big where \(sql)").isEmpty, "\(sql)")
+            }
+            // Of a table in partitions it may read only one.
+            _ = try await writer.run("""
+                create table parted (id int, tenth int, primary key (id, tenth)) partition by list (tenth)
+                    (partition a values in (0, 1, 2, 3, 4), partition b values in (5), partition c values in (6, 7, 8, 9));
+                insert into parted select id, tenth from big; analyze table parted
+                """, rowLimit: 9)
+            #expect(try await advice("select * from parted where tenth = 5").isEmpty)
+            // The name must be free, in any case of letters.
+            _ = try await writer.run("create index BIG_customer_idx on big (tenth, customer)", rowLimit: 1)
+            let renamed = try await advice("select * from big where customer = 7")
+            #expect(renamed.map(\.sql) == ["CREATE INDEX `big_customer_idx2` ON `big` (`customer`);"])
+            _ = try await writer.run(try #require(renamed.first).sql, rowLimit: 1)
+            _ = try await writer.run("drop index BIG_customer_idx on big; drop index big_customer_idx2 on big", rowLimit: 1)
+            // Under a limit it stops early, but not where all the rows are sorted first.
+            #expect(try await advice("select * from big where customer = 7 order by name limit 10").count == 1)
+            #expect(try await advice("select tenth, count(*) from big where customer = 7 group by tenth limit 10").count == 1)
+            for sql in [
+                "select * from big where customer = 7 limit 10", "select * from big where customer = 7 order by id limit 10",
+                "select * from digits where exists (select 1 from big where customer = 7)",
+                "select * from digits where d in (select tenth from big where customer = 7)",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // Three guesses of a third make few rows of any table.
+            #expect(try await advice("select * from big where customer > 7 and customer < 90 and customer >= 8").isEmpty)
+            // A hint leaves a new index out.
+            for hint in ["use index (primary)", "b force index (primary)", "as b ignore index (primary)"] {
+                #expect(try await advice("select * from big \(hint) where customer = 7").isEmpty, "\(hint)")
+            }
+            #expect(try await advice("select /*+ NO_INDEX(big) */ * from big where customer = 7").isEmpty)
+            #expect(try await advice("select * from big where name = 'n7' collate utf8mb4_bin").isEmpty)
+            // The usual text column can be indexed, where the rows are not in an old format.
+            #expect(try await advice("select * from big where wide = 'x'").map(\.sql) == ["CREATE INDEX `big_wide_idx` ON `big` (`wide`);"])
+            _ = try await writer.run("create index big_wide_idx on big (wide); drop index big_wide_idx on big", rowLimit: 1)
+            _ = try await writer.run("create table old_rows row_format=compact as select * from big; analyze table old_rows", rowLimit: 9)
+            #expect(try await advice("select * from old_rows where wide = 'x'").isEmpty)
+            #expect(try await advice("select * from old_rows where customer = 7").count == 1)
+            // With a histogram the server knows.
+            _ = try await writer.run("analyze table big update histogram on tenth, customer", rowLimit: 9)
+            #expect(try await advice("select * from big where tenth = 3").isEmpty)
+            let known = try await advice("select * from big where customer = 7")
+            #expect(known.count == 1 && known.first?.reason.contains("guess") == false)
+            // The table of a view in another database has the name of one here.
+            _ = try await writer.run("""
+                drop database if exists plan_advice_far; create database plan_advice_far;
+                create table plan_advice_far.big as select * from big;
+                create view recent as select * from plan_advice_far.big; analyze table plan_advice_far.big
+                """, rowLimit: 9)
+            let far = try await advice("select * from recent where customer = 7")
+            _ = try await writer.run("drop view recent; drop database plan_advice_far", rowLimit: 1)
+            #expect(far.isEmpty)
+
+            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            #expect(try await advice("select * from big b where b.customer = 7").isEmpty)
+        }
+    }
+
     @Test func parametersTakeTheirSampleValues() async throws {
         try await looking(in: "plan_params") { (_, looker) async throws in
             let sql = "select * from orders where customer = ? and id > ? limit ?"

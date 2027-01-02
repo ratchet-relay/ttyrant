@@ -71,6 +71,10 @@ private final class ServerLog: @unchecked Sendable {
             places.append(database)
         }
     }
+    private var closed = 0
+    /// How many connections are open.
+    var stillOpen: Int { lock.withLock { opened - closed } }
+    func countClose() { lock.withLock { closed += 1 } }
     func countCatalog() { lock.withLock { catalogs += 1 } }
     func clear() { lock.withLock { entries = [] } }
 }
@@ -179,7 +183,21 @@ private struct FakeServer: DatabaseDriver {
         func setSchemas(_ names: [String]) async throws { path = names }
         func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
             log.add("plan \(sql) @ \(now).\(path.joined(separator: ","))")
+            if sql == "advised" {
+                return QueryPlan(steps: [.init(.scan, name: "Scan", table: "orders", ownCost: 1, condition: .init(column: "a", rowsKept: 1))])
+            }
             return QueryPlan(steps: [.init(.scan, name: "Scan")])
+        }
+        func statistics(of table: CatalogObject) async throws -> TableStatistics {
+            try await withTaskCancellationHandler {
+                while log.isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            } onCancel: {
+                log.add(Thread.isMainThread ? "stopped on main" : "stopped")
+            }
+            return TableStatistics(rowCount: 1_000_000)
+        }
+        func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+            .init(sql: "create index")
         }
         func setSchema(_ name: String) async throws {
             if name == "denied" { throw DatabaseError(kind: .query, message: "not \(name)", hint: "ask") }
@@ -201,7 +219,10 @@ private struct FakeServer: DatabaseDriver {
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
         func ddl(for object: CatalogObject) async throws -> String { "" }
         /// Only a tab's session runs anything or has a schema set; the others just read.
-        func close() async { if isSession { log.add("close") } }
+        func close() async {
+            log.countClose()
+            if isSession { log.add("close") }
+        }
     }
 }
 
@@ -976,6 +997,62 @@ private struct FakeServer: DatabaseDriver {
         pane.letGoOfConnection()
         #expect(!store.isLive("t") && !pane.status.isConnected)
         pane.terminate()
+    }
+
+    @Test func aPlanShowsBeforeItsAdvice() async {
+        let pane = pane(["connection": "t"])
+        (pane.keyView as? NSTextView)?.string = "advised"
+        func hasAdvice() -> Bool { pane.planPane.graphView.graph.nodes.contains { $0.advice != nil } }
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
+        log.isHeld = false
+        await pane.advising?.value
+        #expect(hasAdvice())
+        // Closing the tab stops it, and the plan is left as it is.
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        let advising = pane.advising
+        pane.terminate()
+        await advising?.value
+        #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
+        log.isHeld = false
+    }
+
+    /// A database is dropped once what that gives is done, and nothing may be connected to it then.
+    @Test func lettingGoClosesTheConnectionForAdviceToo() async {
+        let pane = pane(["connection": "t"])
+        (pane.keyView as? NSTextView)?.string = "advised"
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        #expect(log.stillOpen == 2)
+        await pane.letGoOfConnection()?.value
+        #expect(log.stillOpen == 0)
+        // A driver waits for the server there, which would hold up the app.
+        #expect(log.lines.contains("stopped") && !log.lines.contains("stopped on main"))
+        #expect(pane.planPane.graphView.graph.nodes.count == 1)
+        log.isHeld = false
+        pane.terminate()
+    }
+
+    /// The tab can be pointed elsewhere while its plan still shows.
+    @Test func adviceOpensWhereItsPlanWasMade() async throws {
+        let app = AppDelegate(connections: store)
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        let pane = controller.newQueryTab(connection: "t", database: "app", text: "q")
+        pane.explain()
+        await settle(pane)
+        pane.choose(database: "other")
+        await wait { pane.database == "other" }
+        #expect(pane.database == "other")
+        pane.planPane.onOpenSQL?("create index")
+        let opened = try #require(controller.activePane as? QueryPane)
+        #expect(opened !== pane && opened.savedConnectionID == "t" && opened.database == "app")
+        #expect((opened.keyView as? NSTextView)?.string == "create index")
     }
 
     /// The rows under the connection, and not only its lamp.

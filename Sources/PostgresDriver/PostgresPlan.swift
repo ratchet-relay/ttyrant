@@ -241,9 +241,74 @@ extension PostgresConnection {
         if isMadeForNulls { _ = try runBlocking("begin read only" + limitSettings, rowLimit: 1, isCancelable: false) }
         var server = whatPlansLeaveOut
         server.parameters = parameters
-        let steps = try PostgresPlan.steps(fromJSON: text ?? "", asking: server)
+        let steps = try PostgresPlan.leavingOutCollations(
+            try PostgresPlan.steps(fromJSON: text ?? "", asking: server), in: sql, areTables: areTables)
         guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
         return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
+    }
+
+    /// Whether no view and no function in SQL has one of the names, in any
+    /// schema: the server may put what those say in their place. Not so without an answer.
+    private func areTables(_ names: Set<String>) throws -> Bool {
+        let list = names.map(Self.literal).joined(separator: ", ")
+        do {
+            return try withFullNames(find: {}) {
+                try rows(
+                    """
+                    select 1 from pg_class where relkind = 'v' and relname in (\(list))
+                    union all
+                    select 1 from pg_proc p join pg_language l on l.oid = p.prolang join pg_namespace n on n.oid = p.pronamespace
+                    where l.lanname = 'sql' and n.nspname <> 'pg_catalog' and p.proname in (\(list))
+                    limit 1
+                    """)
+            }.isEmpty
+        } catch let error as DatabaseError where error.kind != .canceled { return false }
+    }
+
+    /// For a plain table's own column of a type that has an order, as an
+    /// index needs. A `varchar` is compared as text, and its index serves
+    /// that; a number compared as text has no use for one. Nil too where the
+    /// server has not looked at the column's values since it was added: what
+    /// it says of them is a guess then. An entry of an index takes 2,704 bytes
+    /// at most, and a row with a longer value is refused: of the types
+    /// without a fixed length only texts and numbers are taken, and no texts that are long as a rule.
+    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+        try await reading {
+            try self.checkIsRestricted()
+            let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
+            let found = try self.withFullNames(find: {}) {
+                try self.rows(
+                    """
+                    select n.nspname,
+                           t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675))
+                    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                        join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                        join pg_type t on t.oid = a.atttypid
+                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
+                      and exists (select 1 from pg_stats s
+                                  where s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
+                                    and s.avg_width <= 200)
+                      and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
+                      and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
+                      and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
+                            (t.typtype = 'e' or t.typname = 'varchar' or exists (
+                                select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
+                                where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
+                            """)
+                    """)
+            }
+            guard let schema = found.first?.first ?? nil else { return nil }
+            let name = { SQLDialect.postgres.identifier($0) }
+            // The server names it, as a name must be free in the whole schema.
+            // Without `CONCURRENTLY`, every write to the table waits until the index is made.
+            // Of four bytes a character, 675 fit.
+            let canBeTooLong = found.first?.last == "t"
+            return .init(
+                sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));",
+                note: "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
+                    + "If it fails, drop the invalid index it leaves."
+                    + (canBeTooLong ? " A row whose \(condition.column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""))
+        }
     }
 
     /// Without an answer, a plan is read by what it says alone. One that the
@@ -390,7 +455,82 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            steps: node.children.map(step))
+            condition: condition(of: node), steps: node.children.map(step))
+    }
+
+    private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
+        guard node.type == "Seq Scan", node.isReadToItsEnd, let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
+            let column = column(in: filter)
+        else { return nil }
+        return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1),
+            isRange: column.isRange)
+    }
+
+    /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.
+    /// Not in a range against parameters: the server takes that for a fixed
+    /// part of any table. Nor in a comparison with a collation of its own,
+    /// which an index in the column's does not serve.
+    static func column(in filter: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, isRange: Bool)? {
+        // A name, then `::text` where a `varchar` is compared as one.
+        let left =
+            #/\((?<cast>\()?(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?<text>\)::text)? (?<sign>=|<=|>=|<|>) /#
+        // A number, or a text with its type.
+        let value =
+            /(?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::(?:character varying|double precision|bit varying|(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*))(?:\([0-9,]+\))?(?: with(?:out)? time zone)?)\)/
+        return QueryPlan.Step.Condition.column(in: filter, and: " AND ") { text in
+            guard let match = text.prefixMatch(of: left), (match.cast == nil) == (match.text == nil) else { return nil }
+            let isRange = match.sign != "=", rest = text[match.range.upperBound...]
+            guard let end = rest.prefixMatch(of: value)?.range.upperBound
+                ?? (isRange ? nil : rest.prefixMatch(of: /\$[0-9]+\)/)?.range.upperBound)
+            else { return nil }
+            let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
+            return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
+        }
+    }
+
+    /// The names in a statement, outside its strings and comments: a bare one in lower case, as the server reads it.
+    static func names(in sql: String) -> Set<String> {
+        let units = Array(sql.utf16)
+        var bare = units, names: Set<String> = []
+        for token in SQLTokenizer.tokens(in: units, dialect: .postgres) where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+            let range = token.range.location..<min(NSMaxRange(token.range), units.count)
+            if token.kind == .quotedIdentifier {
+                names.insert(String(decoding: units[range].dropFirst().dropLast(), as: UTF16.self).replacingOccurrences(of: "\"\"", with: "\""))
+            }
+            for place in range { bare[place] = 0x20 }
+        }
+        for word in String(decoding: bare, as: UTF16.self).matches(of: /[\p{L}_][\p{L}\p{N}_$]*/) { names.insert(word.output.lowercased()) }
+        return names
+    }
+
+    /// Whether what a filter compares has no collation: only numbers and what is no text.
+    static func comparesNoText(_ filter: String) -> Bool {
+        let value =
+            /(?:=|<|>) (?:-?[0-9.]+(?:e[+-]?[0-9]+)?|'(?:[^']|'')*'::(?:smallint|integer|bigint|numeric|real|double precision|date|timestamp|time|interval|uuid|boolean|oid)\b[^)]*(?:\([0-9]+\))?[^)]*)\)/
+        // Each comparison has one sign, and a sign in a text only makes for more of them.
+        return filter.matches(of: value).count == filter.matches(of: #/[=<>]=? /#).count
+    }
+
+    /// The steps without the conditions on texts that may be compared under
+    /// another collation than the column's, as no index in the column's
+    /// serves those. A plan does not show one that is on the column. It can
+    /// be in the statement, or in a view or a function there: `areTables`
+    /// says whether the names have none of those.
+    static func leavingOutCollations(
+        _ steps: [QueryPlan.Step], in sql: String, areTables: (Set<String>) throws -> Bool
+    ) rethrows -> [QueryPlan.Step] {
+        let names = names(in: sql)
+        var known: Bool?
+        func checked(_ step: QueryPlan.Step) throws -> QueryPlan.Step {
+            var step = step
+            if step.condition != nil, !comparesNoText(step.details.first { $0.label == "Filter" }?.value ?? "") {
+                if known == nil { known = try !names.contains("collate") && areTables(names) }
+                if known != true || !names.contains(step.table ?? "") { step.condition = nil }
+            }
+            step.steps = try step.steps.map(checked)
+            return step
+        }
+        return try steps.map(checked)
     }
 
     /// A step as the server has it, and what is worked out for it.
@@ -411,6 +551,38 @@ enum PostgresPlan {
         var reads: Double { max(timesRead ?? runs, runs) }
         var timesRead: Double?
         var isPerProcess = false
+        /// Whether nothing above it stops it early, as a limit does, or a loop that looks for one match.
+        var isReadToItsEnd: Bool {
+            // One whole run at least: a later part of an `Append` may never start.
+            guard rowsPaid >= max(timesPaid, 1) * 0.99 else { return false }
+            var node = self
+            // Whether a step takes all its rows before it gives any.
+            var isTakenWhole = false
+            while let above = node.parent {
+                // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
+                if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
+                // A `WITH` query is read as what takes its rows asks for them, and is charged whole too.
+                if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return false }
+                let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
+                if node.relationship == "Outer", above.type == "Sort" || isGrouping { isTakenWhole = true }
+                let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
+                if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
+                node = above
+            }
+            return true
+        }
+        /// Whether the processes that run it divide its rows. Without that, each reads them all.
+        var isParallel: Bool { isPerProcess && (json["Parallel Aware"] as? Bool) == true }
+        /// What the planner divides the rows of a parallel step by. The
+        /// process that gathers them has less time for it the more the others give.
+        var processes: Double {
+            var above = parent
+            while let node = above {
+                if let workers = node.number("Workers Planned") { return workers + max(0, 1 - 0.3 * workers) }
+                above = node.parent
+            }
+            return 1
+        }
         /// A version before 14 lists two plans for one subquery, and this is the one that is not run.
         var isLeftOut = false
         /// Whether the step above it may read its rows again from the start, or from a mark, and told it so.

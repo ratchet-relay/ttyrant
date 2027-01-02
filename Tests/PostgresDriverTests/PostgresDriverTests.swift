@@ -2975,6 +2975,150 @@ struct PostgresPlanTests {
         #expect(try plan(true) == [false, false, false, false, false])
     }
 
+    @Test func aConditionOnOneColumnIsUnderstood() {
+        func column(_ filter: String) -> String? { PostgresPlan.column(in: filter).map { "\($0.name) \($0.as)" } }
+        #expect(column("(o.customer_id = 31380)") == "customer_id itself")
+        #expect(column(#"("Order"."customer ""Id""" = $1)"#) == #"customer "Id" itself"#)
+        #expect(column("((o.status)::text = 'it''s) AND (x'::text)") == "status text")
+        #expect(column("((o.at >= '2026-01-01 00:00:00-06'::timestamp with time zone) AND (o.at < '2026-02-01'::date))") == "at itself")
+        #expect(column(#"(o.size = 'big'::shop."Size")"#) == "size itself" && column("(o.at > '2026-01-01 00:00:00'::timestamp(3) without time zone)") == "at itself")
+        for other in [
+            "(o.a = o.b)", "(lower(o.a) = 'x'::text)", "((o.a = 1) AND (o.b = 2))", "((o.a = 1) OR (o.a = 2))", "(o.a <> 1)",
+            "((o.a)::numeric = 1.5)", "(o.a ~~ 'x%'::text)", "(o.a = (InitPlan 1).col1)", "((o.a = 1) AND (o.a = o.b))", "(o.a IS NULL)",
+            #"(o.a > 't9'::text COLLATE "C")"#, #"((o.a)::text = 'x'::text COLLATE "de_DE")"#, "(o.a > $1)", "((o.a >= $1) AND (o.a < $2))",
+        ] { #expect(column(other) == nil, "\(other)") }
+    }
+
+    /// The planner divides the rows of a parallel scan by 2.4 for two workers, and not those of a scan that each process makes whole.
+    @Test func aScansRowsAreCountedForAllProcesses() throws {
+        func kept(workers: Int, isParallel: Bool) throws -> Double? {
+            try steps("""
+                {"Node Type": "Gather", "Workers Planned": \(workers), "Plans": [
+                  {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Parallel Aware": \(isParallel), "Relation Name": "big",
+                   "Plan Rows": 3870, "Filter": "(big.low = 7)"}]}
+                """)[1].condition?.rowsKept
+        }
+        #expect(abs(try #require(try kept(workers: 2, isParallel: true)) - 9288) < 0.01)
+        #expect(try kept(workers: 4, isParallel: true) == 15480)
+        #expect(try kept(workers: 2, isParallel: false) == 3870)
+    }
+
+    @Test func onlyNumbersAndDatesHaveNoCollation() {
+        for filter in ["(o.a = 5)", "((o.at >= '2026-01-01 00:00:00-06'::timestamp with time zone) AND (o.at < '2026-02-01'::date))"] {
+            #expect(PostgresPlan.comparesNoText(filter), "\(filter)")
+        }
+        for filter in ["((o.a)::text = 'x'::text)", "(o.a = 'x'::bpchar)", "(o.a = $1)", "((o.a > 'a'::text) AND (o.a < 'b'::text))"] {
+            #expect(!PostgresPlan.comparesNoText(filter), "\(filter)")
+        }
+        #expect(PostgresPlan.names(in: #"select Big."Na""me", 'orders' from Shop.Big -- users"#) == ["select", "big", "Na\"me", "from", "shop"])
+    }
+
+    @Test func aScanThatStopsEarlyGetsNoAdvice() async throws {
+        try await looking(in: "plan_stops", ofDatabase: "plan_stops", """
+            create table big (id int, kind int); create table small (id int);
+            insert into big select n, n % 25 from generate_series(1, 100000) n;
+            insert into small select generate_series(1, 10);
+            create table archive as select * from big;
+            analyze big; analyze small; analyze archive;
+            """) { (_, looker) async throws in
+            func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
+            #expect(try await count("select * from big where kind = 3") == 1)
+            #expect(try await count("select * from big where kind = 3 order by id limit 10") == 1)
+            #expect(try await count("select count(*) from big where kind = 3 limit 10") == 1)
+            let both = "select * from big where kind = 3 union all select * from archive where kind = 3"
+            #expect(try await count(both) == 2)
+            #expect(try await count("with x as materialized (select id, count(*) n from big where kind = 3 group by id) select * from x limit 10") == 1)
+            for sql in [
+                both + " limit 10", "with x as materialized (select * from big where kind = 3) select * from x limit 10",
+                "with x as materialized (select * from big where kind = 3) select exists (select 1 from x)",
+                "select * from big where kind = 3 limit 10", "select * from small where exists (select 1 from big where kind = 3)",
+                "select * from small s where exists (select 1 from big b where b.kind = 3 and b.id > s.id)",
+            ] { #expect(try await count(sql) == 0, "\(sql)") }
+        }
+    }
+
+    @Test func anIndexIsOnlyForValuesThatFit() async throws {
+        try await looking(in: "plan_fits", ofDatabase: "plan_fits", """
+            create table big (id int, doc jsonb, body text, name text, code varchar(20), wide varchar(2000));
+            insert into big select n, '{}', repeat(md5(n::text), 10), 'n' || n, 'c' || n, 'w' || n from generate_series(1, 20000) n;
+            analyze big;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> PlanAdvice? {
+                await looker.advice(on: try await looker.plan("select * from big where \(sql)", values: [])).values.first
+            }
+            #expect(try await advice("doc = '{\"a\": 1}'") == nil)
+            #expect(try await advice("body = 'x'") == nil)
+            #expect(try await advice("code = 'c7'")?.reason.contains("2,700") == false)
+            #expect(try await advice("wide = 'w7'")?.reason.contains("2,700") == true)
+            let name = try #require(try await advice("name = 'n7'"))
+            #expect(name.reason.contains("2,700"))
+            // As the note says.
+            _ = try await writer.run(name.sql, rowLimit: 1)
+            await #expect(throws: DatabaseError.self) {
+                try await writer.run("insert into big (name) select string_agg(md5(n::text), '') from generate_series(1, 1000) n", rowLimit: 1)
+            }
+        }
+    }
+
+    @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
+        try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
+            create table big (id int, low int);
+            insert into big select n, n % 22 from generate_series(1, 200000) n;
+            analyze big;
+            alter database plan_parallel set min_parallel_table_scan_size = 0;
+            alter database plan_parallel set parallel_setup_cost = 0;
+            """) { (_, looker) async throws in
+            let plan = try await looker.plan("select count(*) from big where low = 7", values: [])
+            let scan = try #require(all(plan.steps).first { $0.table == "big" })
+            #expect(scan.isPerProcess && abs((scan.condition?.rowsKept ?? 0) - 9091) < 1000)
+            #expect(await looker.advice(on: plan).count == 1)
+        }
+    }
+
+    @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
+        // In a database of its own: an index made concurrently waits for what other tests do in theirs, and that can wait for it.
+        try await looking(in: "plan_advice", ofDatabase: "plan_advice", """
+            create table "Big" (id int primary key, customer int, kind int, name varchar(20), place point);
+            insert into "Big" select n, n % 5000, n % 3, 'n' || n from generate_series(1, 60000) n;
+            create table parts (id int, customer int) partition by range (id);
+            create table parts_1 partition of parts for values from (0) to (100000);
+            insert into parts select n, n % 5000 from generate_series(1, 60000) n;
+            analyze "Big"; analyze parts;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            let found = try await advice(#"select * from "Big" b where b.customer = 7 order by id"#)
+            #expect(found.map(\.sql) == [#"CREATE INDEX CONCURRENTLY ON plan_advice."Big" (customer);"#])
+            #expect(found.first?.reason.contains("60,000") == true)
+            #expect(found.first?.reason.contains("does not block writes") == true)
+            #expect(try await advice(#"select * from "Big" where name = 'n7'"#).map(\.sql) == [#"CREATE INDEX CONCURRENTLY ON plan_advice."Big" (name);"#])
+            for sql in [
+                #"select * from "Big" where kind = 1"#, #"select * from "Big" where customer + 0 = 7"#, "select * from parts where customer = 7",
+                #"select * from "Big" where id = 7"#, #"select * from "Big" where customer::text = '7'"#,
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What a parameter's range covers, and what is in a column not looked at yet, are guesses.
+            #expect(try await advice(#"select * from "Big" where customer = $1"#).count == 1)
+            #expect(try await advice(#"select * from "Big" where customer >= $1 and customer < $2"#).isEmpty)
+            #expect(try await advice(#"select * from "Big" where name = 'n7' collate "C""#).isEmpty)
+            // The plan does not show a collation that is on the column.
+            _ = try await writer.run(#"create view "Big_view" as select id, customer, name collate "C" as name from "Big""#, rowLimit: 1)
+            for sql in [
+                #"select * from "Big" where name collate "C" = 'n7'"#, #"select * from "Big_view" where name = 'n7'"#,
+                #"select * from "Big_view" v where name = 'n7' and exists (select 1 from "Big")"#,
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // A number has none.
+            #expect(try await advice(#"select * from "Big_view" where customer = 7"#).count == 1)
+            _ = try await writer.run(#"alter table "Big" add fresh int default 1"#, rowLimit: 1)
+            #expect(try await advice(#"select * from "Big" where fresh = 1"#).isEmpty)
+            // What it says works, and then there is nothing left to say.
+            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])
+            #expect(all(plan.steps).contains { $0.index == "Big_customer_idx" })
+            #expect(await looker.advice(on: plan).isEmpty)
+        }
+    }
+
     @Test func theServersOwnCostsAddUp() async throws {
         try await looking(in: "plan_own", orders) { (_, looker) async throws in
             for sql in [
@@ -3375,10 +3519,16 @@ struct PostgresPlanTests {
     /// Runs `sql` in a new schema, then `test` with a connection that may do
     /// anything and one held to looking, both on that schema.
     private func looking(
-        in schema: String, limits: ReadLimits = ReadLimits(), _ sql: String,
+        in schema: String, ofDatabase database: String? = nil, limits: ReadLimits = ReadLimits(), _ sql: String,
         _ test: (_ writer: any DatabaseConnection, _ looker: any DatabaseConnection) async throws -> Void
     ) async throws {
-        let settings = try #require(TestServer.shared).settings
+        var settings = try #require(TestServer.shared).settings
+        if let database {
+            let maker = try await driver.connect(settings)
+            _ = try await maker.run("create database \(database)", rowLimit: 1)
+            await maker.close()
+            settings["dbname"] = database
+        }
         let writer = try await driver.connect(settings)
         _ = try await writer.run("create schema \(schema); set search_path = \(schema); \(sql)", rowLimit: 1)
         let looker = try await driver.connect(settings)

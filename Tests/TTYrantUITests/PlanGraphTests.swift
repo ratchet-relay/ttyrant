@@ -104,6 +104,31 @@ import Testing
         #expect(pane.graphView.graph.nodes.isEmpty)
     }
 
+    @Test func adviceIsWithItsStep() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let pane = PlanPane(defaults: nil, pasteboard: pasteboard)
+        pane.frame = NSRect(x: 0, y: 0, width: 1100, height: 400)
+        pane.apply(font: .systemFont(ofSize: 12), text: .white, background: .black, fill: .darkGray)
+        let sql = "CREATE INDEX ON public.orders (total);"
+        pane.show(Self.plan, advice: [2: PlanAdvice(reason: "An index may help.", sql: sql)])
+        pane.layoutSubtreeIfNeeded()
+        var opened: [String] = []
+        pane.onOpenSQL = { opened.append($0) }
+        #expect(pane.copyButton.isHidden)
+        pane.go(to: 2)
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.detailText.string.hasPrefix("Advice\nAn index may help.\n\(sql)\n"))
+        #expect(!pane.copyButton.isHidden && pane.bounds.contains(pane.openButton.frame))
+        for button in [pane.copyButton, pane.openButton] { _ = button.sendAction(button.action, to: button.target) }
+        #expect(pasteboard.string(forType: .string) == sql && opened == [sql])
+        pane.go(to: 1)
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.copyButton.isHidden && !pane.detailText.string.contains("Advice"))
+        let lines = PlanLine.lines(of: Self.plan, advice: [2: PlanAdvice(reason: "Why.", sql: sql)])
+        #expect(lines[0].lines[0].lines[1].lines.first?.content == .detail(.init("Advice", "Why. \(sql)")))
+    }
+
     @Test func aSmallPlanIsFittedAndALargeOneStaysReadable() throws {
         #expect(pane(width: 1000).graphScroll.magnification < 1)
         let many = QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: (0..<300).map {
@@ -147,6 +172,55 @@ import Testing
             view.toggle(id)
             view.select(nil)
             pane.layoutSubtreeIfNeeded()
+        }
+    }
+
+    @Test func adviceThatComesLaterMovesNothing() {
+        let pane = pane()
+        pane.graphView.toggle(3)
+        pane.go(to: 2)
+        pane.layoutSubtreeIfNeeded()
+        let frames = pane.graphView.graph.frames
+        pane.add([2: PlanAdvice(reason: "Why.", sql: "create index")])
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.graphView.graph.frames == frames && pane.graphView.selected == 2 && pane.graphView.graph.folded == [3])
+        #expect(pane.detailText.string.hasPrefix("Advice\nWhy.") && !pane.copyButton.isHidden)
+        #expect(pane.outline.lines[0].lines[0].lines[1].lines.map(\.content) == [
+            .detail(.init("Advice", "Why. create index")), .detail(.init("Filter", "(total > 100)")),
+        ])
+    }
+
+    @Test func adviceThatComesWhileTheTreeShowsIsInTheGraphToo() {
+        let pane = pane()
+        pane.go(to: 2)
+        func choose(_ mode: PlanPane.Mode) {
+            pane.modeSwitch.selectedSegment = PlanPane.Mode.allCases.firstIndex(of: mode)!
+            _ = pane.modeSwitch.sendAction(pane.modeSwitch.action, to: pane.modeSwitch.target)
+            pane.layoutSubtreeIfNeeded()
+        }
+        choose(.tree)
+        pane.add([2: PlanAdvice(reason: "Why.", sql: "create index")])
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.copyButton.isHidden)
+        choose(.graph)
+        #expect(!pane.copyButton.isHidden && pane.detailText.string.hasPrefix("Advice\nWhy."))
+    }
+
+    /// A part of the tag is above the step's box.
+    @Test func aClickAnywhereOnTheAdviceTagPicksItsStep() throws {
+        let pane = pane(), window = window(pane), view = pane.graphView
+        #expect(view.adviceFrame(2) == nil)
+        pane.show(Self.plan, advice: [2: PlanAdvice(reason: "Why.", sql: "create index")])
+        pane.layoutSubtreeIfNeeded()
+        let tag = try #require(view.adviceFrame(2)), box = try #require(view.graph.frames[2])
+        #expect(tag.minY < box.minY)
+        for y in stride(from: tag.minY + 1, to: tag.maxY, by: 2) {
+            view.select(nil)
+            let point = view.convert(NSPoint(x: tag.midX, y: y), to: nil)
+            try #require(window.contentView?.hitTest(point) === view)
+            view.mouseDown(with: try event(.leftMouseDown, at: point))
+            view.mouseUp(with: try event(.leftMouseUp, at: point))
+            #expect(view.selected == 2, "\(y - tag.minY)")
         }
     }
 

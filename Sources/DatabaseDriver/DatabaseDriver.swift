@@ -283,6 +283,11 @@ public protocol DatabaseConnection: Sendable {
     /// it takes and whether `values`, in the order of the parameters, are needed.
     func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan
 
+    /// The statement that makes an index which a step with this condition
+    /// could use; nil where the column cannot have one, or it would not be
+    /// used. It does not look at the indexes there are.
+    func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
+
     /// The statements that have the counters behind a table's columns go on
     /// from where they are; empty when its rows see to that by themselves.
     /// Read after the rows, so none of them is past its counter.
@@ -395,6 +400,7 @@ extension DatabaseConnection {
     public func statistics(of table: CatalogObject) async throws -> TableStatistics { throw Self.cannotLook }
     public func tables(inSchema schema: String?) async throws -> TableList { throw Self.cannotLook }
     public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
+    public func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
     private static var cannotLook: DatabaseError {
         var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
         error.isMessageFreeOfValues = true

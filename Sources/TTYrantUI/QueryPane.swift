@@ -258,6 +258,10 @@ final class QueryPane: NSObject, Pane {
     let messages = MessageText()
     /// A plan is being made: Cancel stops its task, not the tab's session.
     private var isPlanning = false
+    /// Works out the advice on the plan that shows.
+    private(set) var advising: Task<Void, Never>?
+    /// Another number each time the advice being worked out is no longer wanted.
+    private var adviceRound = 0
     private var resultsTable: StackedView?
     let resultPicker = NSPopUpButton()
     let footer = StatusText()
@@ -420,9 +424,12 @@ final class QueryPane: NSObject, Pane {
 
     /// Settings for another tab that runs where this one does, or nil when
     /// this one says nowhere yet.
-    var settingsForAnotherTab: [String: String]? {
-        let target = target
-        guard hasPlace else { return nil }
+    var settingsForAnotherTab: [String: String]? { hasPlace ? settings(forAnotherTabAt: target) : nil }
+
+    /// The same for where the plan that shows was made, as the tab may have moved since.
+    private(set) var settingsOfPlan: [String: String]?
+
+    private func settings(forAnotherTabAt target: QueryTarget) -> [String: String] {
         var settings = ["driver": driverID]
         settings["connection"] = target.connection
         settings["url"] = target.url
@@ -571,10 +578,15 @@ final class QueryPane: NSObject, Pane {
         isInTransaction = false
         keptOpen = nil
         whyNotConnected = "Not connected"
-        guard let old = connection else { return nil }
+        // It has a connection of its own to the same database.
+        let advising = stopAdvising()
+        guard let old = connection else { return advising }
         connection = nil
         connectedTo = nil
-        return Task { await old.close() }
+        return Task {
+            await old.close()
+            await advising?.value
+        }
     }
 
     /// After a run, or a connect: the connection closes once it has been
@@ -797,7 +809,7 @@ final class QueryPane: NSObject, Pane {
         // Only from here on: until then, Cancel stops the connecting.
         isPlanning = true
         wait(for: "Planning…")
-        let target = target
+        let target = target, place = settings(forAnotherTabAt: target)
         // Every schema the session looks in, not only the first, unless the
         // tab was pointed at another schema since. Not asked for long: a
         // session that is gone does not answer.
@@ -816,14 +828,21 @@ final class QueryPane: NSObject, Pane {
                 try await opened.restrict(to: ReadLimits())
                 if driver.hasSchemas, !schemas.isEmpty { try await opened.setSchemas(schemas) }
                 plan = try await opened.plan(sql, values: [])
+                try Task.checkCancellation()
             } catch {
                 await opened.close()
                 throw error
             }
-            await opened.close()
-            try Task.checkCancellation()
             waiting = nil
             show(plan)
+            settingsOfPlan = place
+            // Apart from the plan, which shows at once and stays if this is stopped.
+            advising = Task { [weak self, adviceRound] in
+                let advice = await opened.advice(on: plan)
+                await opened.close()
+                guard let self, self.adviceRound == adviceRound else { return }
+                planPane.add(advice)
+            }
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
                 note(plan, unseen: unseen)
@@ -884,9 +903,23 @@ final class QueryPane: NSObject, Pane {
 
     /// Puts a plan in the grid's place, or the results back for nil.
     private func showPlan(_ plan: QueryPlan?) {
+        stopAdvising()
         planPane.show(plan)
+        settingsOfPlan = nil
         hasPlan = plan != nil
         placeResults()
+    }
+
+    /// Leaves the plan that shows without advice. What is returned ends once the advice's connection is closed.
+    /// Not canceled here: the driver asks the server to stop on the thread that cancels, and a link that is gone holds
+    /// that up for seconds. Nothing else runs on that connection that a late stop could reach.
+    @discardableResult
+    private func stopAdvising() -> Task<Void, Never>? {
+        guard let advising else { return nil }
+        self.advising = nil
+        adviceRound += 1
+        Task.detached { advising.cancel() }
+        return advising
     }
 
     private var hasMessages: Bool { runHasMessages || problem != nil }
@@ -4036,7 +4069,7 @@ extension QueryPane: SavedConnectionUser {
         if isReading { stopReading(isClosing: true) }
         guard connection != nil else {
             if isConnecting { stopConnecting() }
-            return nil
+            return stopAdvising()
         }
         connection?.cancel()
         running?.cancel()
