@@ -84,9 +84,7 @@ import TTYrantKit
         let (window, scroll, refusal) = try await refused()
         defer { window.close() }
         refusal.phases = []
-        // A mouse wheel, whose events have no phase of their own.
-        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 2, wheel2: 0, wheel3: 0))
-        scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        try turnWheel(scroll)
         // Once it is over, the text has moved or never will.
         await waitUntil { refusal.phases.contains(.interacting) && refusal.phases.last == .idle }
         try #require(refusal.phases.contains(.interacting) && refusal.phases.last == .idle, "\(refusal.phases)")
@@ -105,6 +103,37 @@ import TTYrantKit
         refusal.mark = refusal.nope
         await waitUntil { refusal.isShown(in: scroll) }
         #expect(refusal.isShown(in: scroll))
+    }
+
+    /// SwiftUI lets go of the place it was told to scroll to in a block on the main queue. When that is held up, the
+    /// user's scroll can be over before the block runs, and SwiftUI scrolls back once the text gets narrower.
+    @Test func aDialogDoesNotScrollBackWhenTheMainQueueIsHeldUp() async throws {
+        let (window, scroll, refusal) = try await refused(settles: false)
+        defer { window.close() }
+        refusal.phases = []
+        try turnWheel(scroll)
+        // The loop goes on inside this, and the queue does not.
+        runLoop { refusal.phases.contains(.interacting) && refusal.phases.last == .idle }
+        try #require(refusal.phases.contains(.interacting) && refusal.phases.last == .idle, "\(refusal.phases)")
+        let chosen = scroll.documentVisibleRect.minY
+        try await narrow(window, scroll)
+        for _ in 0..<40 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(scroll.documentVisibleRect.minY == chosen)
+        #expect(!refusal.isShown(in: scroll))
+    }
+
+    private func runLoop(until isTrue: () -> Bool) {
+        let end = Date(timeIntervalSinceNow: 10)
+        while !isTrue(), Date() < end { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+    }
+
+    /// A mouse wheel, whose events have no phase of their own.
+    private func turnWheel(_ scroll: NSScrollView) throws {
+        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 2, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
     }
 
     /// Makes the text wrap anew, once the first scroll is done.
@@ -147,7 +176,7 @@ import TTYrantKit
     }
 
     /// The SQL of a dialog that was refused and has scrolled to the mark, in a window that can change its width.
-    private func refused() async throws -> (NSWindow, NSScrollView, Refusal) {
+    private func refused(settles: Bool = true) async throws -> (NSWindow, NSScrollView, Refusal) {
         let refusal = Refusal()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 260), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -159,7 +188,7 @@ import TTYrantKit
         await waitUntil { refusal.isShown(in: scroll) }
         #expect(refusal.isShown(in: scroll))
         // A width that changes right after the scroll is still part of it: SwiftUI scrolls to where the mark is then.
-        try await Task.sleep(for: .milliseconds(200))
+        if settles { try await Task.sleep(for: .milliseconds(200)) }
         return (window, scroll, refusal)
     }
 
