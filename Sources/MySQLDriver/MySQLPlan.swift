@@ -156,13 +156,14 @@ extension MySQLConnection {
             case .lower, .upper, .trim, nil: "'char', 'varchar'"
             case .day: "'datetime', 'timestamp'"
             case .cast: integers
-            case .fallback: "'char', 'varchar', " + integers
+            // An integer compared with a text, or a text with a number, is converted without the `coalesce`.
+            case .fallback: condition.comparison == .number ? integers : "'char', 'varchar'"
             }
         return try await reading {
             try self.checkIsRestricted()
             let found = try self.records(
                 """
-                SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME, c.COLLATION_NAME AS COLLATED,
+                SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME, c.COLLATION_NAME AS COLLATED, c.CHARACTER_MAXIMUM_LENGTH AS LENGTH,
                        (SELECT COUNT(*) FROM information_schema.COLUMNS e WHERE e.TABLE_SCHEMA = 'information_schema'
                             AND e.TABLE_NAME = 'STATISTICS' AND e.COLUMN_NAME = 'EXPRESSION') AS EXPRESSIONS
                 FROM information_schema.COLUMNS c JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
@@ -176,8 +177,8 @@ extension MySQLConnection {
             guard let record = found.first, let column = record["NAME"] else { return nil }
             let ignoresCase = record["COLLATED"]?.hasSuffix("_ci") == true
             func index(_ function: String, _ other: String) throws -> PlanAdvice.UnusedIndex? {
-                // Since version 8.0.13.
-                guard record["EXPRESSIONS"] == "1" else { return nil }
+                // Since version 8.0.13. What a function gives of a longer text is a `TEXT`, which cannot be in an index.
+                guard record["EXPRESSIONS"] == "1", let length = record["LENGTH"].flatMap(Int.init), length <= 512 else { return nil }
                 return .init(
                     subject: "\(function)(\(column))",
                     remedy: "An index on \(function)(\(column)) may help, but makes writes to the table slower. \(other)",
@@ -402,24 +403,27 @@ enum MySQLPlan {
 
     /// The column in "(lower(`shop`.`o`.`name`) = 'x')", or in another
     /// expression on one column alone that something better can be said for.
-    /// Only where it is compared with one value by `=`.
-    static func wrappedColumn(in condition: String) -> (name: String, wrapper: QueryPlan.Step.Condition.Wrapper)? {
+    /// Only where it is compared with one value by `=`, and not for a text
+    /// compared with a number: that is read as one row by row, by any index.
+    static func wrappedColumn(in condition: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, wrapper: QueryPlan.Step.Condition.Wrapper)? {
         let pattern =
             /\((?:(?<call>lower|upper|trim|cast|coalesce|ifnull)\((?:`(?:[^`]|``)+`\.){0,2}`(?<name>(?:[^`]|``)+)`(?<rest> as date| as char charset [a-z0-9_]+|,(?<other>-?[0-9]+|'(?:[^'\\]|\\.|'')*'))?\)) = (?<value>-?[0-9]+|(?:DATE)?'(?:[^'\\]|\\.|'')*')\)/
         guard let match = condition.wholeMatch(of: pattern) else { return nil }
-        let wrapper: QueryPlan.Step.Condition.Wrapper
+        let wrapper: QueryPlan.Step.Condition.Wrapper, isText = match.value.hasSuffix("'")
         switch (match.call, match.rest) {
-        case ("lower", nil): wrapper = .lower
-        case ("upper", nil): wrapper = .upper
-        case ("trim", nil): wrapper = .trim
-        case ("cast", " as date"): wrapper = .day
-        case ("cast", let rest?) where rest.hasPrefix(" as char") && !rest.hasSuffix(" binary"): wrapper = .cast
+        case ("lower", nil) where isText: wrapper = .lower
+        case ("upper", nil) where isText: wrapper = .upper
+        case ("trim", nil) where isText: wrapper = .trim
+        case ("cast", " as date") where isText: wrapper = .day
+        // A text that is no number would be 0 for the column itself.
+        case ("cast", let rest?) where rest.hasPrefix(" as char") && !rest.hasSuffix(" binary") && match.value.wholeMatch(of: /'?(?:0|-?[1-9][0-9]*)'?/) != nil:
+            wrapper = .cast
         case ("coalesce", _), ("ifnull", _):
             guard let other = match.other, QueryPlan.Step.Condition.areDifferent(String(other), String(match.value)) else { return nil }
             wrapper = .fallback
         default: return nil
         }
-        return (match.name.replacingOccurrences(of: "``", with: "`"), wrapper)
+        return (match.name.replacingOccurrences(of: "``", with: "`"), isText ? .text : .number, wrapper)
     }
 
     private static func tableNames(in value: PlanJSON) -> [String] {
@@ -711,7 +715,7 @@ enum MySQLPlan {
                 let alias = node["table_name"]?.string, names.mayUseNewIndex(alias), case let kept = examined * filtered / 100
             else { return nil }
             if let column = MySQLPlan.column(in: text) { return .init(column: column.name, comparison: column.as, rowsKept: kept, isRange: column.isRange) }
-            return MySQLPlan.wrappedColumn(in: text).map { .init(column: $0.name, rowsKept: kept, wrapper: $0.wrapper) }
+            return MySQLPlan.wrappedColumn(in: text).map { .init(column: $0.name, comparison: $0.as, rowsKept: kept, wrapper: $0.wrapper) }
         }
 
         /// What it says itself, and not what is said inside it.

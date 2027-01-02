@@ -86,12 +86,15 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             /// any collation. False where that is not clear.
             public static func areDifferent(_ one: String, _ other: String) -> Bool {
                 func plain(_ text: String) -> (text: String, isText: Bool)? {
+                    // PostgreSQL writes `'-1'::integer` beside a plain `5`.
+                    if let number = text.wholeMatch(of: /'(-?[0-9.]+)'::(?:smallint|integer|bigint|numeric)/) { return (String(number.output.1), false) }
                     if let quoted = text.wholeMatch(of: /'([A-Za-z0-9 _.:-]*)'(?:::.*)?/) { return (quoted.output.1.lowercased().replacing(/^ +| +$/, with: ""), true) }
-                    return text.wholeMatch(of: /-?[0-9]+/).map { (String($0.output), false) }
+                    return text.wholeMatch(of: /-?[0-9.]+/).map { (String($0.output), false) }
                 }
                 guard let one = plain(one), let other = plain(other), one.isText == other.isText else { return false }
                 // `'5.0'` and `'5'` can be one number.
-                if let first = Double(one.text), let second = Double(other.text) { return first != second }
+                // And `nan`, which no number is equal to, is one value.
+                if let first = Double(one.text), let second = Double(other.text), !(first.isNaN && second.isNaN) { return first != second }
                 return one.text != other.text
             }
 

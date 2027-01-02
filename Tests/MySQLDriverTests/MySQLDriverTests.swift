@@ -2643,7 +2643,7 @@ struct MySQLPlanTests {
         #expect(wrapped("(cast(`o`.`n` as char charset utf8mb4) = '5')") == "n cast")
         #expect(wrapped("(coalesce(`o`.`name`,'') = 'x')") == "name fallback" && wrapped("(ifnull(`o`.`n`,0) = 5)") == "n fallback")
         for other in [
-            "(ifnull(`o`.`n`,0) = 0)", "(coalesce(`o`.`name`,'X') = 'x')", "(coalesce(`o`.`a`,`o`.`b`) = 5)", "(lower(`o`.`name`) = `o`.`other`)",
+            "(lower(`o`.`name`) = 5)", "(trim(`o`.`name`) = 5)", "(cast(`o`.`n` as char charset utf8mb4) = 'x')", "(ifnull(`o`.`n`,0) = 0)", "(coalesce(`o`.`name`,'X') = 'x')", "(coalesce(`o`.`a`,`o`.`b`) = 5)", "(lower(`o`.`name`) = `o`.`other`)",
             "(lower(`o`.`name`) <> 'x')", "(lower(`o`.`name`,'x') = 'y')", "(cast(`o`.`name` as char charset binary) = 'x')", "(year(`o`.`at`) = 2026)",
             "((lower(`o`.`name`) = 'x') and (`o`.`n` = 5))", "(lower(trim(`o`.`name`)) = 'x')", "(lower(`o`.`name`) = <cache>(upper('x')))",
         ] { #expect(wrapped(other) == nil, "\(other)") }
@@ -2654,10 +2654,10 @@ struct MySQLPlanTests {
         try await looking(in: "plan_unused", [
             """
             create table big (id int primary key, name varchar(20), cased varchar(20) collate utf8mb4_bin, kind varchar(20), n int, at datetime, ts timestamp,
-                plain varchar(20), key (name), key (cased), key (kind), key (n), key (at), key (ts)) character set utf8mb4 stats_sample_pages = 1000
+                plain varchar(20), fits varchar(512) collate utf8mb4_bin, wide varchar(513) collate utf8mb4_bin, key (fits), key (wide), key (name), key (cased), key (kind), key (n), key (at), key (ts)) character set utf8mb4 stats_sample_pages = 1000
             """,
             """
-            insert into big select n, concat('N', n), concat('C', n), concat('K', n % 3), n, '2020-01-01' + interval n hour, '2020-01-02' + interval n * 2 minute, n from
+            insert into big select n, concat('N', n), concat('C', n), concat('K', n % 3), n, '2020-01-01' + interval n hour, '2020-01-02' + interval n * 2 minute, n, concat('F', n), concat('W', n) from
                 (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 + f.d * 10000 n from digits a, digits b, digits c, digits e, digits f where f.d < 2) m
             """, "analyze table big",
         ]) { (writer, looker) async throws in
@@ -2682,10 +2682,11 @@ struct MySQLPlanTests {
             #expect(number?.sql == nil && number?.reason.contains("in quotes") == true)
             for test in [
                 // Few kinds, no index, a value that is the fallback, and what is not understood.
-                "lower(kind) = 'k1'", "plain = 5", "lower(plain) = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3", "date(at) > '2020-02-01'",
+                "lower(kind) = 'k1'", "plain = 5", "lower(cased) = 5", "trim(name) = 5", "lower(name) = 5", "ifnull(name, 0) = 5",
+                "coalesce(n, '') = 'x'", "coalesce(n, 'none') = ''", "lower(wide) = 'w5'", "trim(wide) = 'W5'", "lower(plain) = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3", "date(at) > '2020-02-01'",
                 "lower(name) in ('n5', 'n6')", "lower(name) = 'n5' and plain = '5'", "name > 5",
             ] { #expect(try await advice(test) == nil, "\(test)") }
-            for (test, function, name) in [("lower(cased) = 'c5'", "lower", "cased"), ("trim(name) = 'N5'", "trim", "name")] {
+            for (test, function, name) in [("lower(cased) = 'c5'", "lower", "cased"), ("lower(fits) = 'f5'", "lower", "fits"), ("trim(name) = 'N5'", "trim", "name")] {
                 let found = try #require(try await advice(test))
                 #expect(found.sql == "CREATE INDEX `big_\(name)_idx` ON `big` ((\(function)(`\(name)`)));", "\(test)")
                 _ = try await writer.run(try #require(found.sql), rowLimit: 1)

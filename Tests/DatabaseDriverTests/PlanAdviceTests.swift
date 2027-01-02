@@ -102,8 +102,8 @@ import Testing
     }
 
     @Test func valuesAreOnlyDifferentWhereThatIsClear() {
-        for (one, other) in [("''", "'x'"), ("0", "5"), ("''::text", "'x'::text"), ("'a b'", "'ab'")] { #expect(Condition.areDifferent(one, other)) }
-        for (one, other) in [("'X'", "'x'"), ("'x '", "'x'"), ("5", "5"), ("0", "'x'"), ("'5.0'", "'5'"), ("'é'", "'e'"), ("'it''s'", "'x'"), ("''", "$1")] {
+        for (one, other) in [("''", "'x'"), ("0", "5"), ("''::text", "'x'::text"), ("'a b'", "'ab'"), ("'0'::bigint", "5"), ("'-1'::integer", "5"), ("'nan'", "'x'")] { #expect(Condition.areDifferent(one, other)) }
+        for (one, other) in [("'X'", "'x'"), ("'x '", "'x'"), ("5", "5"), ("0", "'x'"), ("'5.0'", "'5'"), ("'nan'", "'NaN'"), ("'NaN'::numeric", "'NaN'::numeric"), ("'5'::bigint", "5"), ("'5'::text", "5"), ("'é'", "'e'"), ("'it''s'", "'x'"), ("''", "$1")] {
             #expect(!Condition.areDifferent(one, other), "\(one) \(other)")
         }
     }

@@ -289,8 +289,8 @@ public protocol DatabaseConnection: Sendable {
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
     /// Why an index on the column does not serve a step with this condition,
-    /// and what would; nil where that is not known, or would not help. It does
-    /// not look at the indexes there are.
+    /// and what would; nil where that is not known, or would not help. Asked
+    /// only where there is such an index.
     func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex?
 
     /// The statements that have the counters behind a table's columns go on

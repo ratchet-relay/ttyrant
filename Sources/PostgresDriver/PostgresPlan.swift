@@ -311,6 +311,8 @@ extension PostgresConnection {
     /// column's values: its most common ones, and those that divide the others
     /// into equal parts. There is advice only where even the most common
     /// result of the expression is in few rows, as the value is not looked at.
+    /// An index with another collation than the column's does not serve the column either.
+    /// `character` alone would be one character long, so that type is called `bpchar`.
     func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? {
         let isCastToText = condition.wrapper == nil && condition.comparison == .text
         guard condition.wrapper != nil || isCastToText else { return nil }
@@ -336,7 +338,7 @@ extension PostgresConnection {
             let found = try self.withFullNames(find: {}) {
                 try self.rows(
                     """
-                    select n.nspname, case t.typname when 'bpchar' then 'character' else format_type(t.oid, null) end,
+                    select n.nspname, case t.typname when 'bpchar' then 'bpchar' else format_type(t.oid, null) end,
                            t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675)),
                            s.avg_width <= 200
                     from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -345,6 +347,9 @@ extension PostgresConnection {
                         join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
+                      and exists (select 1 from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am m on m.oid = x.relam
+                                  where i.indrelid = c.oid and i.indkey[0] = a.attnum and i.indcollation[0] = a.attcollation
+                                    and i.indisvalid and i.indpred is null and m.amname = 'btree')
                       and t.typname in (\(types)) and t.typnamespace = 'pg_catalog'::regnamespace
                       and (select max(part) from (
                               select sum(v.part) as part from (
@@ -571,7 +576,8 @@ enum PostgresPlan {
         if let cast = left.wholeMatch(of: /\((.+)\)::(?:numeric|double precision)/), value.wholeMatch(of: /'?-?[0-9]+(?:\.0*)?(?:'::.+)?/) != nil {
             return name(cast.output.1).map { ($0, .cast) }
         }
-        if left.hasPrefix("(COALESCE("), left.hasSuffix(")::text") { left = left.dropFirst().dropLast(")::text".count) }
+        // Not of a `character`: that is compared as a text then, also without the `coalesce`.
+        if left.hasPrefix("(COALESCE("), left.hasSuffix("::character varying))::text") { left = left.dropFirst().dropLast(")::text".count) }
         if let call = left.wholeMatch(of: /COALESCE\((.+), (-?[0-9.]+|'(?:[^']|'')*'::[a-z ]+)\)/),
             QueryPlan.Step.Condition.areDifferent(String(call.output.2), String(value)) {
             return name(call.output.1).map { ($0, .fallback) }
