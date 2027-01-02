@@ -40,6 +40,52 @@ import Testing
         #expect(isWorth([.init(.expression("lower(customer_id)"))]))
     }
 
+    private func counting(_ test: QueryPlan.Step.CountTest?, runs: Double?, cost: Double = 50) -> QueryPlan.Step {
+        .init(.aggregate, name: "Aggregate", timesRun: runs, ownCost: 1, testedCount: test.flatMap { test in runs.map { .init(test, runs: $0) } }, steps: [scan(cost, nil)])
+    }
+
+    @Test func aCountThatRunsOftenAndCostsMuchGetsAdvice() {
+        func advice(_ subquery: QueryPlan.Step) -> [Int: PlanAdvice] {
+            PlanAdvice.onCounts(in: QueryPlan(steps: [.init(.scan, name: "Seq Scan", table: "customers", ownCost: 50, steps: [subquery])]))
+        }
+        let found = advice(counting(.isAny, runs: 98_765))
+        #expect(found.keys.map { $0 } == [1] && found[1]?.sql == nil)
+        #expect(found[1]?.reason.contains("rows of orders about 99,000 times") == true)
+        #expect(found[1]?.reason.contains("Use exists (") == true)
+        #expect(advice(counting(.isNone, runs: 100))[1]?.reason.contains("Use not exists (") == true)
+        for other in [counting(nil, runs: 1000), counting(.isAny, runs: nil), counting(.isAny, runs: 99), counting(.isAny, runs: 1000, cost: 5)] {
+            #expect(advice(other).isEmpty)
+        }
+    }
+
+    @Test func aCountBesideOtherConditionsGoesByTheRowsThatPass() {
+        func advice(_ least: Double, cost: Double = 50) -> PlanAdvice? {
+            var subquery = counting(.isAny, runs: 2000, cost: cost)
+            subquery.testedCount?.leastRuns = least
+            return PlanAdvice.onCounts(in: QueryPlan(steps: [.init(.scan, name: "Seq Scan", table: "customers", ownCost: 50, steps: [subquery])]))[1]
+        }
+        #expect(advice(800)?.reason.contains("rows of orders up to 2,000 times,") == true)
+        #expect(advice(99, cost: 5000) == nil && advice(200) == nil && advice(200, cost: 5000) != nil)
+    }
+
+    @Test func aComparisonIsToldFromOneOfSeveral() {
+        func isAlone(_ text: String) -> Bool? {
+            QueryPlan.Step.CountTest.isAlone(from: text.firstRange(of: "(#")!.lowerBound, in: text, escapesWithBackslash: false)
+        }
+        #expect(isAlone("(# > 0)") == true && isAlone("((# > 0))") == true)
+        #expect(isAlone("((c.a = 'x) or (') AND (# > 0))") == false && isAlone("((# > 0) and c.flag and (c.b = 1))") == false)
+        for other in ["((c.a = 1) OR (# > 0))", "(NOT (# > 0))", "CASE WHEN (# > 0) THEN 1 END", "((c.a = 1) AND ((c.b = 2) OR (# > 0)))", "<if>(x, (# > 0))"] {
+            #expect(isAlone(other) == nil, "\(other)")
+        }
+    }
+
+    @Test func manyTablesAreNotNamed() {
+        func reason(_ tables: [String]) -> String { PlanAdvice.reason(.init(.isAny, runs: 1000), isPerProcess: true, tables: tables) }
+        #expect(reason(["a", "b", "a"]).contains("counts rows of a and b about 1,000 times in each process,"))
+        #expect(reason(["a", "b", "c"]).contains("counts rows about"))
+        #expect(reason([]).contains("counts rows about"))
+    }
+
     @Test func aGuessIsSaidToBeOne() {
         let guess = PlanAdvice.reason(scan(1, few), .init(column: "status", rowsKept: 100_000), rows: 1_000_000, isGuess: true)
         #expect(guess.contains("only guesses") && !guess.contains("100"))

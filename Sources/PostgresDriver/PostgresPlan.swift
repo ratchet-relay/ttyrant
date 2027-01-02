@@ -455,7 +455,7 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            condition: condition(of: node), steps: node.children.map(step))
+            condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
     }
 
     private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
@@ -464,6 +464,99 @@ enum PostgresPlan {
         else { return nil }
         return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1),
             isRange: column.isRange)
+    }
+
+    private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
+        // Where a limit stops it, the server guesses how many rows it takes to find enough.
+        guard let test = node.countTest, !node.mayStopEarly, node.timesPaid >= node.runs * 0.99, let least = node.leastCounted else { return nil }
+        return .init(test, runs: node.timesPaid, leastRuns: node.timesPaid * least, isUsedElsewhere: node.isCountUsedElsewhere)
+    }
+
+    /// What a subquery does, without its own names and its numbers, to be told
+    /// from another by. The server copies a count that the statement has once,
+    /// where it merges a view or a query in `FROM`, and gives the copy's tables other names.
+    private static func shape(of subquery: Node) -> String {
+        func all(_ node: Node) -> [Node] { [node] + node.children.flatMap(all) }
+        let nodes = all(subquery)
+        var names: [String: String] = [:]
+        for node in nodes {
+            for name in [node.json["Alias"] as? String, node.subplanName].compactMap({ $0 }) where !name.isEmpty && names[name] == nil {
+                names[name] = "#\(names.count)"
+            }
+        }
+        func plain(_ text: String) -> String {
+            text.replacing(/'(?:[^']|'')*'|"(?<quoted>(?:[^"]|"")+)"(?=\.)|(?<bare>[\p{L}_][\p{L}\p{N}_$]*)(?=\.)|(?<plan>(?:SubPlan|InitPlan) \w+)/) { match in
+                let name = match.output.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? (match.output.bare ?? match.output.plan).map(String.init)
+                return name.flatMap { names[$0] } ?? String(match.output.0)
+            }
+        }
+        func shape(_ node: Node) -> String {
+            let texts = node.texts.filter { $0.key != "Alias" }.map { "\($0.key): \(plain($0.text))" }.sorted()
+            return "(" + (texts + node.children.map(shape)).joined(separator: "\n") + ")"
+        }
+        return shape(subquery)
+    }
+
+    /// What a subquery's count is compared for, where it counts all its rows
+    /// and every step that names it only compares it: `((SubPlan 1) > 0)`.
+    /// One with a `GROUP BY` can give no row, or several.
+    private static func countTest(of subquery: Node, in all: [Node]) -> QueryPlan.Step.CountTest? {
+        guard subquery.type == "Aggregate", subquery.json["Strategy"] as? String == "Plain",
+            subquery.json["Filter"] == nil, subquery.json["Group Key"] == nil, subquery.json["Grouping Sets"] == nil,
+            let output = subquery.json["Output"] as? [String], output.count == 1, output[0].wholeMatch(of: /count\((?:\*|[0-9]+)\)/) != nil
+        else { return nil }
+        let name = subquery.subplanName
+        var found: QueryPlan.Step.CountTest?
+        for (_, text) in all.flatMap(\.texts) where Node.says(name, in: text) {
+            let tests = countTests(of: name, in: text)
+            guard let test = found ?? tests.first ?? nil, tests.allSatisfy({ $0 == test }) else { return nil }
+            found = test
+        }
+        return found
+    }
+
+    /// The part of a subquery's runs that its steps need for the rows they
+    /// give. The server has it in the cost for every row, and tests what is
+    /// cheaper first: each row that passes was counted for, and the others may not have been.
+    private static func leastCounted(_ subquery: Node, by users: [Node]) -> Double? {
+        var all = 0.0, least = 0.0
+        for user in users {
+            guard let use = user.uses.first(where: { $0.subquery === subquery }), use.runs > 0 else { return nil }
+            var part = 1.0
+            for (key, text) in user.texts(naming: subquery) {
+                for comparison in comparisons(of: subquery.subplanName, in: text) {
+                    guard let comparison,
+                        let isAlone = QueryPlan.Step.CountTest.isAlone(from: comparison.start, in: text, escapesWithBackslash: false),
+                        isAlone || key == "Filter"
+                    else { return nil }
+                    guard !isAlone else { continue }
+                    // The server never says less than 1, also where there is none.
+                    guard user.rows > 1 else { return nil }
+                    part = min(part, user.rows / use.runs)
+                }
+            }
+            all += user.runs * use.runs
+            least += user.runs * use.runs * part
+        }
+        return all > 0 ? least / all : nil
+    }
+
+    /// For each time that a text names a subquery, what it is compared for there.
+    static func countTests(of name: String, in text: String) -> [QueryPlan.Step.CountTest?] { comparisons(of: name, in: text).map { $0?.test } }
+
+    /// The same, with where each comparison starts.
+    private static func comparisons(of name: String, in text: String) -> [(test: QueryPlan.Step.CountTest, start: String.Index)?] {
+        text.ranges(of: name).filter { Node.says(name, in: String(text[$0.lowerBound...].prefix(name.count + 1))) }.map { range in
+            let before = text[..<range.lowerBound], after = text[range.upperBound...]
+            if before.hasSuffix("(("), let match = after.prefixMatch(of: /\) (<>|[<>]=|[<>=]) (?:([0-9]+)|'([0-9]+)'::bigint)\)/) {
+                let start = text.index(range.lowerBound, offsetBy: -2)
+                return QueryPlan.Step.CountTest("\(match.output.1)\(match.output.2 ?? match.output.3 ?? "")").map { ($0, start) }
+            }
+            if after.hasPrefix("))"), let match = before.firstMatch(of: /\((?:([0-9]+)|'([0-9]+)'::bigint) (<>|[<>]=|[<>=]) \($/) {
+                return QueryPlan.Step.CountTest("\(match.output.1 ?? match.output.2 ?? "")\(match.output.3)").map { ($0, match.range.lowerBound) }
+            }
+            return nil
+        }
     }
 
     /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.
@@ -556,6 +649,26 @@ enum PostgresPlan {
             // One whole run at least: a later part of an `Append` may never start.
             rowsPaid >= max(timesPaid, 1) * 0.99 && isReached(isStartEnough: false)
         }
+        /// Whether it is a join that looks for one match only.
+        var stopsAtOne: Bool {
+            ["Semi", "Anti"].contains(json["Join Type"] as? String ?? "") || (json["Inner Unique"] as? Bool) == true
+        }
+        /// Whether how many rows it or a step inside it gives is a mere guess of the server's.
+        func isGuess(parameters: Int) -> Bool {
+            if ["Function Scan", "Table Function Scan", "CTE Scan", "WorkTable Scan", "ProjectSet"].contains(type) { return true }
+            // The plan does not show what the limit is.
+            if type == "Limit", parameters > 0 { return true }
+            // At least 1 for each partition, also where there is none.
+            if ["Append", "Merge Append"].contains(parent?.type), rows <= 1, json["Filter"] != nil { return true }
+            // A range, or a list, against what is not known yet. For one value it goes by the usual number of rows.
+            let isUnknown = texts.contains { key, text in
+                (key.hasSuffix("Filter") || key.hasSuffix("Cond"))
+                    && text.matches(of: /(.{0,3})(?:\$\d+|\(InitPlan \w+\))/).contains { !$0.output.1.hasSuffix(" = ") || $0.output.1.hasPrefix("<") }
+            }
+            return isUnknown || inner.contains { $0.relationship != "InitPlan" && $0.isGuess(parameters: parameters) }
+        }
+        /// Whether something above it may stop it early that its cost does not show.
+        var mayStopEarly: Bool { !isReached(isStartEnough: false) }
         /// Whether it runs at all, as far as the plan can tell.
         private var isStarted: Bool { timesPaid >= 0.99 && isReached(isStartEnough: true) }
 
@@ -574,8 +687,9 @@ enum PostgresPlan {
                 if !(isStartEnough && isTakenWhole) {
                     // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
                     if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
-                    let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
-                    if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
+                    if above.type == "Nested Loop", node.relationship == "Inner", above.stopsAtOne { return false }
+                    // It stops once the number it gives is past what is asked for.
+                    if above.type == "WindowAgg", above.json["Run Condition"] != nil, !isTakenWhole { return false }
                 }
                 // A plan does not show whether a step gets to ask for a subquery. A `WITH` query that is only read in one may never run.
                 if ["SubPlan", "InitPlan"].contains(node.relationship), isReader { return !isGated && node.hasStartedUser() }
@@ -689,6 +803,10 @@ enum PostgresPlan {
         var changingValues: [String: Double] = [:]
         /// Whether it has a `$0` that is no `InitPlan`'s. So old versions write such a value.
         var readsUnnamedValue = false
+        var countTest: QueryPlan.Step.CountTest?
+        var isCountUsedElsewhere = false
+        /// The part of a count's runs that there are at least. Nil where that is not known.
+        var leastCounted: Double?
         /// The subqueries that it runs, which may be listed under another step.
         var uses: [Use] = []
 
@@ -907,6 +1025,7 @@ enum PostgresPlan {
             for node in all { node.readsUnnamedValue = node.ownNamesRead().contains { $0.hasPrefix("$") && !known.contains($0) } }
             let subqueries = all.filter { $0.isSubquery && !$0.isLeftOut }
             for subquery in subqueries {
+                subquery.countTest = PostgresPlan.countTest(of: subquery, in: all)
                 var found = all.filter { !$0.texts(naming: subquery).isEmpty }
                 // A heap is only checked again for what its index was asked.
                 let others = found.filter { node in !node.texts(naming: subquery).allSatisfy { $0.key == "Recheck Cond" } }
@@ -916,6 +1035,8 @@ enum PostgresPlan {
                 if found.isEmpty, let parent = subquery.parent { found = [parent.type == "Hash" ? parent.parent ?? parent : parent] }
                 users[ObjectIdentifier(subquery)] = found
             }
+            let shapes = Set(subqueries.contains { $0.countTest != nil } ? subqueries.filter { $0.countTest == nil }.map(PostgresPlan.shape) : [])
+            for subquery in subqueries where subquery.countTest != nil { subquery.isCountUsedElsewhere = shapes.contains(PostgresPlan.shape(of: subquery)) }
             let uses = subqueries.flatMap { subquery in users[ObjectIdentifier(subquery)]!.map { ($0, $0.texts(naming: subquery).map(\.key)) } }
             if uses.contains(where: { $0.type == "Aggregate" && $1.contains("Output") }) { aggregates = try server.aggregates() }
             let filtered = Set(uses.compactMap { $1.contains { $0.hasSuffix("Filter") } && $0.rowsFound == nil ? $0.table : nil })
@@ -929,12 +1050,42 @@ enum PostgresPlan {
                 place(subquery)
                 countRuns(subquery, subqueries: subqueries)
             }
+            for subquery in subqueries where subquery.countTest != nil {
+                guard areRunsKnown(of: subquery, parameters: server.parameters) else { continue }
+                subquery.leastCounted = PostgresPlan.leastCounted(subquery, by: users[ObjectIdentifier(subquery)]!)
+            }
             for node in order.reversed() { divideCost(of: node) }
             (top.timesPaid, top.rowsPaid, top.wholePaid) = (1, 1, 1)
             for node in order { pay(node) }
         }
 
         private static func all(_ node: Node) -> [Node] { [node] + node.children.flatMap(all) }
+
+        /// Whether the server knows for how many rows a subquery is run, and
+        /// nothing ends that early which its cost does not show.
+        private func areRunsKnown(of subquery: Node, parameters: Int) -> Bool {
+            users[ObjectIdentifier(subquery)]!.allSatisfy { user in
+                guard !user.stopsAtOne, !user.isGuess(parameters: parameters) else { return false }
+                var node = user
+                while true {
+                    // Made for no row at all, or as often as a recursive query goes on.
+                    guard node.json["One-Time Filter"] == nil, node.type != "Recursive Union" else { return false }
+                    guard let above = node.parent else { return true }
+                    if node.isSubquery {
+                        for user in users[ObjectIdentifier(node)] ?? [] {
+                            for (_, text) in user.texts(naming: node) {
+                                let isHashed = Node.says("hashed \(node.subplanName)", in: text)
+                                // It is left at its first match, or not run for every row.
+                                if !isHashed, text.contains(/\b(?:ANY|ALL|EXISTS|AND|OR|CASE|COALESCE)\b/) { return false }
+                            }
+                        }
+                        return areRunsKnown(of: node, parameters: parameters)
+                    }
+                    if above.type == "Nested Loop", node.relationship == "Inner", above.outer?.isGuess(parameters: parameters) == true { return false }
+                    node = above
+                }
+            }
+        }
 
         /// Before PostgreSQL 14, an `EXISTS` can have two plans: one that is
         /// run for each row, and one that is made once and kept in a hash. The

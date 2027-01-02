@@ -90,6 +90,69 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// What a count of rows is compared for, where that is only whether there are any.
+        public enum CountTest: String, Codable, Equatable, Sendable {
+            case isAny, isNone
+
+            /// Of a comparison without its spaces, and with nothing in place
+            /// of the count: `>0`, or `0<`. Nil where it asks for more than that.
+            public init?(_ comparison: String) {
+                switch comparison {
+                case ">0", ">=1", "<>0", "0<", "1<=", "0<>": self = .isAny
+                case "=0", "<1", "<=0", "0=", "1>", "0>=": self = .isNone
+                default: return nil
+                }
+            }
+
+            /// Whether the comparison whose parenthesis is at `start` is all of a condition, and so is made for
+            /// every row. False where it is one of several that must all hold, as the server may test the others
+            /// first. Nil for anything else, such as an `or`.
+            public static func isAlone(from start: String.Index, in text: String, escapesWithBackslash: Bool) -> Bool? {
+                let quoted = escapesWithBackslash ? /'(?:[^'\\]|\\.|'')*'/.dotMatchesNewlines() : /'(?:[^']|'')*'/.dotMatchesNewlines()
+                var depth = 0, startDepth: Int?, words: [Set<String>] = [[], []]
+                var index = text.startIndex
+                while index < text.endIndex {
+                    if index == start { startDepth = depth }
+                    let rest = text[index...]
+                    if let match = rest.prefixMatch(of: quoted) ?? rest.prefixMatch(of: /(?:`(?:[^`]|``)*`|"(?:[^"]|"")*"|\w+)/) {
+                        if depth < 2 { words[depth].insert(match.output.lowercased()) }
+                        index = match.range.upperBound
+                        continue
+                    }
+                    switch text[index] {
+                    case "(": depth += 1
+                    case ")": depth -= 1
+                    case " ": break
+                    case let sign: if (0...1).contains(depth) { words[depth].insert(String(sign)) }
+                    }
+                    guard depth >= 0 else { return nil }
+                    index = text.index(after: index)
+                }
+                guard let startDepth, startDepth < 2, words[0].isEmpty else { return nil }
+                if startDepth == 0 || words[1].isEmpty { return true }
+                let others: Set = ["or", "xor", "not", "between", "case", "is", "in", "like", "=", "<", ">"]
+                return words[1].contains("and") && words[1].isDisjoint(with: others) ? false : nil
+            }
+        }
+
+        /// A subquery's count of all its rows that is only asked whether there are any.
+        public struct TestedCount: Codable, Equatable, Sendable {
+            public var test: CountTest
+            /// About how often it is made: less than `timesRun` where a limit stops the query around it early.
+            public var runs: Double
+            /// The same where the server tests the other conditions on a row first, and counts only for those that pass.
+            public var leastRuns: Double
+            /// Whether the statement makes the same count again for something else, such as to show it.
+            public var isUsedElsewhere: Bool
+
+            public init(_ test: CountTest, runs: Double, leastRuns: Double? = nil, isUsedElsewhere: Bool = false) {
+                self.test = test
+                self.runs = runs
+                self.leastRuns = min(leastRuns ?? runs, runs)
+                self.isUsedElsewhere = isUsedElsewhere
+            }
+        }
+
         public var role: Role
         /// What the server calls it, such as `Bitmap Heap Scan`.
         public var name: String
@@ -120,6 +183,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public var details: [Detail]
         /// Nil also where the driver does not understand the condition.
         public var condition: Condition?
+        /// For the first step of such a subquery. Nil also where it is not known how often it runs.
+        public var testedCount: TestedCount?
         /// The steps it takes its rows from.
         public var steps: [Step]
 
@@ -127,7 +192,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
             totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
-            condition: Condition? = nil, steps: [Step] = []
+            condition: Condition? = nil, testedCount: TestedCount? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -142,6 +207,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.isPerProcess = isPerProcess
             self.details = details
             self.condition = condition
+            self.testedCount = testedCount
             self.steps = steps
         }
     }

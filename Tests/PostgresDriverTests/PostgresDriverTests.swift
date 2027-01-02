@@ -3189,10 +3189,156 @@ struct PostgresPlanTests {
             let name = try #require(try await advice("name = 'n7'"))
             #expect(name.reason.contains("2,700"))
             // As the note says.
-            _ = try await writer.run(name.sql, rowLimit: 1)
+            _ = try await writer.run(try #require(name.sql), rowLimit: 1)
             await #expect(throws: DatabaseError.self) {
                 try await writer.run("insert into big (name) select string_agg(md5(n::text), '') from generate_series(1, 1000) n", rowLimit: 1)
             }
+        }
+    }
+
+    @Test func aComparedCountIsUnderstood() {
+        func tests(_ text: String) -> [QueryPlan.Step.CountTest?] { PostgresPlan.countTests(of: "SubPlan 1", in: text) }
+        #expect(tests("((c.n > 5) AND ((SubPlan 1) > 0))") == [.isAny])
+        #expect(tests("(((SubPlan 1) <= 0) OR ('1'::bigint <= (SubPlan 1)))") == [.isNone, .isAny])
+        #expect(tests("((SubPlan 10) > 0)").isEmpty)
+        for other in ["((SubPlan 1) > 10)", "((SubPlan 1) > c.n)", "(((SubPlan 1) + 1) > 0)", "(SubPlan 1)", "((SubPlan 1) = 1)"] {
+            #expect(tests(other) == [nil], "\(other)")
+        }
+    }
+
+    /// What the advice says of a count is held against what the server does.
+    @Test func adviceOnACountDoesNotSayItRunsMoreThanItDoes() async throws {
+        try await looking(in: "plan_loops", ofDatabase: "plan_loops", """
+            create table customers (id int primary key, grp int, n int, email text); create table grps (id int primary key, name text);
+            create table members (id int primary key, g int, customer int); create table items (id int primary key, customer int);
+            insert into customers select n, n % 2, n % 10, 'u' || n from generate_series(1, 2000) n;
+            insert into grps select n, 'g' || n from generate_series(0, 9) n;
+            insert into members select n, n % 10, n from generate_series(1, 2000) n;
+            insert into items select n, n % 1500 from generate_series(1, 20000) n;
+            create index on customers (grp, email); create index on members (g); create index on items (customer);
+            create table orders (id int primary key, customer int, status text); create index on orders (customer);
+            insert into orders select n, n % 2000, case when n % 5000 = 0 then 'failed' else 'done' end from generate_series(1, 20000) n;
+            create table parts (id int, email text) partition by hash (id);
+            do $$ begin for n in 0..199 loop execute format('create table parts_%s partition of parts for values with (modulus 200, remainder %s)', n, n); end loop; end $$;
+            insert into parts select id, email from customers;
+            analyze;
+            """) { (writer, looker) async throws in
+            func count(_ of: String) -> String { "(select count(*) from items i where i.customer = \(of)) > 0" }
+            /// With the values that its parameters have when it is run.
+            func check(_ sql: String, isAdvised: Bool?, parameter: String = "") async throws {
+                let plan = try await looker.plan(sql, values: [])
+                let said = PlanAdvice.onCounts(in: plan).keys.compactMap { all(plan.steps)[$0].testedCount }.map { ($0.leastRuns, $0.runs) }.max { $0.0 < $1.0 }
+                let text = try await writer.run("explain analyze \(sql.replacingOccurrences(of: "$1", with: parameter))", rowLimit: 2000).first?.rows.compactMap { $0.first ?? nil }.joined(separator: "\n") ?? ""
+                // The step below the name of a subquery.
+                let made = text.matches(of: /SubPlan.*\n.*Aggregate.*loops=([0-9]+)/).compactMap { Double($0.output.1) }.max() ?? 0
+                #expect((said?.0 ?? 0) <= made * 1.5 + 50, "\(sql), said \(String(describing: said))\n\(text)")
+                if let isAdvised { #expect((said != nil) == isAdvised, "\(sql), made \(made) times\n\(text)") }
+            }
+            for sql in [
+                "select id from customers c where \(count("c.id"))", "select id, \(count("c.id")) has from customers c",
+                "select id from customers c where grp = 1 and \(count("c.id"))", "select o.id from grps g join members o on o.g = g.id where \(count("o.customer"))",
+                "select id from customers c where \(count("c.id")) order by n limit 10",
+            ] { try await check(sql, isAdvised: true) }
+            for sql in [
+                "select * from customers c where grp = 1 and email = 'u1007' and \(count("c.id"))", "select id, \(count("c.id")) has from customers c where email = 'u7'",
+                "select c.id from customers c join members o on o.id = c.id where c.email = 'u7' and \(count("o.id"))",
+                "select * from (select * from customers where email = 'u7' limit 1000) c where \(count("c.id"))",
+                "select id from customers c where \(count("c.id")) limit 10", "select id, case when email = 'u7' then \(count("c.id")) end from customers c",
+                // Never less than 1 row, for each run or partition.
+                """
+                select c.id, (select max(o.id) from orders o where o.customer = c.id and o.status = 'failed' and \(count("o.id"))) from customers c
+                """,
+                "select id from parts c where email = 'u7' and \(count("c.id"))",
+                "select c.id from parts c join members o on o.id = c.id where c.email = 'u7' and \(count("o.customer"))",
+                // Stopped by a row's number.
+                "select * from (select id, row_number() over (order by id) rn from customers c where \(count("c.id"))) s where rn <= 10",
+                "select * from (select id, \(count("c.id")) has, row_number() over (order by id) rn from customers c) s where rn <= 10",
+                // Left at the first match.
+                "select id, g.id in (select o.g from members o where o.g = g.id and \(count("o.customer"))) from grps g",
+                "select id from grps g where g.id not in (select o.g from members o where o.g >= g.id and \(count("o.customer")))",
+                "select g.id from grps g where exists (select 1 from members o where \(count("o.customer + g.id")))",
+                "select g.id from grps g where not exists (select 1 from members o where \(count("o.customer + g.id")))",
+                // Nothing the server knows.
+                "select id from generate_series(1, 5) c(id) where \(count("c.id"))",
+                "select id from customers c where \(count("c.id")) and exists (select 1 from grps where id > 50)",
+                "with recursive c(id) as (select 1 union all select m.id from c join members m on m.g = c.id + 20 where \(count("m.id"))) select * from c",
+            ] { try await check(sql, isAdvised: false) }
+            for (sql, parameter) in [
+                ("select id from orders c where \(count("c.id")) limit $1", "10"), ("select id from orders c where id > $1 and \(count("c.id"))", "19995"),
+                ("select id from orders c where id = any($1) and \(count("c.id"))", "'{1}'::int[]"),
+                ("select c.id from orders c join members o on o.id = c.customer where c.id > $1 and \(count("o.id"))", "19995"),
+                ("select c.id from (select * from orders limit $1) c where \(count("c.id"))", "5"),
+            ] { try await check(sql, isAdvised: false, parameter: parameter) }
+            try await check("select id from customers c where grp = $1 and \(count("c.id"))", isAdvised: true, parameter: "1")
+            for sql in [
+                "select distinct g.name from grps g join members o on o.g = g.id where \(count("o.customer"))",
+                "select g.name from grps g where g.id in (select o.g from members o where \(count("o.customer")))",
+                "select g.name from grps g where exists (select 1 from members o where o.g = g.id and \(count("o.customer")))",
+                "select id from customers c where id in (select customer from members) and \(count("c.id"))",
+                "select c.id from customers c left join members o on o.g = c.id where o.id is null and \(count("c.id"))",
+                "select * from (select id, n, \(count("c.id")) has from customers c limit 10) s order by n",
+                "select id from customers c order by \(count("c.id")) limit 5", "select n, count(*) from customers c group by n having \(count("c.n"))",
+                "select c.id, o.id from customers c join members o on o.customer = c.id where \(count("o.id")) order by c.id limit 10",
+                "select id from customers c where \(count("c.id")) union select id from members",
+            ] { try await check(sql, isAdvised: nil) }
+        }
+    }
+
+    @Test func aCountOnlyToSeeWhetherThereAreAnyGetsAdvice() async throws {
+        try await looking(in: "plan_counts", ofDatabase: "plan_counts", """
+            create table customers (id int primary key, n int); create table items (id int primary key, customer int, size int);
+            insert into customers select n, n from generate_series(1, 2000) n;
+            insert into items select n, n % 1500, n from generate_series(1, 40000) n;
+            create index on items (customer);
+            analyze customers; analyze items;
+            """) { (_, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                let plan = try await looker.plan(sql, values: []), found = await looker.advice(on: plan)
+                let steps = all(plan.steps)
+                #expect(found.keys.allSatisfy { steps[$0].name == "Aggregate" })
+                return Array(found.values)
+            }
+            func count(_ what: String = "count(*)", _ rest: String = "") -> String { "(select \(what) from items i where i.customer = c.id \(rest))" }
+            func customers(_ test: String) -> String { "select id from customers c where \(test)" }
+            for test in ["\(count()) > 0", "\(count()) >= 1", "\(count()) <> 0", "0 < \(count())", "\(count("count(1)")) > 0", "n > 5 and \(count()) > 0"] {
+                let found = try await advice(customers(test))
+                #expect(found.count == 1 && found.first?.sql == nil, "\(test)")
+                #expect(found.first?.reason.contains("rows of items \(test.hasPrefix("n >") ? "up to" : "about") 2,000 times") == true, "\(test)")
+                #expect(found.first?.reason.contains("Use exists (") == true, "\(test)")
+            }
+            for test in ["\(count()) = 0", "\(count()) < 1", "not \(count()) > 0"] {
+                #expect(try await advice(customers(test)).first?.reason.contains("Use not exists (") == true, "\(test)")
+            }
+            for sql in [
+                customers("\(count("count(size)")) > 0"), customers("\(count("count(distinct size)")) > 0"), customers("\(count()) > 5"),
+                customers("\(count("count(*) filter (where size > 3)")) > 0"), customers("\(count()) = n"),
+                customers("\(count("count(*)", "group by customer")) = 0"), customers("\(count("count(*)", "having count(*) > 2")) > 0"),
+                customers("\(count("count(*)", "limit 1")) > 0"), customers("\(count("count(*)", "offset 1")) > 0"),
+                customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"), customers("id < 50 and \(count()) > 0"),
+                "select id, \(count()) from customers c",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What is cheaper is tested first, and here leaves few rows to count for. With an `or`, that is not known.
+            for test in ["n = 7 and \(count()) > 0", "\(count()) > 0 and n = 7", "n > 5 or \(count()) > 0"] {
+                #expect(try await advice(customers(test)).isEmpty, "\(test)")
+            }
+            // How often it runs under a limit, and not how often it could.
+            for sql in [customers("\(count()) > 0 limit 10"), "select exists (\(customers("\(count()) > 0")))"] {
+                #expect(try await advice(sql).isEmpty, "\(sql)")
+            }
+            #expect(try await advice(customers("\(count()) > 0 order by n limit 10")).count == 1)
+            // A count that is shown as well, which the server copies, and one in a view of it.
+            let shown = "select c.id, c.n, \(count()) k from customers c"
+            for sql in [
+                "select id, k from (\(shown)) s where k > 0", "with s as (\(shown)) select id, k from s where k > 0",
+                "select id from (\(shown)) s where k > 0 order by k", "select id, \(count()) from customers c where \(count()) > 0",
+            ] {
+                let found = try await advice(sql)
+                #expect(found.count == 1 && found.first?.reason.contains("Keep the count where it is used") == true, "\(sql)")
+            }
+            // Here it is not, or is another one.
+            for sql in [
+                "select id from (\(shown)) s where k > 0", "select id, (select count(*) from items i where i.size = c.id) from customers c where \(count()) > 0",
+            ] { #expect(try await advice(sql).contains { $0.reason.hasPrefix("This subquery counts") }, "\(sql)") }
         }
     }
 
@@ -3248,7 +3394,7 @@ struct PostgresPlanTests {
             _ = try await writer.run(#"alter table "Big" add fresh int default 1"#, rowLimit: 1)
             #expect(try await advice(#"select * from "Big" where fresh = 1"#).isEmpty)
             // What it says works, and then there is nothing left to say.
-            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            _ = try await writer.run(try #require(found.first?.sql), rowLimit: 1)
             let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])
             #expect(all(plan.steps).contains { $0.index == "Big_customer_idx" })
             #expect(await looker.advice(on: plan).isEmpty)

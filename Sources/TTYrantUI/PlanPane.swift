@@ -279,10 +279,10 @@ final class PlanPane: NSView {
         let detail = detailScroll.isHidden ? 0 : min(300, (bounds.width * 0.45).rounded())
         // A line between them.
         graphScroll.frame = NSRect(x: 0, y: top, width: max(rest.width - detail - (detail > 0 ? 1 : 0), 0), height: rest.height)
-        let hasAdvice = detail > 0 && pickedAdvice != nil
-        for button in [copyButton, openButton] { button.isHidden = !hasAdvice }
+        let hasSQL = detail > 0 && pickedAdvice?.sql != nil
+        for button in [copyButton, openButton] { button.isHidden = !hasSQL }
         let copySize = copyButton.fittingSize, openSize = openButton.fittingSize
-        let actions = hasAdvice ? copySize.height + 16 : 0
+        let actions = hasSQL ? copySize.height + 16 : 0
         let left = bounds.width - detail
         detailScroll.frame = NSRect(x: left, y: top, width: detail, height: max(rest.height - actions, 0))
         copyButton.frame = NSRect(origin: NSPoint(x: left + 12, y: bounds.height - actions + 8), size: copySize)

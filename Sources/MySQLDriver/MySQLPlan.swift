@@ -288,23 +288,34 @@ enum MySQLPlan {
         }
         var names = names
         names.keepOwnNames(in: tableNames(in: .object(block)))
-        return Reader(names: names, selects: selects).parts(of: "query_block", .object(block), Reader.Around()).all
+        return Reader(names: names, selects: selects).parts(of: "query_block", .object(block), Reader.Around(conditions: conditions(in: .object(block)))).all
     }
 
     /// The steps without the conditions of those that may not read all of
-    /// their table, which a plan does not show. Under a limit, a sort and a
+    /// their table, and without the counts made for the rows of such a one, which a plan does not show. Under a limit, a sort and a
     /// temporary table are made of all the rows, and what else there is stops with it.
     static func leavingOutStopped(_ steps: [QueryPlan.Step], stop: MySQLTableNames.Stop) -> [QueryPlan.Step] {
-        func checked(_ step: QueryPlan.Step, _ isReadWhole: Bool) -> QueryPlan.Step {
+        /// Which of the tables inside a step are read whole.
+        enum Whole { case none, first, all }
+        func checked(_ step: QueryPlan.Step, _ whole: Whole, isForAllRows: Bool = false) -> QueryPlan.Step {
             var step = step
+            let isReadWhole = whole != .none
             if stop == .atAMatch || (stop == .atALimit && !isReadWhole) { step.condition = nil }
-            let takesAll = step.details.contains { ["using filesort", "using temporary table"].contains($0.label) && $0.value == "yes" }
+            if stop == .atAMatch || (stop == .atALimit && !isForAllRows) { step.testedCount = nil }
+            func uses(_ label: String) -> Bool { step.details.contains { $0.label == label && $0.value == "yes" } }
+            // Without a temporary table it sorts the first table of a join, and then joins the others row by row.
+            let inside: Whole = whole == .all || uses("using temporary table") ? .all : uses("using filesort") ? .first : whole
             // What is in a table's step is another query.
             let passesOn = [.join, .sort, .aggregate].contains(step.role)
-            step.steps = step.steps.map { checked($0, passesOn && (takesAll || isReadWhole)) }
+            // Those of a table that the server makes of a subquery can be for the rows of that subquery.
+            let isForAllRows = !passesOn && isReadWhole && step.table != nil
+            step.steps = step.steps.enumerated().map { place, each in
+                let isLeftOut = !passesOn || (step.role == .join && inside == .first && place > 0)
+                return checked(each, isLeftOut ? .none : inside, isForAllRows: isForAllRows)
+            }
             return step
         }
-        return steps.map { checked($0, false) }
+        return steps.map { checked($0, .none) }
     }
 
     /// The column in "(`shop`.`o`.`id` = 5)", or in two such with `and` between them.
@@ -325,6 +336,18 @@ enum MySQLPlan {
             node.members.flatMap { member in
                 (member.key == "table" ? [member.value.object].compactMap { $0.flatMap { isDerived($0) ? nil : $0["table_name"]?.string } } : [])
                     + tableNames(in: member.value)
+            }
+        default: []
+        }
+    }
+
+    /// What the tables in an object are filtered by, without those of subqueries that run for their rows.
+    private static func conditions(in value: PlanJSON) -> [String] {
+        switch value {
+        case .array(let list): list.flatMap(conditions)
+        case .object(let node):
+            node.members.filter { !$0.key.contains("subqueries") }.flatMap { member in
+                member.key.hasSuffix("condition") ? [member.value.string ?? ""] : conditions(in: member.value)
             }
         default: []
         }
@@ -380,9 +403,13 @@ enum MySQLPlan {
             var rowsBefore: Double?
             /// The number of the `SELECT` it is in.
             var select: Int?
+            /// What any table of its query is filtered by, and of the queries
+            /// around that. Each leaves a number of rows that can be a mere guess.
+            let conditions: [String]
 
-            init(runs: Double? = 1) {
+            init(runs: Double? = 1, conditions: [String] = []) {
                 self.runs = runs
+                self.conditions = conditions
                 rowsBefore = runs
             }
 
@@ -479,7 +506,7 @@ enum MySQLPlan {
                     // One for `in (select …)` is made once. It says that it depends on the query
                     // around where that query does; one that does itself is not made a table.
                     let isMadeOnce = node["table_name"]?.string == "<materialized_subquery>"
-                    inner = Around(runs: isMadeOnce ? 1 : runs(of: subquery, forRows: around.rowsBefore, in: around, isTable: true))
+                    inner = Around(runs: isMadeOnce ? 1 : runs(of: subquery, forRows: around.rowsBefore, in: around, isTable: true), conditions: around.conditions)
                 }
                 return parts(of: member.key, member.value, inner)
             })
@@ -491,10 +518,34 @@ enum MySQLPlan {
                     // One inside an aggregate runs for each row.
                     let isForGroups = isGrouping && member.key != "group_by_subqueries" && !isAggregated(subquery)
                     let rows = isForGroups ? nil : ofResult(member.key, subquery, around) ?? rows(testedBy: node, read, around)
-                    return parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
+                    let inner = Around(
+                        runs: runs(of: subquery, forRows: rows, in: around, isTable: false),
+                        conditions: around.conditions + MySQLPlan.conditions(in: value))
+                    var steps = parts(of: member.key, value, inner).all
+                    // The plan has no step for the counting: what it reads stands for it.
+                    if !steps.isEmpty, let select = subquery["query_block"]?.object?["select_id"]?.double,
+                        let test = selects?.countTests[Int(select)], let runs = steps[0].timesRun,
+                        isForEveryRow(Int(select), member.key, node, around) {
+                        steps[0].testedCount = .init(test, runs: runs)
+                    }
+                    return steps
                 }
             }
             return Parts(own: read.own, subqueries: read.subqueries + found)
+        }
+
+        /// Whether a count is made for every row, as its comparison is all of
+        /// a condition or of what is given, and nothing else filters the rows
+        /// of any table in the query. Otherwise it is made for the rows that
+        /// pass, and how many those are is often only a guess.
+        private func isForEveryRow(_ select: Int, _ key: String, _ node: PlanJSON.Object, _ around: Around) -> Bool {
+            guard key == "attached_subqueries", let text = node["attached_condition"]?.string else {
+                return around.conditions.isEmpty && selects?.aloneTests.contains(select) == true
+            }
+            guard around.conditions.count == 1, let found = text.firstRange(of: "/* select#\(select) */"),
+                let opening = text[..<found.lowerBound].firstMatch(of: /\((?:[0-9]+ [<>=]+ )?\($/)
+            else { return false }
+            return QueryPlan.Step.CountTest.isAlone(from: opening.range.lowerBound, in: text, escapesWithBackslash: true) == true
         }
 
         /// How many rows a subquery is for that is not in a condition on the
@@ -593,6 +644,11 @@ struct MySQLSelects {
     private(set) var givesOneRow: Set<Int> = []
     /// Those inside what an aggregate is called with, such as `sum((select …))`.
     private(set) var aggregated: Set<Int> = []
+    /// Those that count all their rows and are only asked whether there are
+    /// any: `((/* select#2 */ select count(0) from …) > 0)`.
+    private(set) var countTests: [Int: QueryPlan.Step.CountTest] = [:]
+    /// Those of them that are in no other parentheses of their `SELECT`, such as an `if(…)` or an `and`.
+    private(set) var aloneTests: Set<Int> = []
 
     private static let aggregates: Set<Substring> = [
         "count", "sum", "avg", "min", "max", "group_concat", "json_arrayagg", "json_objectagg", "bit_and", "bit_or", "bit_xor", "std", "stddev",
@@ -605,6 +661,23 @@ struct MySQLSelects {
         var select: Int?
         var isReading = false
         let isAggregate: Bool
+        /// Where its parenthesis is among the tokens.
+        var start = 0
+        /// Whether it is one `SELECT` that gives the count of all its rows, and always one row.
+        var isCount = false
+    }
+
+    /// What ends a `SELECT` that gives one row, or makes it one of several.
+    private static let changesRows: Set<Substring> = ["group", "having", "limit", "union", "except", "intersect"]
+
+    /// What the parentheses from `start` to `end` are compared for, where that is all that those around them hold.
+    private static func countTest(_ tokens: [Substring], from start: Int, to end: Int) -> QueryPlan.Step.CountTest? {
+        // Each digit and sign is a token: `>= 1` has three.
+        let after = tokens[(end + 1)...].prefix(4).prefix { $0 != ")" }, before = tokens[..<start].suffix(4).reversed().prefix { $0 != "(" }
+        guard after.isEmpty != before.isEmpty else { return nil }
+        let (first, last) = (start - before.count - 1, end + after.count + 1)
+        guard first >= 0, last < tokens.count, tokens[first] == "(", tokens[last] == ")" else { return nil }
+        return .init((before.reversed() + after).joined())
     }
 
     init(_ text: String) {
@@ -613,23 +686,42 @@ struct MySQLSelects {
         /// A word that the next one or a parenthesis makes something of.
         var last: Substring = ""
         let tokens = text.matches(of: /`(?:[^`]|``)*`|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|\/\* select#(\d+) \*\/|([A-Za-z_][A-Za-z0-9_]*)|[()]|[^\s]/.dotMatchesNewlines())
+        let texts = tokens.map(\.output.0)
+        /// Those that are also read for something else.
+        var shown: Set<Int> = []
+        /// Whether a table may be left at its first match: for a `select distinct`, or for what was an
+        /// `exists` or `in`, here or in a view.
+        var mayStopAtAMatch = false
         for (place, token) in tokens.enumerated() {
             let word = token.output.2 ?? ""
             defer { last = word }
+            if ["semi", "anti"].contains(word) || (word == "distinct" && place > 0 && texts[place - 1] != "(") { mayStopAtAMatch = true }
             if let number = token.output.1.flatMap({ Int($0) }) {
                 // Aggregates around it, up to the query it is in.
                 for level in levels.reversed().prefix(while: { $0.select == nil }) where level.isAggregate { aggregated.insert(number) }
+                let isFirst = levels[levels.count - 1].select == nil && levels.count > 1 && levels[levels.count - 1].start == place - 1
+                let given = texts[(place + 1)...].prefix(7)
+                // `count(*)` is `count(0)` here. It can have a name, as in `count(0) AS `n``.
+                levels[levels.count - 1].isCount = isFirst && given.starts(with: ["select", "count", "("])
+                    && given.dropFirst(3).first?.allSatisfy(\.isNumber) == true && given.dropFirst(4).first == ")"
+                    && (given.dropFirst(5).first == "from" || (given.dropFirst(5).first == "AS" && place + 8 < texts.count && texts[place + 8] == "from"))
                 levels[levels.count - 1].select = number
                 levels[levels.count - 1].isReading = false
             } else if token.output.0 == "(" {
-                levels.append(Level(isAggregate: Self.aggregates.contains(last)))
+                levels.append(Level(isAggregate: Self.aggregates.contains(last), start: place))
             } else if token.output.0 == ")" {
                 guard levels.count > 1 else { continue }
                 let closed = levels.removeLast()
+                if let select = closed.select {
+                    let test = closed.isCount ? Self.countTest(texts, from: closed.start, to: place) : nil
+                    if let test, countTests[select] ?? test == test { countTests[select] = test } else { shown.insert(select) }
+                    if test != nil, levels.dropLast().last?.select != nil { aloneTests.insert(select) }
+                }
                 let isWindow = place + 1 < tokens.count && tokens[place + 1].output.0.lowercased() == "over"
                 // One in a condition on rows is of a query around that one.
                 if closed.isAggregate, !isWindow, let owner = levels.last(where: { $0.select != nil && !$0.isReading })?.select { aggregating.insert(owner) }
             } else if levels[levels.count - 1].select != nil {
+                if Self.changesRows.contains(word) { levels[levels.count - 1].isCount = false }
                 switch word {
                 case "from": levels[levels.count - 1].isReading = true
                 case "having": levels[levels.count - 1].isReading = false
@@ -640,6 +732,8 @@ struct MySQLSelects {
             }
         }
         givesOneRow = aggregating.subtracting(grouped)
+        for select in shown { countTests[select] = nil }
+        if mayStopAtAMatch { countTests = [:] }
     }
 }
 

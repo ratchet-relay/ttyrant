@@ -2,10 +2,11 @@
 public struct PlanAdvice: Equatable, Sendable {
     /// Why, as sentences for the user.
     public var reason: String
-    /// The statement that does it, which the app never runs by itself.
-    public var sql: String
+    /// The statement that does it, which the app never runs by itself. Nil
+    /// where the user's own statement is what to change.
+    public var sql: String?
 
-    public init(reason: String, sql: String) {
+    public init(reason: String, sql: String? = nil) {
         self.reason = reason
         self.sql = sql
     }
@@ -32,13 +33,46 @@ public struct PlanAdvice: Equatable, Sendable {
     static let leastShare = 0.15
     /// With more of the table's rows than this, a server may well read all of it even with an index.
     static let mostKept = 0.05
+    /// A subquery that runs less often than this is no loop worth rewriting.
+    static let leastRuns = 100.0
+
+    private static func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
+    private static func cost(_ steps: [QueryPlan.Step]) -> Double { steps.reduce(0) { $0 + ($1.ownCost ?? 0) } }
+
+    /// Advice on the subqueries that count rows only to see whether there are
+    /// any, by the places of their first steps. The plan alone says enough.
+    static func onCounts(in plan: QueryPlan) -> [Int: PlanAdvice] {
+        let steps = all(plan.steps), whole = cost(steps)
+        guard whole > 0 else { return [:] }
+        return steps.enumerated().reduce(into: [:]) { advice, each in
+            let step = each.element, inside = all([step])
+            guard let count = step.testedCount, count.leastRuns >= leastRuns else { return }
+            // The server's cost is for all the runs there can be.
+            let all = cost(inside), least = all * count.leastRuns / count.runs
+            guard least > 0, least / (whole - all + least) >= leastShare else { return }
+            advice[each.offset] = PlanAdvice(reason: reason(count, isPerProcess: step.isPerProcess, tables: inside.compactMap(\.table)))
+        }
+    }
+
+    static func reason(_ count: QueryPlan.Step.TestedCount, isPerProcess: Bool, tables: [String]) -> String {
+        let names = tables.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        // A table in partitions can have a thousand.
+        let counted = (1...2).contains(names.count) ? "rows of \(names.joined(separator: " and "))" : "rows"
+        let times = (count.leastRuns < count.runs * 0.99 ? "up to " : "about ") + count.runs.formatted(.number.precision(.significantDigits(1...2))) + " times" + (isPerProcess ? " in each process" : "")
+        let pattern = count.test == .isAny ? "exists (select 1 from …)" : "not exists (select 1 from …)"
+        let gain = "It gives the same result, can stop at the first match, and may let the server join the tables instead."
+        guard !count.isUsedElsewhere else {
+            return "The statement uses this count elsewhere, and here counts \(counted) \(times) more, only to see whether there are any. "
+                + "Keep the count where it is used, and test with \(pattern) instead of comparing it with a number. \(gain)"
+        }
+        return "This subquery counts \(counted) \(times), only to see whether there are any. "
+            + "Use \(pattern) instead of comparing the count with a number. \(gain)"
+    }
 
     /// The steps that an index might help, by what the plan alone says. By
     /// their places among the plan's steps, each before those inside it.
     static func candidates(in plan: QueryPlan) -> [(place: Int, step: QueryPlan.Step, condition: QueryPlan.Step.Condition)] {
-        func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
-        let steps = all(plan.steps)
-        let whole = steps.reduce(0) { $0 + ($1.ownCost ?? 0) }
+        let steps = all(plan.steps), whole = cost(steps)
         guard whole > 0 else { return [] }
         return steps.enumerated().compactMap { place, step in
             guard step.role == .scan, step.index == nil, step.table != nil, let condition = step.condition,
@@ -85,10 +119,10 @@ extension DatabaseConnection {
     /// each before those inside it. None where anything is not known: wrong
     /// advice is worse than none. Only on a connection held to looking.
     public func advice(on plan: QueryPlan) async -> [Int: PlanAdvice] {
-        var advice: [Int: PlanAdvice] = [:]
+        var advice = PlanAdvice.onCounts(in: plan)
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
-        for (place, step, condition) in PlanAdvice.candidates(in: plan) {
+        for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
             guard !Task.isCancelled, let name = step.table else { break }
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
             if tables[table] == nil { tables[table] = .some(await largeTable(table)) }
