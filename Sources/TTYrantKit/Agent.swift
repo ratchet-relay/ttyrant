@@ -217,12 +217,15 @@ public struct AgentEvent: Equatable, Sendable {
     /// All of a tool's input the user has to see to allow the call: the whole of
     /// what `detail` gives a line of, then the rest by name. Nil when it is too long.
     static func request(_ input: [String: Any], tool: String?) -> String? {
-        let main = detailKeys.first { (input[$0] as? String)?.isEmpty == false }
+        var main = detailKeys.first { (input[$0] as? String)?.isEmpty == false }
+        // Only a command is read as lines. In another text, one could pass for an
+        // argument of its own.
+        if tool != "Bash", let key = main, (input[key] as? String)?.contains(where: \.isNewline) == true { main = nil }
         var parts = main.flatMap { input[$0] as? String }.map { [$0] } ?? []
         let implied = tool.flatMap { impliedKeys[$0] } ?? []
         for key in input.keys.sorted() where key != main && !implied.contains(key) {
             guard let value = input[key] else { continue }
-            if let text = value as? String {
+            if let text = value as? String, !text.contains(where: \.isNewline) {
                 parts.append("\(key): \(text)")
             } else if let data = try? JSONSerialization.data(
                 withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys, .withoutEscapingSlashes])
@@ -234,19 +237,28 @@ public struct AgentEvent: Equatable, Sendable {
         }
         let whole = parts.joined(separator: "\n")
         guard whole.utf8.count <= requestLimit else { return nil }
-        return visible(whole.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Not the other spaces, which are part of a name to the shell.
+        return visible(whole.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n")))
     }
 
     /// The text with what would not show, or would show other text in another
-    /// order, written as its code: control characters, and those that turn the
-    /// direction of writing or have no width.
+    /// order, written as its code: control characters, those that turn the
+    /// direction of writing or draw nothing, and spaces that are not the plain one.
     private static func visible(_ text: String) -> String {
         var shown = ""
         for scalar in text.unicodeScalars {
-            switch scalar.properties.generalCategory {
-            case .control where scalar != "\n" && scalar != "\t", .format, .lineSeparator, .paragraphSeparator:
+            let hides =
+                switch scalar.properties.generalCategory {
+                case .control: scalar != "\n" && scalar != "\t"
+                case .spaceSeparator: scalar != " "
+                case .format, .lineSeparator, .paragraphSeparator: true
+                // Braille's blank is a symbol like its others.
+                default: scalar.properties.isDefaultIgnorableCodePoint || scalar == "\u{2800}"
+                }
+            if hides {
                 shown += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
-            default: shown.unicodeScalars.append(scalar)
+            } else {
+                shown.unicodeScalars.append(scalar)
             }
         }
         return shown

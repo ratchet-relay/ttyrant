@@ -22,7 +22,8 @@ import TTYrantKit
             AgentNotifier.approvalText(Agent.Approval(id: "r", toolName: "Bash", toolDetail: "make", request: request))
         }
         #expect(text("make") == ("Bash: make", true))
-        for request in ["make\ntouch hidden", "make " + String(repeating: "x", count: 80), nil] {
+        let wide = ["\u{6F22}", "\t"].map { "make " + String(repeating: $0, count: 50) + "; touch hidden" }
+        for request in ["make\ntouch hidden", "make " + String(repeating: "x", count: 80), nil] + wide {
             let part = text(request)
             #expect(!part.isWhole && part.body.hasSuffix("\nBash: make …"))
         }

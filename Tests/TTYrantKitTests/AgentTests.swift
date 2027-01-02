@@ -459,6 +459,19 @@ import Testing
         #expect(hidden.whole == #"Bash: echo a\u{202E}b\u{200B}\u{1B}[8m"#)
     }
 
+    @Test(arguments: ["3164", "115F", "1160", "FFA0", "34F", "FE0F", "E0100", "2800", "200B", "A0", "3000"])
+    func aRequestShowsWhatDrawsNothingAtItsEnd(code: String) throws {
+        let scalar = try #require(UInt32(code, radix: 16).flatMap(Unicode.Scalar.init))
+        #expect(try approval("Bash", ["command": "./make\(scalar)"]).whole == "Bash: ./make\\u{\(code)}")
+    }
+
+    @Test func aLineOfOneArgumentDoesNotPassForAnother() throws {
+        let named = try approval("mcp__a__b", ["text": "hi\nconfirm: false", "zone": "a"])
+        #expect(named.whole?.split(separator: "\n") == [#"mcp__a__b: text: "hi\nconfirm: false""#, "zone: a"])
+        let main = try approval("mcp__a__b", ["query": "hi\ndry_run: true", "zone": "a"])
+        #expect(main.whole?.split(separator: "\n") == [#"mcp__a__b: query: "hi\ndry_run: true""#, "zone: a"])
+    }
+
     @Test func aRequestTooLongToShowIsNotCut() throws {
         let long = try approval("Bash", ["command": "echo ok\n" + String(repeating: "x", count: 20_000)])
         #expect(long.whole == nil && long.wholeLine == nil)

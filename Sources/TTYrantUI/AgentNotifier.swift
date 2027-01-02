@@ -17,7 +17,8 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static let approvalCategory = "approval"
     /// A request that is not shown whole, which can only be denied from here.
     private static let partCategory = "approval-part"
-    /// The most characters of a request taken to show whole in a banner.
+    /// The most characters of a request taken to show whole in a banner, when
+    /// none is wider than a Latin one.
     nonisolated static let longestWhole = 80
     private var isReady = false
 
@@ -81,7 +82,11 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// A permission request as a notification shows it, and whether that is all of it.
     nonisolated static func approvalText(_ approval: Agent.Approval) -> (body: String, isWhole: Bool) {
-        if let line = approval.wholeLine, line.count <= longestWhole { return (line, true) }
+        if let line = approval.wholeLine, line.count <= longestWhole,
+            line.unicodeScalars.allSatisfy({ (" "..."~").contains($0) })
+        {
+            return (line, true)
+        }
         return ("Click to see all of it before you allow it.\n" + approval.line.prefix(200), false)
     }
 
