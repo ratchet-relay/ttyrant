@@ -166,6 +166,19 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// What a step that sorts all rows of one table sorts them by, where that is one
+        /// column in an order that an index on it gives, and a limit takes only the first of them.
+        public struct FirstRows: Codable, Equatable, Sendable {
+            public var column: String
+            /// The part of the rows that is taken, with those that an offset passes over.
+            public var share: Double
+
+            public init(column: String, share: Double) {
+                self.column = column
+                self.share = share
+            }
+        }
+
         public var role: Role
         /// What the server calls it, such as `Bitmap Heap Scan`.
         public var name: String
@@ -198,6 +211,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public var conditions: [Condition]
         /// For the first step of such a subquery. Nil also where it is not known how often it runs.
         public var testedCount: TestedCount?
+        /// Nil also where the plan does not show a limit. The table is that of the step inside it.
+        public var firstRows: FirstRows?
         /// The steps it takes its rows from.
         public var steps: [Step]
 
@@ -205,7 +220,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
             totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
-            conditions: [Condition] = [], testedCount: TestedCount? = nil, steps: [Step] = []
+            conditions: [Condition] = [], testedCount: TestedCount? = nil, firstRows: FirstRows? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -221,6 +236,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.details = details
             self.conditions = conditions
             self.testedCount = testedCount
+            self.firstRows = firstRows
             self.steps = steps
         }
     }

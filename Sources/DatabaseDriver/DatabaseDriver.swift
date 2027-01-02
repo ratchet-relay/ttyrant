@@ -289,6 +289,10 @@ public protocol DatabaseConnection: Sendable {
     /// be the better one then. It does not look at the indexes there are.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
+    /// The same for an index that gives a table's rows in the order of a
+    /// column. Only asked by a driver whose plans have a step's `firstRows`.
+    func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index?
+
     /// The statements that have the counters behind a table's columns go on
     /// from where they are; empty when its rows see to that by themselves.
     /// Read after the rows, so none of them is past its counter.
@@ -402,6 +406,7 @@ extension DatabaseConnection {
     public func tables(inSchema schema: String?) async throws -> TableList { throw Self.cannotLook }
     public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
     public func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
+    public func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
     private static var cannotLook: DatabaseError {
         var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
         error.isMessageFreeOfValues = true
