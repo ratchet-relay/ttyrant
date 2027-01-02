@@ -29,7 +29,8 @@ struct CatalogChanges: Equatable {
     init(sql: String, database: String?, driver: any DatabaseDriver) {
         let dialect = driver.dialect
         var current = database
-        for statement in QueryText.statements(in: sql, dialect: dialect) {
+        let pieces = SQLScript.pieces(in: sql, dialect: dialect)?.map(\.text) ?? [sql]
+        for statement in pieces.flatMap({ QueryText.statements(in: $0, dialect: dialect) }) {
             // Where no semicolon is needed, a statement can start at any word. To read the list once too often does no harm.
             if dialect.batchSeparator != nil, zip(statement.words, statement.words.dropFirst()).contains(where: { word, next in
                 ["create", "alter", "drop", "restore"].contains(word) && next == "database"
@@ -42,8 +43,7 @@ struct CatalogChanges: Equatable {
             switch statement.words.first {
             case "use" where !driver.hasSchemas:
                 current = QueryText.usedDatabase(statement.sql, dialect: dialect) ?? current
-            // What comes after a `DELIMITER` line counts as one statement with it, and is mostly a routine.
-            case "create", "alter", "drop", "rename", "delimiter":
+            case "create", "alter", "drop", "rename":
                 let object = statement.words.dropFirst().first
                 if object == "database" || (object == "schema" && !driver.hasSchemas) {
                     listOfDatabases = true

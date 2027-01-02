@@ -40,7 +40,11 @@ import TTYrantKit
     }
 
     @Test func aRoutineMadeAfterADelimiterLineCounts() {
-        expect("delimiter //\ncreate procedure p() begin select 1; end //\ndelimiter ;", MySQLDriver(), ["app"])
+        let driver = MySQLDriver()
+        expect("delimiter //\ncreate procedure p() begin select 1; end //\ndelimiter ;", driver, ["app"])
+        expect("delimiter //\ncreate database shop//", driver, [], list: true)
+        expect("delimiter //\nuse shop//\ncreate table t (id int)//", driver, ["shop"])
+        #expect(changes("delimiter //\nselect 1//", driver).isEmpty)
     }
 
     /// T-SQL needs no semicolon, so what changes the list of databases can be anywhere.

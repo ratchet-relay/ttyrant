@@ -998,7 +998,7 @@ struct MySQLDriverTests {
             "create table t (id int primary key, a int default 0, note varchar(20))", "insert into t values (1, 5, 'a;b')",
             "create trigger plain before insert on t for each row set new.a = new.a + 1",
             "create trigger noted before insert on t for each row set new.a = new.a * 10 -- it's ten",
-            "create trigger block before insert on t for each row begin set new.a = new.a + 2; /* ;; */ set new.note = ';;;'; end",
+            "create trigger block before insert on t for each row begin set new.a = new.a + 2; /* ;;;;;;;;;;;;;;;;;;;; */ set new.note = ';;;'; end",
             "create trigger last_one before update on t for each row begin if new.a > 1 then set new.a = 1; end if; end",
         ] { _ = try await original.run(sql, rowLimit: 1) }
         let table = CatalogObject(kind: .table, name: "t")
@@ -1035,26 +1035,80 @@ struct MySQLDriverTests {
         let results = try await connection.run(script, rowLimit: 9)
         #expect(results.flatMap(\.rows) == [["1"], ["//"], ["2"]])
         // An error is still where it is in the script.
-        let wrong = "delimiter $$\nselect 1$$\nselect 2 from where$$"
+        let wrong = "-- é 😀\ndelimiter $$\nselect 1$$\nselect 2 from where$$"
         let error = await #expect(throws: DatabaseError.self) { try await connection.run(wrong, rowLimit: 9) }
         let place = try #require(wrong.range(of: "where")).lowerBound
-        #expect(error?.position == wrong.distance(from: wrong.startIndex, to: place) + 1, "\(String(describing: error))")
+        #expect(error?.position == wrong.unicodeScalars.distance(from: wrong.startIndex, to: place) + 1, "\(String(describing: error))")
         await connection.close()
     }
 
+    /// What the `mysql` command makes of a script, the app makes too.
     @Test(arguments: [
-        ("select 1; select 2", "select 1; select 2"),
-        ("delimiter //\na; b //\ndelimiter ;\nc;", "            \na; b ; \n           \nc;"),
-        ("DELIMITER ;;\r\na;;", "            \r\na; "),
-        // Not the command: a name, a string, a comment, and none named.
-        ("select\ndelimiter // from t", "select\ndelimiter // from t"), ("'\ndelimiter //\n' //", "'\ndelimiter //\n' //"),
-        ("/*\ndelimiter //\n*/ a //", "/*\ndelimiter //\n*/ a //"), ("delimiter\na //", "delimiter\na //"),
-        ("delimiters // a", "delimiters // a"),
-        // The delimiter in a string or a comment ends nothing.
-        ("delimiter $$\n'$$' /* $$ */ $$", "            \n'$$' /* $$ */ ; "),
+        "delimiter //\ncreate procedure p1() begin select 1; end;\n//\ncreate procedure p2() begin select 2; end;\n//\ndelimiter ;",
+        "delimiter #\ncreate procedure p1() begin select 1; end #\ncreate procedure p2() begin select 2; end #\ndelimiter ;",
+        "delimiter \"$$\"\ncreate procedure p1() begin select 1; end$$\ndelimiter '//'\ncreate procedure p2() begin select '$$'; end//",
+        "delimiter `;;`\r\ncreate procedure p1() begin select 1; /* ;; */ end;;\r\ndelimiter ;\r\ncreate procedure p2() select 2;",
+        "delimiter $$\ncreate procedure p1() begin select 1; -- it's $$\nend$$ /*!50003 create procedure p2() begin /* x */ select 'a'; select 'b'; end */$$",
+        "delimiter //\n//\n-- none\n//\ncreate procedure p1() select 1; create procedure p2() select 2//",
     ])
-    func delimiterLinesAreTakenOut(script: String, expected: String) {
-        #expect(MySQLDelimiter.removed(from: script, dialect: .mysql) == expected)
+    func aScriptMakesWhatTheMySQLCommandMakesOfIt(script: String) async throws {
+        // The scripts run at once.
+        let name = "delimiters_" + UUID().uuidString.prefix(8)
+        let (command, app) = (try await freshDatabase(name), try await freshDatabase(name + "_app"))
+        #expect(try #require(TestServer.shared).load(script, into: name) == nil)
+        do { _ = try await app.run(script, rowLimit: 9) } catch { Issue.record("\(error)") }
+        var made: [[[String?]]] = []
+        for connection in [command, app] {
+            let bodies = """
+                select ROUTINE_NAME, ROUTINE_DEFINITION from information_schema.ROUTINES where ROUTINE_SCHEMA = database() order by 1
+                """
+            made.append(try await connection.run(bodies, rowLimit: 9).last?.rows ?? [])
+            await connection.close()
+        }
+        #expect(made[0].count == 2 && made[0] == made[1])
+    }
+
+    /// Its triggers are in `/*! ... */`, and one's own comment ends inside of that.
+    @Test func aFileFromMySQLDumpRuns() async throws {
+        let server = try #require(TestServer.shared)
+        let original = try await freshDatabase("dumped")
+        for sql in [
+            "create table t (id int primary key, note varchar(9))", "insert into t values (1, 'a;;b')",
+            "create trigger noted before insert on t for each row begin /* x */ set new.note = 'x'; set new.note = 'y'; end",
+        ] { _ = try await original.run(sql, rowLimit: 1) }
+        let file = server.directory + "/dumped.sql"
+        #expect(TestServer.run(
+            try #require(TestServer.bin) + "/mysqldump",
+            ["--no-defaults", "--socket=\(server.socket)", "-uroot", "--result-file=\(file)", "dumped"]))
+        let script = try String(contentsOfFile: file, encoding: .utf8)
+        #expect(script.contains("/*!50003 TRIGGER"))
+        let copy = try await freshDatabase("dumped_copy")
+        do { _ = try await copy.run(script, rowLimit: 1) } catch { Issue.record("\(error)\n\(script)") }
+        _ = try await copy.run("insert into t values (2, '')", rowLimit: 1)
+        #expect(try await copy.run("select note from t order by id", rowLimit: 9).last?.rows == [["a;;b"], ["y"]])
+        await copy.close()
+        await original.close()
+    }
+
+    @Test(arguments: [
+        ("delimiter //\na; b //\ndelimiter ;\nc; d", ["\na; b ", "\nc; d"]), ("a;\nDELIMITER ;;\r\nb;;", ["a;\n", "\r\nb"]),
+        // The delimiter in a string, a name or a comment ends nothing.
+        ("delimiter $$\n'$$' `$$` /* $$ */ -- $$\n'\\'$$'$$", ["\n'$$' `$$` /* $$ */ -- $$\n'\\'$$'"]),
+    ])
+    func aScriptIsCutAtItsDelimiters(script: String, expected: [String]) {
+        let pieces = SQLScript.pieces(in: script, dialect: .mysql) ?? []
+        #expect(pieces.map(\.text).filter { !$0.allSatisfy(\.isWhitespace) } == expected)
+        for piece in pieces { #expect((script as NSString).substring(from: piece.start).hasPrefix(piece.text)) }
+    }
+
+    /// A name, a string, a comment, none named and another word.
+    @Test(arguments: [
+        "select 1; select 2", "select\ndelimiter // from t", "'\ndelimiter //\n' //", "/*\ndelimiter //\n*/ a //", "delimiter\na //",
+        "delimiters // a",
+    ])
+    func whatIsNoDelimiterCommandCutsNothing(script: String) {
+        #expect(SQLScript.pieces(in: script, dialect: .mysql) == nil)
+        #expect(SQLScript.pieces(in: "delimiter //\na //", dialect: SQLDialect(keywords: [])) == nil)
     }
 
     // MARK: Duplicates
