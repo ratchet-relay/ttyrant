@@ -116,6 +116,7 @@ private final class OwnerSorter {
     /// The terminals where a Claude runs that has not said which session it is.
     private var silentPanes: Set<String> = []
     private var owners: [pid_t: Owner?] = [:]
+    private var latestSessions: [pid_t: String] = [:]
     private let root: String
     /// Whether Docker was opened from a terminal of this app. launchd starts
     /// its machine, which says nothing of that itself.
@@ -174,15 +175,31 @@ private final class OwnerSorter {
         return panes.contains(pane) ? .terminal(pane) : .closedTerminal(pane)
     }
 
-    /// The Claude that started a process, while it runs and was itself
-    /// started by another session. Any other Claude reports its session, so
-    /// one that is not known is over, also when that Claude has gone on to the next.
+    /// The Claude that started a process, while it runs, was itself started
+    /// by another session, and is not known to have gone on to the next one.
+    /// Its `/clear` is not reported: it shows only once the new session has a
+    /// process running. Until then it keeps what the last one left.
     private func nestedClaude(of process: RunningProcess, _ origin: ProcessOrigin) -> RunningProcess? {
         guard let claude = origin.claude.flatMap({ byPID[$0] }), let outer = claude.origin?.sessionID, outer != origin.sessionID,
             // One that started later was only given the same number.
-            claude.id.started <= process.id.started
+            claude.id.started <= process.id.started, latestSession(of: claude) == origin.sessionID
         else { return nil }
         return claude
+    }
+
+    /// The session of a Claude that began last, by the first of its processes
+    /// that still run. Not by the last one: what an earlier session left can
+    /// start more at any time.
+    private func latestSession(of claude: RunningProcess) -> String? {
+        if let known = latestSessions[claude.pid] { return known }
+        var began: [String: Date] = [:]
+        for process in byPID.values where process.origin?.claude == claude.pid && process.id.started >= claude.id.started {
+            guard let session = process.origin?.sessionID else { continue }
+            began[session] = min(began[session] ?? .distantFuture, process.id.started)
+        }
+        let latest = began.max { $0.value < $1.value }?.key
+        latestSessions[claude.pid] = latest
+        return latest
     }
 
     /// What the ids of every build of the app start with.

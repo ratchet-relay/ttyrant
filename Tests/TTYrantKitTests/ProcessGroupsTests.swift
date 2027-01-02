@@ -109,6 +109,24 @@ struct ProcessGroupsTests {
         #expect(found.last?.id == .endedSession("before") && pids(found.last) == [33])
     }
 
+    @Test func aNestedClaudeThatWentOnKeepsOnlyWhatItsNewSessionStarted() {
+        let running = [
+            process(20, under: Self.app, "zsh"), process(21, under: 20, "claude", pane: "A"),
+            process(27, under: 21, "claude", session: "now", claude: 21), process(33, under: 1, "mysqld", session: "nested1", claude: 27),
+        ]
+        // Nothing tells of the new session before it runs something.
+        #expect(pids(groups(running, [terminal]).first) == [20, 21, 27, 33])
+
+        // What the earlier session left starts more, later than all of the new one's.
+        let found = groups(
+            running + [
+                process(40, under: 1, "node", session: "nested2", claude: 27), process(45, under: 33, "mysqld", session: "nested1", claude: 27),
+            ], [terminal])
+        #expect(found.map(\.id) == [.terminal("A"), .endedSession("nested1")])
+        #expect(pids(found.first) == [20, 21, 27, 40])
+        #expect(pids(found.last) == [33, 45])
+    }
+
     @Test func aClaudeThatDoesNotReportKeepsWhatItStarted() {
         let found = groups(
             [
