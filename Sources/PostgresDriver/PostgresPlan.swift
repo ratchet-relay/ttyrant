@@ -273,6 +273,22 @@ extension PostgresConnection {
     /// at most, and a row with a longer value is refused: of the types
     /// without a fixed length only texts and numbers are taken, and no texts that are long as a rule.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+        try await indexStatement(on: condition.column, of: table, where: condition.comparison == .text ? "t.typname = 'varchar'" : Self.hasOrder)
+    }
+
+    /// A plan names a sort's collation where it is not the usual one of the
+    /// type. One that it does not name is the column's only if that has the usual one too.
+    func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+        try await indexStatement(on: column, of: table, where: "a.attcollation = t.typcollation and \(Self.hasOrder)")
+    }
+
+    private static let hasOrder = """
+        (t.typtype = 'e' or t.typname = 'varchar' or exists (
+            select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
+            where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
+        """
+
+    private func indexStatement(on column: String, of table: CatalogObject, where fits: String) async throws -> PlanAdvice.Index? {
         try await reading {
             try self.checkIsRestricted()
             let names = table.schema.map { "n.nspname = \(Self.literal($0))" } ?? "n.nspname = pg_catalog.current_schema()"
@@ -284,17 +300,13 @@ extension PostgresConnection {
                     from pg_class c join pg_namespace n on n.oid = c.relnamespace
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
-                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
+                    where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(column))
                       and exists (select 1 from pg_stats s
                                   where s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
                                     and s.avg_width <= 200)
                       and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
-                      and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
-                            (t.typtype = 'e' or t.typname = 'varchar' or exists (
-                                select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
-                                where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
-                            """)
+                      and \(fits)
                     """)
             }
             guard let schema = found.first?.first ?? nil else { return nil }
@@ -304,10 +316,10 @@ extension PostgresConnection {
             // Of four bytes a character, 675 fit.
             let canBeTooLong = found.first?.last == "t"
             return .init(
-                sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(condition.column)));",
+                sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(name(column)));",
                 note: "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
                     + "If it fails, drop the invalid index it leaves."
-                    + (canBeTooLong ? " A row whose \(condition.column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""))
+                    + (canBeTooLong ? " A row whose \(column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""))
         }
     }
 
@@ -455,7 +467,7 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
+            condition: condition(of: node), testedCount: testedCount(of: node), firstRows: firstRows(of: node), steps: node.children.map(step))
     }
 
     private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
@@ -557,6 +569,37 @@ enum PostgresPlan {
             }
             return nil
         }
+    }
+
+    /// For a sort right above a scan of a whole table, and below a limit with
+    /// nothing in between that leaves rows out. In a parallel plan each process sorts its part, and a gather merges them.
+    private static func firstRows(of sort: Node) -> QueryPlan.Step.FirstRows? {
+        guard sort.type == "Sort", let keys = sort.json["Sort Key"] as? [String], keys.count == 1, let column = sortedColumn(in: keys[0]),
+            let inside = sort.outer, let scan = inside.type == "Gather" ? inside.outer : inside,
+            scan.type == "Seq Scan", scan.json["Filter"] == nil, scan.isReadToItsEnd
+        else { return nil }
+        var last = sort
+        while last.relationship == "Outer", let above = last.parent, passesAllRows(above) { last = above }
+        guard last.relationship == "Outer", let limit = last.parent, limit.type == "Limit", last.run > 0 else { return nil }
+        // The plan does not say what an offset passes over, but the limit pays for those rows too.
+        return .init(column: column, share: min(max((limit.cost - last.start) / last.run, 0), 1))
+    }
+
+    /// Whether a step gives each row it takes, in the same order.
+    private static func passesAllRows(_ node: Node) -> Bool {
+        switch node.type {
+        case "Gather Merge", "LockRows": true
+        case "Result": node.json["Filter"] == nil && node.json["One-Time Filter"] == nil
+        default: false
+        }
+    }
+
+    /// The column in `o.at` or `o.at DESC`. An index gives nulls last, or first from its other end,
+    /// and the plan names them only where they are elsewhere. It also names a collation or an operator that is not the usual one.
+    static func sortedColumn(in key: String) -> String? {
+        let pattern = /(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))(?: DESC)?/
+        guard let match = key.wholeMatch(of: pattern) else { return nil }
+        return match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
     }
 
     /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.

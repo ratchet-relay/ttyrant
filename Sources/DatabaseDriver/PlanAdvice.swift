@@ -33,6 +33,9 @@ public struct PlanAdvice: Equatable, Sendable {
     static let leastShare = 0.15
     /// With more of the table's rows than this, a server may well read all of it even with an index.
     static let mostKept = 0.05
+    /// The same for the first rows in an order. Less, as an index gives them one by one, from anywhere in the table: with a
+    /// table larger than its cache, PostgreSQL 18 stops using one between 1 and 1.5 percent.
+    static let mostTaken = 0.01
     /// A subquery that runs less often than this is no loop worth rewriting.
     static let leastRuns = 100.0
 
@@ -82,6 +85,19 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
+    /// The sorts that an index might save, each with the scan that gives it its rows. By their places, as `candidates`.
+    static func sorts(in plan: QueryPlan) -> [(place: Int, scan: QueryPlan.Step, firstRows: QueryPlan.Step.FirstRows)] {
+        let steps = all(plan.steps), whole = cost(steps)
+        guard whole > 0 else { return [] }
+        return steps.enumerated().compactMap { place, step in
+            guard step.role == .sort, let firstRows = step.firstRows, firstRows.share <= mostTaken,
+                let scan = all(step.steps).first(where: { $0.table != nil }), scan.role == .scan, scan.index == nil,
+                ((step.ownCost ?? 0) + (scan.ownCost ?? 0)) / whole >= leastShare
+            else { return nil }
+            return (place, scan, firstRows)
+        }
+    }
+
     /// Whether few of a table's rows are kept. Where that is a guess, one
     /// value may well be of few rows, and a range says nothing.
     static func keepsFew(_ condition: QueryPlan.Step.Condition, rows: Int, isGuess: Bool) -> Bool {
@@ -89,22 +105,28 @@ public struct PlanAdvice: Equatable, Sendable {
     }
 
     /// Whether the table is large and no index starts with the column.
-    static func lacksIndex(_ condition: QueryPlan.Step.Condition, rows: Int, indexes: [TableDescription.Index]) -> Bool {
+    static func lacksIndex(on column: String, rows: Int, indexes: [TableDescription.Index]) -> Bool {
         guard rows >= leastRows else { return false }
         // Also one that is hidden, unfinished or for some rows only: that one is for the user to look at, not for a second.
         return !indexes.contains { index in
             switch index.parts.first?.term {
-            case .column(let name): name.lowercased() == condition.column.lowercased()
+            case .column(let name): name.lowercased() == column.lowercased()
             case .expression, nil: false
             }
         }
     }
 
+    private static func about(_ rows: Int) -> String { rows.formatted(.number.precision(.significantDigits(1...2))) }
+
+    static func reason(_ firstRows: QueryPlan.Step.FirstRows, of table: String, rows: Int) -> String {
+        "This step sorts all of \(table), about \(about(rows)) rows, and only the first by \(firstRows.column) are used. "
+            + "With an index on \(firstRows.column), the server can read those and stop, but writes to the table are slower."
+    }
+
     static func reason(_ step: QueryPlan.Step, _ condition: QueryPlan.Step.Condition, rows: Int, isGuess: Bool) -> String {
         let table = step.table ?? ""
-        let all = rows.formatted(.number.precision(.significantDigits(1...2)))
         let kept = max(condition.rowsKept.rounded(), 1)
-        let reads = "This step reads all of \(table), about \(all) rows, "
+        let reads = "This step reads all of \(table), about \(about(rows)) rows, "
         let helps = "An index on \(condition.column) may help, but makes writes to the table slower."
         guard !isGuess else {
             return reads + "to find those with the right \(condition.column). \(helps) "
@@ -122,18 +144,30 @@ extension DatabaseConnection {
         var advice = PlanAdvice.onCounts(in: plan)
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
-        for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
-            guard !Task.isCancelled, let name = step.table else { break }
+        /// The table a step reads and its rows, where no index starts with the column.
+        func tableWithoutIndex(on column: String, readBy step: QueryPlan.Step) async -> (table: CatalogObject, rows: Int)? {
+            guard !Task.isCancelled, let name = step.table else { return nil }
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
             if tables[table] == nil { tables[table] = .some(await largeTable(table)) }
-            guard let (rows, indexes) = tables[table] ?? nil,
-                PlanAdvice.lacksIndex(condition, rows: rows, indexes: indexes),
+            guard let (rows, indexes) = tables[table] ?? nil, PlanAdvice.lacksIndex(on: column, rows: rows, indexes: indexes) else { return nil }
+            return (table, rows)
+        }
+        for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
+            guard let (table, rows) = await tableWithoutIndex(on: condition.column, readBy: step),
                 let index = try? await indexStatement(for: condition, on: table),
                 PlanAdvice.keepsFew(condition, rows: rows, isGuess: index.isGuess)
             else { continue }
             advice[place] = PlanAdvice(
                 reason: [PlanAdvice.reason(step, condition, rows: rows, isGuess: index.isGuess), index.note]
                     .compactMap { $0 }.joined(separator: " "),
+                sql: index.sql)
+        }
+        for (place, scan, firstRows) in PlanAdvice.sorts(in: plan) where advice[place] == nil {
+            guard let (table, rows) = await tableWithoutIndex(on: firstRows.column, readBy: scan),
+                let index = try? await indexStatement(forOrderBy: firstRows.column, on: table)
+            else { continue }
+            advice[place] = PlanAdvice(
+                reason: [PlanAdvice.reason(firstRows, of: table.name, rows: rows), index.note].compactMap { $0 }.joined(separator: " "),
                 sql: index.sql)
         }
         return advice

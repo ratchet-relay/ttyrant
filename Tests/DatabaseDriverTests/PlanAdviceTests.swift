@@ -19,6 +19,19 @@ import Testing
         #expect(places([scan(0, few)]).isEmpty)
     }
 
+    @Test func onlyACostlySortForFewOfItsRowsIsOne() {
+        func places(share: Double = 0.001, sort: Double = 30, scan cost: Double = 60, other: Double = 10, index: String? = nil) -> [Int] {
+            let gather = QueryPlan.Step(.other, name: "Gather", steps: [scan(cost, nil, index: index)])
+            let sorted = QueryPlan.Step(.sort, name: "Sort", ownCost: sort, firstRows: .init(column: "created_at", share: share), steps: [gather])
+            return PlanAdvice.sorts(in: QueryPlan(steps: [.init(.other, name: "Limit", ownCost: other, steps: [sorted])])).map(\.place)
+        }
+        #expect(places() == [1] && places(share: 0.01) == [1])
+        #expect(places(share: 0.011).isEmpty)
+        #expect(places(index: "orders_pkey").isEmpty)
+        // Neither of the two is enough by itself.
+        #expect(places(sort: 10, scan: 10, other: 80) == [1] && places(sort: 5, scan: 5, other: 90).isEmpty)
+    }
+
     @Test func anIndexIsForFewRowsOfALargeTable() {
         func keepsFew(_ kept: Double, isRange: Bool = false, isGuess: Bool = false) -> Bool {
             PlanAdvice.keepsFew(.init(column: "a", rowsKept: kept, isRange: isRange), rows: 1_000_000, isGuess: isGuess)
@@ -27,12 +40,12 @@ import Testing
         #expect(!keepsFew(60_000))
         // A guess is of no use for a range, however few rows it says.
         #expect(keepsFew(100_000, isGuess: true) && !keepsFew(10, isRange: true, isGuess: true))
-        #expect(PlanAdvice.lacksIndex(few, rows: 10_000, indexes: []) && !PlanAdvice.lacksIndex(few, rows: 9_999, indexes: []))
+        #expect(PlanAdvice.lacksIndex(on: "a", rows: 10_000, indexes: []) && !PlanAdvice.lacksIndex(on: "a", rows: 9_999, indexes: []))
     }
 
     @Test func anIndexThatStartsWithTheColumnIsEnough() {
         func isWorth(_ parts: [TableDescription.Index.Part], isInUse: Bool = true) -> Bool {
-            PlanAdvice.lacksIndex(few, rows: 1_000_000, indexes: [.init(name: "i", parts: parts, method: "btree", isInUse: isInUse)])
+            PlanAdvice.lacksIndex(on: "customer_id", rows: 1_000_000, indexes: [.init(name: "i", parts: parts, method: "btree", isInUse: isInUse)])
         }
         #expect(!isWorth([.init(.column("customer_id")), .init(.column("id"))]))
         #expect(!isWorth([.init(.column("customer_id"))], isInUse: false))
