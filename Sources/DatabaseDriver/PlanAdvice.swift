@@ -93,12 +93,14 @@ public struct PlanAdvice: Equatable, Sendable {
     }
 
     /// Of several columns that a step tests, the one whose index leaves the
-    /// fewest rows to read, whatever the values are. Nil where a value of each can be in many rows.
+    /// fewest rows to read, whatever the values are. Nil where a value of each can be in many rows,
+    /// and where that is not known of one: it may be the best.
     static func best(
         of found: [(condition: QueryPlan.Step.Condition, index: Index)]
     ) -> (condition: QueryPlan.Step.Condition, index: Index)? {
-        found.compactMap { each in each.index.mostInOneValue.map { (each, most: $0) } }
-            .filter { $0.most <= mostKept }.min { $0.most < $1.most }?.0
+        let known = found.compactMap { each in each.index.mostInOneValue.map { (each, most: $0) } }
+        guard known.count == found.count else { return nil }
+        return known.filter { $0.most <= mostKept }.min { $0.most < $1.most }?.0
     }
 
     /// Whether the table is large and no index starts with the column.
@@ -175,8 +177,8 @@ extension DatabaseConnection {
                 if let index = try await indexStatement(for: condition, on: table) { found.append((condition, index)) }
             } catch { return nil }
         }
-        // Where the best one has an index already, a second on a lesser one is not worth it.
-        guard let best = PlanAdvice.best(of: found), isMissing(best.condition) else { return nil }
+        // Where the best one has an index already, or may have no use for one, a lesser one is not advised in its place.
+        guard let best = PlanAdvice.best(of: found), !best.condition.isInDoubt, isMissing(best.condition) else { return nil }
         return (best.condition, best.index)
     }
 

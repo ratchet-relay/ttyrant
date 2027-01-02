@@ -61,6 +61,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var rowsKept: Double?
             /// Whether it is for more than one value: `<`, `>=` and so on.
             public var isRange: Bool
+            /// Whether it may be compared in a way that an index on the column does not serve, as under another collation.
+            public var isInDoubt = false
 
             public init(column: String, comparison: Comparison = .itself, rowsKept: Double?, isRange: Bool = false) {
                 self.column = column

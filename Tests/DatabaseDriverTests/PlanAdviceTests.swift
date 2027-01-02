@@ -97,8 +97,10 @@ import Testing
             PlanAdvice.best(of: most.enumerated().map { (Condition(column: "c\($0)", rowsKept: nil), .init(sql: "", mostInOneValue: $1)) })?.condition.column
         }
         #expect(best([0.04, 0.001, 0.002]) == "c1")
-        #expect(best([0.3, nil, 0.05]) == "c2")
-        #expect(best([0.3, nil, 0.051]) == nil && best([]) == nil)
+        #expect(best([0.3, 0.05]) == "c1")
+        #expect(best([0.3, 0.051]) == nil && best([]) == nil)
+        // The one that nothing is known of may be the best.
+        #expect(best([0.001, nil]) == nil)
         // The plan says nothing of one column alone.
         #expect(!PlanAdvice.keepsFew(.init(column: "a", rowsKept: nil), rows: 1_000_000, isGuess: false))
         let reason = PlanAdvice.reason(scan(1, few), .init(column: "customer_id", rowsKept: nil), rows: 1_000_000, index: .init(sql: "", mostInOneValue: 0.0002))

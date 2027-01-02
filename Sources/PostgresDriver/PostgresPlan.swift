@@ -267,9 +267,9 @@ extension PostgresConnection {
 
     /// For a plain table's own column of a type that has an order, as an
     /// index needs. A `varchar` is compared as text, and its index serves
-    /// that; a number compared as text has no use for one. Nil too where the
+    /// that; a number compared as text has no use for one. Not known where the
     /// server has not looked at the column's values since it was added: what
-    /// it says of them is a guess then. An entry of an index takes 2,704 bytes
+    /// it says of them is a guess then. Nor for a type that is not taken but may well have an index, such as `citext`. An entry of an index takes 2,704 bytes
     /// at most, and a row with a longer value is refused: of the types
     /// without a fixed length only texts and numbers are taken, and no texts that are long as a rule.
     ///
@@ -286,23 +286,26 @@ extension PostgresConnection {
                            t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675)),
                            coalesce(s.most_common_freqs[1]::float8,
                                     (1 - s.null_frac) / case when s.n_distinct > 0 then s.n_distinct
-                                                             when s.n_distinct < 0 and c.reltuples > 0 then -s.n_distinct::float8 * c.reltuples end)
+                                                             when s.n_distinct < 0 and c.reltuples > 0 then -s.n_distinct::float8 * c.reltuples end),
+                           case when t.typname in ('json', 'jsonb') or s.avg_width > 200 then 'unfit'
+                                when \(condition.comparison == .text ? "t.typname <> 'varchar' and t.typtype <> 'd'" : "false") then 'unfit'
+                                when s.attname is not null and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
+                                    and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
+                                        (t.typtype = 'e' or t.typname = 'varchar' or exists (
+                                            select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
+                                            where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
+                                        """) then 'fit'
+                           end
                     from pg_class c join pg_namespace n on n.oid = c.relnamespace
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
-                        join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
+                        left join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
-                      and s.avg_width <= 200
-                      and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
-                      and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
-                            (t.typtype = 'e' or t.typname = 'varchar' or exists (
-                                select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
-                                where m.amname = 'btree' and o.opcdefault and o.opcintype = t.oid))
-                            """)
                     """)
             }
-            guard let row = found.first, let schema = row[0] else { return nil }
+            guard let row = found.first, let schema = row[0], row[3] != "unfit" else { return nil }
+            guard row[3] == "fit" else { throw Self.ownError("It is not known whether an index on this column would help.") }
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
             // Without `CONCURRENTLY`, every write to the table waits until the index is made.
@@ -642,7 +645,11 @@ enum PostgresPlan {
             let texts = Set((filter.flatMap(comparisons) ?? []).filter { !comparesNoText(String($0.text)) }.map(\.column))
             if step.conditions.contains(where: { texts.contains($0.column) }) {
                 if known == nil { known = try !names.contains("collate") && areTables(names) }
-                if known != true || !names.contains(step.table ?? "") { step.conditions.removeAll { texts.contains($0.column) } }
+                if known != true || !names.contains(step.table ?? "") {
+                    for place in step.conditions.indices where texts.contains(step.conditions[place].column) { step.conditions[place].isInDoubt = true }
+                    // By itself it gets none. Among others it still counts for which is best.
+                    if step.conditions.allSatisfy(\.isInDoubt) { step.conditions = [] }
+                }
             }
             step.steps = try step.steps.map(checked)
             return step
