@@ -467,8 +467,8 @@ enum PostgresPlan {
     }
 
     private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
-        guard let test = node.countTest, !node.mayStopAtAMatch else { return nil }
-        return .init(test, runs: node.timesPaid, isUsedElsewhere: node.isCountUsedElsewhere)
+        guard let test = node.countTest, !node.mayStopAtAMatch, let least = node.leastCounted else { return nil }
+        return .init(test, runs: node.timesPaid, leastRuns: node.timesPaid * least, isUsedElsewhere: node.isCountUsedElsewhere)
     }
 
     /// What a subquery does, without its own names and its numbers, to be told
@@ -514,15 +514,42 @@ enum PostgresPlan {
         return found
     }
 
+    /// The part of a subquery's runs that its steps need for the rows they
+    /// give. The server has it in the cost for every row, and tests what is
+    /// cheaper first: each row that passes was counted for, and the others may not have been.
+    private static func leastCounted(_ subquery: Node, by users: [Node]) -> Double? {
+        var all = 0.0, least = 0.0
+        for user in users {
+            guard let use = user.uses.first(where: { $0.subquery === subquery }), use.runs > 0 else { return nil }
+            var part = 1.0
+            for (key, text) in user.texts(naming: subquery) {
+                for comparison in comparisons(of: subquery.subplanName, in: text) {
+                    guard let comparison,
+                        let isAlone = QueryPlan.Step.CountTest.isAlone(from: comparison.start, in: text, escapesWithBackslash: false),
+                        isAlone || key == "Filter"
+                    else { return nil }
+                    if !isAlone { part = min(part, user.rows / use.runs) }
+                }
+            }
+            all += user.runs * use.runs
+            least += user.runs * use.runs * part
+        }
+        return all > 0 ? least / all : nil
+    }
+
     /// For each time that a text names a subquery, what it is compared for there.
-    static func countTests(of name: String, in text: String) -> [QueryPlan.Step.CountTest?] {
+    static func countTests(of name: String, in text: String) -> [QueryPlan.Step.CountTest?] { comparisons(of: name, in: text).map { $0?.test } }
+
+    /// The same, with where each comparison starts.
+    private static func comparisons(of name: String, in text: String) -> [(test: QueryPlan.Step.CountTest, start: String.Index)?] {
         text.ranges(of: name).filter { Node.says(name, in: String(text[$0.lowerBound...].prefix(name.count + 1))) }.map { range in
             let before = text[..<range.lowerBound], after = text[range.upperBound...]
             if before.hasSuffix("(("), let match = after.prefixMatch(of: /\) (<>|[<>]=|[<>=]) (?:([0-9]+)|'([0-9]+)'::bigint)\)/) {
-                return .init("\(match.output.1)\(match.output.2 ?? match.output.3 ?? "")")
+                let start = text.index(range.lowerBound, offsetBy: -2)
+                return QueryPlan.Step.CountTest("\(match.output.1)\(match.output.2 ?? match.output.3 ?? "")").map { ($0, start) }
             }
             if after.hasPrefix("))"), let match = before.firstMatch(of: /\((?:([0-9]+)|'([0-9]+)'::bigint) (<>|[<>]=|[<>=]) \($/) {
-                return .init("\(match.output.1 ?? match.output.2 ?? "")\(match.output.3)")
+                return QueryPlan.Step.CountTest("\(match.output.1 ?? match.output.2 ?? "")\(match.output.3)").map { ($0, match.range.lowerBound) }
             }
             return nil
         }
@@ -662,6 +689,8 @@ enum PostgresPlan {
         var readsUnnamedValue = false
         var countTest: QueryPlan.Step.CountTest?
         var isCountUsedElsewhere = false
+        /// The part of a count's runs that there are at least. Nil where that is not known.
+        var leastCounted: Double?
         /// The subqueries that it runs, which may be listed under another step.
         var uses: [Use] = []
 
@@ -904,6 +933,9 @@ enum PostgresPlan {
                 let subquery = waiting.remove(at: next)
                 place(subquery)
                 countRuns(subquery, subqueries: subqueries)
+            }
+            for subquery in subqueries where subquery.countTest != nil {
+                subquery.leastCounted = PostgresPlan.leastCounted(subquery, by: users[ObjectIdentifier(subquery)]!)
             }
             for node in order.reversed() { divideCost(of: node) }
             (top.timesPaid, top.rowsPaid, top.wholePaid) = (1, 1, 1)

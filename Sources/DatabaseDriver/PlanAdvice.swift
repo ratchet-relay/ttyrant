@@ -46,7 +46,10 @@ public struct PlanAdvice: Equatable, Sendable {
         guard whole > 0 else { return [:] }
         return steps.enumerated().reduce(into: [:]) { advice, each in
             let step = each.element, inside = all([step])
-            guard let count = step.testedCount, count.runs >= leastRuns, cost(inside) / whole >= leastShare else { return }
+            guard let count = step.testedCount, count.leastRuns >= leastRuns else { return }
+            // The server's cost is for all the runs there can be.
+            let all = cost(inside), least = all * count.leastRuns / count.runs
+            guard least > 0, least / (whole - all + least) >= leastShare else { return }
             advice[each.offset] = PlanAdvice(reason: reason(count, isPerProcess: step.isPerProcess, tables: inside.compactMap(\.table)))
         }
     }
@@ -55,14 +58,14 @@ public struct PlanAdvice: Equatable, Sendable {
         let names = tables.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         // A table in partitions can have a thousand.
         let counted = (1...2).contains(names.count) ? "rows of \(names.joined(separator: " and "))" : "rows"
-        let times = count.runs.formatted(.number.precision(.significantDigits(1...2))) + " times" + (isPerProcess ? " in each process" : "")
+        let times = (count.leastRuns < count.runs * 0.99 ? "up to " : "about ") + count.runs.formatted(.number.precision(.significantDigits(1...2))) + " times" + (isPerProcess ? " in each process" : "")
         let pattern = count.test == .isAny ? "exists (select 1 from …)" : "not exists (select 1 from …)"
         let gain = "It gives the same result, can stop at the first match, and may let the server join the tables instead."
         guard !count.isUsedElsewhere else {
-            return "The statement uses this count elsewhere, and here counts \(counted) about \(times) more, only to see whether there are any. "
+            return "The statement uses this count elsewhere, and here counts \(counted) \(times) more, only to see whether there are any. "
                 + "Keep the count where it is used, and test with \(pattern) instead of comparing it with a number. \(gain)"
         }
-        return "This subquery counts \(counted) about \(times), only to see whether there are any. "
+        return "This subquery counts \(counted) \(times), only to see whether there are any. "
             + "Use \(pattern) instead of comparing the count with a number. \(gain)"
     }
 

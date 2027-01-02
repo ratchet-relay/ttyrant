@@ -58,6 +58,27 @@ import Testing
         }
     }
 
+    @Test func aCountBesideOtherConditionsGoesByTheRowsThatPass() {
+        func advice(_ least: Double, cost: Double = 50) -> PlanAdvice? {
+            var subquery = counting(.isAny, runs: 2000, cost: cost)
+            subquery.testedCount?.leastRuns = least
+            return PlanAdvice.onCounts(in: QueryPlan(steps: [.init(.scan, name: "Seq Scan", table: "customers", ownCost: 50, steps: [subquery])]))[1]
+        }
+        #expect(advice(800)?.reason.contains("rows of orders up to 2,000 times,") == true)
+        #expect(advice(99, cost: 5000) == nil && advice(200) == nil && advice(200, cost: 5000) != nil)
+    }
+
+    @Test func aComparisonIsToldFromOneOfSeveral() {
+        func isAlone(_ text: String) -> Bool? {
+            QueryPlan.Step.CountTest.isAlone(from: text.firstRange(of: "(#")!.lowerBound, in: text, escapesWithBackslash: false)
+        }
+        #expect(isAlone("(# > 0)") == true && isAlone("((# > 0))") == true)
+        #expect(isAlone("((c.a = 'x) or (') AND (# > 0))") == false && isAlone("((# > 0) and c.flag and (c.b = 1))") == false)
+        for other in ["((c.a = 1) OR (# > 0))", "(NOT (# > 0))", "CASE WHEN (# > 0) THEN 1 END", "((c.a = 1) AND ((c.b = 2) OR (# > 0)))", "<if>(x, (# > 0))"] {
+            #expect(isAlone(other) == nil, "\(other)")
+        }
+    }
+
     @Test func manyTablesAreNotNamed() {
         func reason(_ tables: [String]) -> String { PlanAdvice.reason(.init(.isAny, runs: 1000), isPerProcess: true, tables: tables) }
         #expect(reason(["a", "b", "a"]).contains("counts rows of a and b about 1,000 times in each process,"))

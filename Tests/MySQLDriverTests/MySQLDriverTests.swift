@@ -2521,8 +2521,8 @@ struct MySQLPlanTests {
 
     @Test func aCountOnlyToSeeWhetherThereAreAnyGetsAdvice() async throws {
         try await looking(in: "plan_counts", [
-            "create table customers (id int primary key, n int)", "create table items (id int primary key, customer int, size int, key (customer))",
-            "insert into customers select a.d + b.d * 10 + c.d * 100 + e.d * 1000, a.d from digits a, digits b, digits c, digits e where e.d < 2",
+            "create table customers (id int primary key, n int, email varchar(20)) stats_sample_pages = 1000", "create table items (id int primary key, customer int, size int, key (customer))",
+            "insert into customers select a.d + b.d * 10 + c.d * 100 + e.d * 1000, a.d, concat('u', a.d + b.d * 10 + c.d * 100 + e.d * 1000) from digits a, digits b, digits c, digits e where e.d < 2",
             "insert into items select a.id * 10 + d, (a.id * 10 + d) % 1500, d from customers a, digits", "analyze table customers, items",
         ]) { (_, looker) async throws in
             func advice(_ sql: String) async throws -> [PlanAdvice] {
@@ -2531,7 +2531,7 @@ struct MySQLPlanTests {
             func count(_ what: String = "count(*)", _ rest: String = "") -> String { "(select \(what) from items i where i.customer = c.id \(rest))" }
             func customers(_ test: String) -> String { "select id from customers c where \(test)" }
             for test in [
-                "\(count()) > 0", "\(count()) >= 1", "\(count()) <> 0", "0 < \(count())", "\(count("count(1)")) > 0", "n > 5 and \(count()) > 0", count(),
+                "\(count()) > 0", "\(count()) >= 1", "\(count()) <> 0", "0 < \(count())", "\(count("count(1)")) > 0", count(),
                 "\(count("count(*) as k")) > 0",
             ] {
                 let found = try await advice(customers(test))
@@ -2550,6 +2550,22 @@ struct MySQLPlanTests {
                 customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"),
                 "select id, \(count()) from customers c", "select id, \(count()) k from customers c having k > 0",
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What is cheaper is tested first, and the server only guesses how many rows that leaves to count for.
+            for test in ["email = 'u7' and \(count()) > 0", "\(count()) > 0 and email = 'u7'", "n > 5 and \(count()) > 0", "n > 5 or \(count()) > 0"] {
+                #expect(try await advice(customers(test)).isEmpty, "\(test)")
+            }
+            // The limit stops the rows of `c`, and the sort those of `s`.
+            #expect(try await advice("select * from (select id, n, \(count()) > 0 has from customers c limit 10) s order by n").isEmpty)
+            // Only the first table of a join is sorted whole, unless it takes a temporary table.
+            func joined(_ of: String, _ order: String) -> String {
+                """
+                select straight_join c.id, o.id from customers c join items o on o.customer = c.id
+                where (select count(*) from items i where i.customer = \(of)) > 0 order by \(order) limit 10
+                """
+            }
+            #expect(try await advice(joined("o.size", "c.n")).isEmpty)
+            #expect(try await advice(joined("c.n", "c.n")).count == 1)
+            #expect(try await advice(joined("o.size", "o.size")).count == 1)
             // How often it runs under a limit, and not how often it could.
             for sql in [customers("\(count()) > 0 limit 10"), "select exists (\(customers("\(count()) > 0")))"] {
                 #expect(try await advice(sql).isEmpty, "\(sql)")

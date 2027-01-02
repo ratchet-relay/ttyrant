@@ -295,17 +295,27 @@ enum MySQLPlan {
     /// their table, and without the counts made for the rows of such a one, which a plan does not show. Under a limit, a sort and a
     /// temporary table are made of all the rows, and what else there is stops with it.
     static func leavingOutStopped(_ steps: [QueryPlan.Step], stop: MySQLTableNames.Stop) -> [QueryPlan.Step] {
-        func checked(_ step: QueryPlan.Step, _ isReadWhole: Bool, isForAllRows: Bool = false) -> QueryPlan.Step {
+        /// Which of the tables inside a step are read whole.
+        enum Whole { case none, first, all }
+        func checked(_ step: QueryPlan.Step, _ whole: Whole, isForAllRows: Bool = false) -> QueryPlan.Step {
             var step = step
+            let isReadWhole = whole != .none
             if stop == .atAMatch || (stop == .atALimit && !isReadWhole) { step.condition = nil }
             if stop == .atAMatch || (stop == .atALimit && !isForAllRows) { step.testedCount = nil }
-            let takesAll = step.details.contains { ["using filesort", "using temporary table"].contains($0.label) && $0.value == "yes" }
+            func uses(_ label: String) -> Bool { step.details.contains { $0.label == label && $0.value == "yes" } }
+            // Without a temporary table it sorts the first table of a join, and then joins the others row by row.
+            let inside: Whole = whole == .all || uses("using temporary table") ? .all : uses("using filesort") ? .first : whole
             // What is in a table's step is another query.
             let passesOn = [.join, .sort, .aggregate].contains(step.role)
-            step.steps = step.steps.map { checked($0, passesOn && (takesAll || isReadWhole), isForAllRows: !passesOn && isReadWhole) }
+            // Those of a table that the server makes of a subquery can be for the rows of that subquery.
+            let isForAllRows = !passesOn && isReadWhole && step.table != nil
+            step.steps = step.steps.enumerated().map { place, each in
+                let isLeftOut = !passesOn || (step.role == .join && inside == .first && place > 0)
+                return checked(each, isLeftOut ? .none : inside, isForAllRows: isForAllRows)
+            }
             return step
         }
-        return steps.map { checked($0, false) }
+        return steps.map { checked($0, .none) }
     }
 
     /// The column in "(`shop`.`o`.`id` = 5)", or in two such with `and` between them.
@@ -495,13 +505,27 @@ enum MySQLPlan {
                     var steps = parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
                     // The plan has no step for the counting: what it reads stands for it.
                     if !steps.isEmpty, let select = subquery["query_block"]?.object?["select_id"]?.double,
-                        let test = selects?.countTests[Int(select)], let runs = steps[0].timesRun {
+                        let test = selects?.countTests[Int(select)], let runs = steps[0].timesRun,
+                        isForEveryRow(Int(select), member.key, node) {
                         steps[0].testedCount = .init(test, runs: runs)
                     }
                     return steps
                 }
             }
             return Parts(own: read.own, subqueries: read.subqueries + found)
+        }
+
+        /// Whether a count is made for every row, as its comparison is all of
+        /// a condition or of what is given. Beside other conditions it is made
+        /// for the rows that pass those, and how many that are is often only a guess.
+        private func isForEveryRow(_ select: Int, _ key: String, _ node: PlanJSON.Object) -> Bool {
+            guard key == "attached_subqueries", let text = node["attached_condition"]?.string else {
+                return selects?.aloneTests.contains(select) == true
+            }
+            guard let found = text.firstRange(of: "/* select#\(select) */"),
+                let opening = text[..<found.lowerBound].firstMatch(of: /\((?:[0-9]+ [<>=]+ )?\($/)
+            else { return false }
+            return QueryPlan.Step.CountTest.isAlone(from: opening.range.lowerBound, in: text, escapesWithBackslash: true) == true
         }
 
         /// How many rows a subquery is for that is not in a condition on the
@@ -603,6 +627,8 @@ struct MySQLSelects {
     /// Those that count all their rows and are only asked whether there are
     /// any: `((/* select#2 */ select count(0) from …) > 0)`.
     private(set) var countTests: [Int: QueryPlan.Step.CountTest] = [:]
+    /// Those of them that are in no other parentheses of their `SELECT`, such as an `if(…)` or an `and`.
+    private(set) var aloneTests: Set<Int> = []
 
     private static let aggregates: Set<Substring> = [
         "count", "sum", "avg", "min", "max", "group_concat", "json_arrayagg", "json_objectagg", "bit_and", "bit_or", "bit_xor", "std", "stddev",
@@ -665,6 +691,7 @@ struct MySQLSelects {
                 if let select = closed.select {
                     let test = closed.isCount ? Self.countTest(texts, from: closed.start, to: place) : nil
                     if let test, countTests[select] ?? test == test { countTests[select] = test } else { shown.insert(select) }
+                    if test != nil, levels.dropLast().last?.select != nil { aloneTests.insert(select) }
                 }
                 let isWindow = place + 1 < tokens.count && tokens[place + 1].output.0.lowercased() == "over"
                 // One in a condition on rows is of a query around that one.

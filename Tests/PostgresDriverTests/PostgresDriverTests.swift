@@ -3089,7 +3089,7 @@ struct PostgresPlanTests {
             for test in ["\(count()) > 0", "\(count()) >= 1", "\(count()) <> 0", "0 < \(count())", "\(count("count(1)")) > 0", "n > 5 and \(count()) > 0"] {
                 let found = try await advice(customers(test))
                 #expect(found.count == 1 && found.first?.sql == nil, "\(test)")
-                #expect(found.first?.reason.contains("rows of items about 2,000 times") == true, "\(test)")
+                #expect(found.first?.reason.contains("rows of items \(test.hasPrefix("n >") ? "up to" : "about") 2,000 times") == true, "\(test)")
                 #expect(found.first?.reason.contains("Use exists (") == true, "\(test)")
             }
             for test in ["\(count()) = 0", "\(count()) < 1", "not \(count()) > 0"] {
@@ -3103,6 +3103,10 @@ struct PostgresPlanTests {
                 customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"), customers("id < 50 and \(count()) > 0"),
                 "select id, \(count()) from customers c",
             ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // What is cheaper is tested first, and here leaves few rows to count for. With an `or`, that is not known.
+            for test in ["n = 7 and \(count()) > 0", "\(count()) > 0 and n = 7", "n > 5 or \(count()) > 0"] {
+                #expect(try await advice(customers(test)).isEmpty, "\(test)")
+            }
             // How often it runs under a limit, and not how often it could.
             for sql in [customers("\(count()) > 0 limit 10"), "select exists (\(customers("\(count()) > 0")))"] {
                 #expect(try await advice(sql).isEmpty, "\(sql)")

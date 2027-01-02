@@ -103,6 +103,36 @@ public struct QueryPlan: Codable, Equatable, Sendable {
                 default: return nil
                 }
             }
+
+            /// Whether the comparison whose parenthesis is at `start` is all of a condition, and so is made for
+            /// every row. False where it is one of several that must all hold, as the server may test the others
+            /// first. Nil for anything else, such as an `or`.
+            public static func isAlone(from start: String.Index, in text: String, escapesWithBackslash: Bool) -> Bool? {
+                let quoted = escapesWithBackslash ? /'(?:[^'\\]|\\.|'')*'/.dotMatchesNewlines() : /'(?:[^']|'')*'/.dotMatchesNewlines()
+                var depth = 0, startDepth: Int?, words: [Set<String>] = [[], []]
+                var index = text.startIndex
+                while index < text.endIndex {
+                    if index == start { startDepth = depth }
+                    let rest = text[index...]
+                    if let match = rest.prefixMatch(of: quoted) ?? rest.prefixMatch(of: /(?:`(?:[^`]|``)*`|"(?:[^"]|"")*"|\w+)/) {
+                        if depth < 2 { words[depth].insert(match.output.lowercased()) }
+                        index = match.range.upperBound
+                        continue
+                    }
+                    switch text[index] {
+                    case "(": depth += 1
+                    case ")": depth -= 1
+                    case " ": break
+                    case let sign: if (0...1).contains(depth) { words[depth].insert(String(sign)) }
+                    }
+                    guard depth >= 0 else { return nil }
+                    index = text.index(after: index)
+                }
+                guard let startDepth, startDepth < 2, words[0].isEmpty else { return nil }
+                if startDepth == 0 || words[1].isEmpty { return true }
+                let others: Set = ["or", "xor", "not", "between", "case", "is", "in", "like", "=", "<", ">"]
+                return words[1].contains("and") && words[1].isDisjoint(with: others) ? false : nil
+            }
         }
 
         /// A subquery's count of all its rows that is only asked whether there are any.
@@ -110,12 +140,15 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var test: CountTest
             /// About how often it is made: less than `timesRun` where a limit stops the query around it early.
             public var runs: Double
+            /// The same where the server tests the other conditions on a row first, and counts only for those that pass.
+            public var leastRuns: Double
             /// Whether the statement makes the same count again for something else, such as to show it.
             public var isUsedElsewhere: Bool
 
-            public init(_ test: CountTest, runs: Double, isUsedElsewhere: Bool = false) {
+            public init(_ test: CountTest, runs: Double, leastRuns: Double? = nil, isUsedElsewhere: Bool = false) {
                 self.test = test
                 self.runs = runs
+                self.leastRuns = min(leastRuns ?? runs, runs)
                 self.isUsedElsewhere = isUsedElsewhere
             }
         }
