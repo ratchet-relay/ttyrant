@@ -3056,6 +3056,13 @@ struct PostgresPlanTests {
                 "with x as materialized (select from big where kind = 3) select count(*) from x",
                 "with x as materialized (select id, count(*) from big where kind = 3 group by id) select exists (select 1 from x)",
                 "with x as materialized (select id from small union all \(hashed)) select count(*) from x",
+                // Worked out where a step uses it, which is not where the plan lists it.
+                "with x as materialized (select (select count(*) from big where kind = 3) as n union all select 5::bigint) select * from x limit 1",
+                "\(x) select id from small where id > (select avg(id) from x) limit 10",
+                "select id from small where id > (select avg(id) from big where kind = 3) limit 10",
+                "select id from small limit (select count(*) from big where kind = 3)",
+                "\(x) select coalesce((select max(id) from x), 0), s.id from small s",
+                "\(x) select case when (select max(id) from x) > 5 then s.id end from small s",
                 "with gone as (delete from big where kind = 3) select 1",
                 "with gone as (delete from big where kind = 3 returning id) select * from gone limit 1",
                 "with moved as (update big set id = 0 where kind = 3 returning id) select exists (select 1 from moved)",
@@ -3071,6 +3078,12 @@ struct PostgresPlanTests {
                 "with x as materialized (select id from small union all \(hashed)) select * from x limit 1",
                 "\(x), y as materialized (select id from small union all (select id from x order by kind, id limit 5)) select * from y limit 1",
                 "with recursive r as (select id from small union all select r.id from r join big b on b.id = r.id where b.kind = 3) select * from r limit 1",
+                // What uses the subquery may never do so.
+                "\(x) select id from small union all select (select max(id) from x) limit 1",
+                "\(x) select case when s.id = -1 then (select max(id) from x) end from small s",
+                "\(x) select case when s.id = -1 then (select max(x.id) from x where x.id > s.id) end from small s",
+                "\(x) select coalesce(s.id, (select max(id) from x)) from small s",
+                "with x as materialized (select id::bigint from small union all select (select count(*) from big where kind = 3)) select * from x limit 1",
             ] { #expect(try await count(sql) == 0, "\(sql)") }
         }
     }
@@ -3096,8 +3109,30 @@ struct PostgresPlanTests {
         #expect(try advised(beside) == ["first", "second"])
         // Two that are named so in the statement, and one that is read before another of its name is there.
         #expect(try advised(sort("", query("x", "one"), query("x_1", "two"), read("x"))) == ["one"])
+        // A name that has a number itself: these are an `x` and an `x_1`, with another `x` elsewhere.
+        let both = sort("", query("x", "first"), sort("Outer", query("x_1", "x"), query("x_1_1", "x_1"), read("x_1")))
+        #expect(try advised(both) == [])
+        #expect(try advised(sort("", query("x_1", "one"), read("x_1"))) == ["one"])
         let z = sort("InitPlan", read("y")).replacingOccurrences(of: #""InitPlan""#, with: #""InitPlan", "Subplan Name": "CTE z""#)
         #expect(try advised(sort("", query("y", "one"), sort("Outer", z, query("y", "two"), read("z")))) == ["one"])
+    }
+
+    /// Before version 17 a step has only the `$0` of a subquery, and what a `CASE` gives may never be asked for.
+    @Test(arguments: [
+        ("$0", true), ("COALESCE($0, 5)", true), ("COALESCE(s.id, $0)", false), ("(CASE WHEN ($0 > 5) THEN 1 ELSE 2 END)", true),
+        ("CASE WHEN (s.id = 1) THEN $0 ELSE 2 END", false), ("CASE WHEN (s.id = 1) THEN 1 ELSE ($0 + 1) END", false),
+        ("(CASE WHEN (s.name = 'END'::text) THEN 1 ELSE 2 END + $0)", true), ("COALESCE(CASE WHEN (s.id = 1) THEN 1 END, $0)", false),
+        ("abs(COALESCE(s.id, 1), $0)", true), ("$01", true),
+    ]) func aSubqueryIsAskedForWhereItsValueIsSureToBeNeeded(output: String, isAdvised: Bool) throws {
+        let cost = #""Startup Cost": 0, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4"#
+        let all = try steps(#"""
+            {"Node Type": "Seq Scan", "Relation Name": "small", "Alias": "s", "Startup Cost": 100, "Total Cost": 200, "Plan Rows": 100, "Plan Width": 4,
+             "Output": ["\#(output)"], "Plans": [
+              {"Node Type": "Seq Scan", "Parent Relationship": "InitPlan", "Subplan Name": "InitPlan 1 (returns $0)", "Relation Name": "big",
+               \#(cost), "Output": ["big.id"], "Filter": "(big.kind = 3)"}]}
+            """#)
+        // Where nothing has it, such as a limit, it is asked for by the step it is listed under.
+        #expect((try #require(all.first { $0.table == "big" }).condition != nil) == isAdvised)
     }
 
     /// A hash takes all rows of its side before the join gives one; the other side stops with the join.

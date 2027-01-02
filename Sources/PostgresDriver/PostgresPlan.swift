@@ -566,7 +566,7 @@ enum PostgresPlan {
             var isTakenWhole = isStartEnough
             while let above = node.parent {
                 // A `WITH` query is read as what takes its rows asks for them, and is charged whole too. One that writes always runs to its end.
-                if node.isWithQuery { return node.type == "ModifyTable" || (isTakenWhole ? node.hasStartedReader : node.hasReaderToItsEnd) }
+                if node.isWithQuery { return node.type == "ModifyTable" || (isTakenWhole ? node.hasStartedReader() : node.hasReaderToItsEnd()) }
                 // What looks for one row or match starts what is inside it all the same.
                 if !(isStartEnough && isTakenWhole) {
                     // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
@@ -574,6 +574,8 @@ enum PostgresPlan {
                     let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
                     if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
                 }
+                // Made whole when a step asks for it, which is not always the step that it is listed under.
+                if ["SubPlan", "InitPlan"].contains(node.relationship) { return node.hasStartedUser() }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
                 if node.relationship == "Outer", ["Sort", "Hash"].contains(above.type) || isGrouping { isTakenWhole = true }
                 // These start only once the part before them is read to its end.
@@ -590,32 +592,86 @@ enum PostgresPlan {
             func all(in node: Node) -> [Node] { (node.withQueryRead === self ? [node] : []) + node.children.flatMap(all) }
             return parent.map(all) ?? []
         }
-        // Kept, as each such query can read the one before it twice.
-        private lazy var hasReaderToItsEnd = readers.contains(where: \.isReadToItsEnd)
-        private lazy var hasStartedReader = readers.contains(where: \.isStarted)
+        private func hasReaderToItsEnd() -> Bool { answer(\.readToItsEnd) { self.readers.contains(where: \.isReadToItsEnd) } }
+        private func hasStartedReader() -> Bool { answer(\.readAtAll) { self.readers.contains(where: \.isStarted) } }
+        /// Whether a step that is sure to ask for this subquery starts.
+        private func hasStartedUser() -> Bool { answer(\.used) { self.sureUsers.contains(where: \.isStarted) } }
+
+        /// What was found of those, as each such query can read the one before it twice.
+        private var answers = Answers()
+        private struct Answers { var readToItsEnd: Bool?, readAtAll: Bool?, used: Bool? }
+        private func answer(_ key: WritableKeyPath<Answers, Bool?>, _ find: () -> Bool) -> Bool {
+            if let known = answers[keyPath: key] { return known }
+            // For when names that are not clear lead back here.
+            answers[keyPath: key] = false
+            let found = find()
+            answers[keyPath: key] = found
+            return found
+        }
+
+        /// The steps that ask for this subquery whenever they run. Not one that only does so in a part of a `CASE`.
+        private var sureUsers: [Node] {
+            // `InitPlan 1 (returns $0)` before version 17, and only the `$0` is written where it is used.
+            let values = subplanName.matches(of: /\$\d+/).map { String($0.output) }
+            let names = values.isEmpty ? [subplanName] : values
+            var top = self
+            while let above = top.parent { top = above }
+            func all(in node: Node) -> [(Node, Bool)] {
+                let texts = names.flatMap { name in node.texts(naming: name).map { (name, $0.text) } }
+                let own = texts.isEmpty ? [] : [(node, texts.contains { Node.asks(for: $0, in: $1) })]
+                return own + node.children.filter { $0 !== self }.flatMap(all)
+            }
+            let users = all(in: top)
+            // A plan does not show what a limit is worked out from.
+            return users.isEmpty ? [parent].compactMap { $0 } : users.filter(\.1).map(\.0)
+        }
+
+        /// Whether what a text says is sure to need `name`: not where it is only in what a `CASE` gives, or after the first value of a `COALESCE`.
+        static func asks(for name: String, in text: String) -> Bool {
+            // For each open parenthesis and `CASE`, whether what comes next may be passed over.
+            var open: [(isCase: Bool, isCoalesce: Bool, mayBePassed: Bool)] = []
+            for match in text.matches(of: /'(?:[^']|'')*'|"(?:[^"]|"")*"|COALESCE\(|[\p{L}\p{N}_$]+|[(),]/) {
+                switch match.output {
+                case "COALESCE(": open.append((false, true, false))
+                case "(": open.append((false, false, false))
+                case ")": _ = open.popLast()
+                case ",": if open.last?.isCoalesce == true { open[open.count - 1].mayBePassed = true }
+                case "CASE": open.append((true, false, false))
+                case "THEN": if open.last?.isCase == true { open[open.count - 1].mayBePassed = true }
+                case "END": if open.last?.isCase == true { open.removeLast() }
+                default: break
+                }
+                let rest = text[match.range.lowerBound...]
+                if rest.hasPrefix(name), says(name, in: String(rest.prefix(name.count + 1))), !open.contains(where: \.mayBePassed) { return true }
+            }
+            return false
+        }
 
         /// The `WITH` query that a `CTE Scan` reads, or nil where that is not
         /// clear. Since version 19 a second one of the name `x` is `x_1` in the
         /// plan, and its scans still say `x`.
         private var withQueryRead: Node? {
             guard type == "CTE Scan", let name = json["CTE Name"] as? String else { return nil }
-            var found: Node?
-            // From the scan itself, which has the query inside it where it is all there is.
+            // What it sees, from the scan itself, which has the query inside it where it is all there is.
+            var levels: [[Node]] = []
             var level: Node? = self, below: Node?
             while let node = level {
                 // A `WITH` query sees only those before it.
-                let seen = (below?.isWithQuery == true ? Array(node.children.prefix { $0 !== below }) : node.children).filter(\.isWithQuery)
-                if let named = seen.first(where: { $0.subplanName == "CTE \(name)" }) { return found == nil ? named : nil }
-                let numbered = seen.filter { query in
-                    let rest = query.subplanName.dropFirst("CTE \(name)_".count)
-                    return query.subplanName.hasPrefix("CTE \(name)_") && !rest.isEmpty && rest.allSatisfy(\.isNumber)
-                }
-                // One that is numbered can also have been given that name.
-                if numbered.count + (found == nil ? 0 : 1) > 1 { return nil }
-                found = found ?? numbered.first
+                levels.append((below?.isWithQuery == true ? Array(node.children.prefix { $0 !== below }) : node.children).filter(\.isWithQuery))
                 (level, below) = (node.parent, node)
             }
-            return found
+            func isNumbered(_ query: Node) -> Bool {
+                let rest = query.subplanName.dropFirst("CTE \(name)_".count)
+                return query.subplanName.hasPrefix("CTE \(name)_") && !rest.isEmpty && rest.allSatisfy(\.isNumber)
+            }
+            // One that is numbered can also have been given that name.
+            guard let place = levels.firstIndex(where: { $0.contains { $0.subplanName == "CTE \(name)" } }) else {
+                let numbered = levels.joined().filter(isNumbered)
+                return numbered.count == 1 ? numbered[0] : nil
+            }
+            // And where the name itself ends in a number, one that has it exactly can be another that was given the number.
+            let doubtful = name.contains(/_\d+$/) ? levels[...].joined() : levels[..<place].joined()
+            return doubtful.contains(where: isNumbered) ? nil : levels[place].first { $0.subplanName == "CTE \(name)" }
         }
         /// Whether the processes that run it divide its rows. Without that, each reads them all.
         var isParallel: Bool { isPerProcess && (json["Parallel Aware"] as? Bool) == true }
@@ -774,8 +830,9 @@ enum PostgresPlan {
         /// What it says itself of a subquery. Its output and its keys also
         /// have what a step inside it worked out, in parentheses of its own:
         /// `((SubPlan 1))` above a step that gives `(SubPlan 1)`.
-        func texts(naming subquery: Node) -> [(key: String, text: String)] {
-            let name = subquery.subplanName
+        func texts(naming subquery: Node) -> [(key: String, text: String)] { texts(naming: subquery.subplanName) }
+
+        private func texts(naming name: String) -> [(key: String, text: String)] {
             guard !name.isEmpty, type != "Hash" else { return [] }
             let given = inner.flatMap(\.given).filter { Node.says(name, in: $0) }
             return texts.compactMap { key, text in
