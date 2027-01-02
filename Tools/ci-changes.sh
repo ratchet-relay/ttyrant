@@ -29,6 +29,8 @@ while IFS= read -r path; do
             code=true
             app=true
             ;;
+        # A test compares them with the links in the Help menu.
+        .github/ISSUE_TEMPLATE/*) code=true ;;
         .github/* | spikes/*) ;;
         */*) code=true ;;
         *.md) ;;

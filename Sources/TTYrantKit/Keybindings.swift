@@ -80,6 +80,8 @@ public enum ActionID: String, CaseIterable, Sendable {
     case showContextMenu = "terminal.contextMenu"
     case about = "app.about"
     case checkForUpdates = "app.checkForUpdates"
+    case reportBug = "app.reportBug"
+    case requestFeature = "app.requestFeature"
     case openSettings = "app.openSettings"
     case newShortcut = "shortcut.new"
     case openKeybindings = "app.openKeybindings"
@@ -153,6 +155,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .showContextMenu: "Show Context Menu"
         case .about: "About TTYrant"
         case .checkForUpdates: "Check for Updates…"
+        case .reportBug: "Report a Bug"
+        case .requestFeature: "Request a Feature"
         case .openSettings: "Settings…"
         case .newShortcut: "New Custom Shortcut…"
         case .openKeybindings: "Open Keybindings File"
@@ -229,6 +233,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .showContextMenu: nil
         case .about: nil
         case .checkForUpdates: nil
+        case .reportBug: nil
+        case .requestFeature: nil
         case .openSettings: "cmd+,"
         case .newShortcut: "cmd+opt+k"
         case .openKeybindings: nil
@@ -257,7 +263,7 @@ extension ActionID {
 
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
-        ("App", [.about, .checkForUpdates, .openSettings, .newShortcut, .openKeybindings, .quit]),
+        ("App", [.about, .checkForUpdates, .openSettings, .newShortcut, .openKeybindings, .reportBug, .requestFeature, .quit]),
         ("File", [.newWindow, .newTab, .newQueryTab, .openFile, .saveQuery, .saveQueryAs, .explainQuery, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt, .showContextMenu]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),

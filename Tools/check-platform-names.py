@@ -26,6 +26,8 @@ ALLOWED = {
     "BundledPlugins.swift": None,
     # Where the app finds its own updates and release notes.
     "Updater.swift": ["https://github.com/ratchet-relay/ttyrant/releases"],
+    # Where people report the app's own bugs.
+    "IssueForm.swift": ["https://github.com/ratchet-relay/ttyrant/issues/new"],
     # Sessions saved before pull requests were a plugin's.
     "TurnArchive.swift": ['== "github-issues"'],
 }
