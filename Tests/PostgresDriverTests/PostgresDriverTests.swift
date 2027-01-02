@@ -3070,6 +3070,53 @@ struct PostgresPlanTests {
         }
     }
 
+    /// What the advice says of a count is held against what the server does.
+    @Test func adviceOnACountDoesNotSayItRunsMoreThanItDoes() async throws {
+        try await looking(in: "plan_loops", ofDatabase: "plan_loops", """
+            create table customers (id int primary key, grp int, n int, email text); create table grps (id int primary key, name text);
+            create table members (id int primary key, g int, customer int); create table items (id int primary key, customer int);
+            insert into customers select n, n % 2, n % 10, 'u' || n from generate_series(1, 2000) n;
+            insert into grps select n, 'g' || n from generate_series(0, 9) n;
+            insert into members select n, n % 10, n from generate_series(1, 2000) n;
+            insert into items select n, n % 1500 from generate_series(1, 20000) n;
+            create index on customers (grp, email); create index on members (g); create index on items (customer);
+            analyze;
+            """) { (writer, looker) async throws in
+            func count(_ of: String) -> String { "(select count(*) from items i where i.customer = \(of)) > 0" }
+            func check(_ sql: String, isAdvised: Bool?) async throws {
+                let plan = try await looker.plan(sql, values: [])
+                let said = PlanAdvice.onCounts(in: plan).keys.compactMap { all(plan.steps)[$0].testedCount }.map { ($0.leastRuns, $0.runs) }.max { $0.0 < $1.0 }
+                let text = try await writer.run("explain analyze \(sql)", rowLimit: 200).first?.rows.compactMap { $0.first ?? nil }.joined(separator: "\n") ?? ""
+                // The step below the name of a subquery.
+                let made = text.matches(of: /SubPlan.*\n.*Aggregate.*loops=([0-9]+)/).compactMap { Double($0.output.1) }.max() ?? 0
+                #expect((said?.0 ?? 0) <= made * 1.5 + 50, "\(sql), said \(String(describing: said))\n\(text)")
+                if let isAdvised { #expect((said != nil) == isAdvised, "\(sql), made \(made) times\n\(text)") }
+            }
+            for sql in [
+                "select id from customers c where \(count("c.id"))", "select id, \(count("c.id")) has from customers c",
+                "select id from customers c where grp = 1 and \(count("c.id"))", "select o.id from grps g join members o on o.g = g.id where \(count("o.customer"))",
+                "select id from customers c where \(count("c.id")) order by n limit 10",
+            ] { try await check(sql, isAdvised: true) }
+            for sql in [
+                "select * from customers c where grp = 1 and email = 'u1007' and \(count("c.id"))", "select id, \(count("c.id")) has from customers c where email = 'u7'",
+                "select c.id from customers c join members o on o.id = c.id where c.email = 'u7' and \(count("o.id"))",
+                "select * from (select * from customers where email = 'u7' limit 1000) c where \(count("c.id"))",
+                "select id from customers c where \(count("c.id")) limit 10", "select id, case when email = 'u7' then \(count("c.id")) end from customers c",
+            ] { try await check(sql, isAdvised: false) }
+            for sql in [
+                "select distinct g.name from grps g join members o on o.g = g.id where \(count("o.customer"))",
+                "select g.name from grps g where g.id in (select o.g from members o where \(count("o.customer")))",
+                "select g.name from grps g where exists (select 1 from members o where o.g = g.id and \(count("o.customer")))",
+                "select id from customers c where id in (select customer from members) and \(count("c.id"))",
+                "select c.id from customers c left join members o on o.g = c.id where o.id is null and \(count("c.id"))",
+                "select * from (select id, n, \(count("c.id")) has from customers c limit 10) s order by n",
+                "select id from customers c order by \(count("c.id")) limit 5", "select n, count(*) from customers c group by n having \(count("c.n"))",
+                "select c.id, o.id from customers c join members o on o.customer = c.id where \(count("o.id")) order by c.id limit 10",
+                "select id from customers c where \(count("c.id")) union select id from members",
+            ] { try await check(sql, isAdvised: nil) }
+        }
+    }
+
     @Test func aCountOnlyToSeeWhetherThereAreAnyGetsAdvice() async throws {
         try await looking(in: "plan_counts", ofDatabase: "plan_counts", """
             create table customers (id int primary key, n int); create table items (id int primary key, customer int, size int);

@@ -2519,6 +2519,68 @@ struct MySQLPlanTests {
         }
     }
 
+    /// What the advice says of a count is held against what the server does.
+    @Test func adviceOnACountDoesNotSayItRunsMoreThanItDoes() async throws {
+        try await looking(in: "plan_loops", [
+            "create table customers (id int primary key, grp int not null, n int not null, email varchar(20) not null, key (grp, email)) stats_sample_pages = 1000",
+            "create table plain (id int primary key, n int not null, email varchar(20) not null) stats_sample_pages = 1000",
+            "create table grps (id int primary key, name varchar(20) not null)",
+            "create table members (id int primary key, g int not null, customer int not null, key (g)) stats_sample_pages = 1000",
+            "create table items (id int primary key, customer int not null, key (customer)) stats_sample_pages = 1000",
+            "insert into plain select m.v, m.v % 10, concat('u', m.v) from (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 v from digits a, digits b, digits c, digits e where e.d < 2) m",
+            "insert into customers select id, id % 2, n, email from plain", "insert into grps select d, concat('g', d) from digits",
+            "insert into members select id, id % 10, id from plain", "insert into items select a.id * 10 + d, (a.id * 10 + d) % 1500 from plain a, digits",
+            "create view some_members as select * from members m where exists (select 1 from grps g where g.id = m.g)",
+            "analyze table customers, plain, grps, members, items",
+        ]) { (writer, looker) async throws in
+            func count(_ of: String) -> String { "(select count(*) from items i where i.customer = \(of)) > 0" }
+            func check(_ sql: String, isAdvised: Bool) async throws {
+                let plan = try await looker.plan(sql, values: [])
+                let said = PlanAdvice.onCounts(in: plan).keys.compactMap { all(plan.steps)[$0].testedCount?.runs }.max()
+                let text = try await writer.run("explain analyze \(sql)", rowLimit: 9).first?.rows.first?.first ?? nil
+                let made = (text ?? "").matches(of: /Aggregate: count\(.*loops=([0-9]+)/).compactMap { Double($0.output.1) }.max() ?? 0
+                #expect((said ?? 0) <= made * 1.5, "\(sql)\n\(text ?? "")")
+                #expect((said != nil) == isAdvised, "\(sql), made \(made) times\n\(text ?? "")")
+            }
+            for sql in [
+                "select id from customers c where \(count("c.id"))", "select id, \(count("c.id")) has from customers c", "select id from customers c where grp = 1 and \(count("c.id"))",
+                "select o.id from grps g join members o on o.g = g.id where \(count("o.customer"))",
+                "select id from customers c where \(count("c.id")) order by n limit 10", "select * from (select id, \(count("c.id")) has from customers c) s",
+                "select n, count(*) from customers c where \(count("c.id")) group by n",
+            ] { try await check(sql, isAdvised: true) }
+            for sql in [
+                // Pushed into the index, in the list of what is given, and on a table before or after.
+                "select * from customers c where grp = 1 and email like '%u1007' and \(count("c.id"))",
+                "select id, \(count("c.id")) has from customers c where email = 'u7'",
+                "select c.id from plain c join customers o on o.id = c.id where c.email = 'u7' and \(count("o.id"))",
+                "select c.id from plain c join customers o on o.id = c.id where o.email = 'u7' and \(count("c.id"))",
+                "select * from (select * from plain where email = 'u7' limit 1000) c where \(count("c.id"))",
+                "select * from (select id, \(count("c.id")) has from plain c where email = 'u7') s",
+                "select (select max(o.id) from customers o where o.id = c.id and \(count("o.id"))) from plain c where email = 'u7'",
+                // Left at the first match.
+                "select distinct g.name from grps g join members o on o.g = g.id where \(count("o.customer"))",
+                "select g.name from grps g where g.id in (select o.g from members o where \(count("o.customer")))",
+                "select c.id from plain c left join members o on o.g = c.id where o.id is null and \(count("c.id"))",
+                "select id from customers c where \(count("c.id")) limit 10",
+                "select id from customers c where email = 'u7' and id in (select id from plain) and \(count("c.id"))",
+                "select id, if(email = 'u7', \(count("c.id")), 0) has from customers c",
+            ] { try await check(sql, isAdvised: false) }
+            // Whether there is advice or not, it must not say too much.
+            for sql in [
+                "select id from some_members o where \(count("o.customer"))",
+                "select g.name from grps g join members o on o.g = g.id where \(count("o.customer")) group by g.name",
+                "select g.name, \(count("g.id")) has from grps g join members o on o.g = g.id group by g.name, g.id",
+                "select max(id) from customers c where \(count("c.id"))", "select id from customers c where \(count("c.id")) union select id from plain",
+                "select grp, \(count("c.grp")) has from customers c group by grp", "select id from customers c order by \(count("c.id")) limit 5",
+                "select min(email) from customers c where grp = 1 and \(count("c.id"))", "select n, count(*) from plain c group by n having \(count("c.n"))",
+                "select c.id from grps g join plain c where \(count("g.id"))", "select row_number() over (order by n) from customers c where \(count("c.id"))",
+            ] {
+                let plan = try await looker.plan(sql, values: [])
+                try await check(sql, isAdvised: !PlanAdvice.onCounts(in: plan).isEmpty)
+            }
+        }
+    }
+
     @Test func aCountOnlyToSeeWhetherThereAreAnyGetsAdvice() async throws {
         try await looking(in: "plan_counts", [
             "create table customers (id int primary key, n int, email varchar(20)) stats_sample_pages = 1000", "create table items (id int primary key, customer int, size int, key (customer))",
