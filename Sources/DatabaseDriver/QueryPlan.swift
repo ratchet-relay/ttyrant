@@ -57,14 +57,14 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var column: String
             public var comparison: Comparison
             /// About how many of the table's rows pass each time it runs, for all processes.
-            /// Nil where the step tests other columns too: a plan says it for all of them together.
-            public var rowsKept: Double?
+            /// Where the step tests other columns too, those that pass all of it: a plan says no more.
+            public var rowsKept: Double
             /// Whether it is for more than one value: `<`, `>=` and so on.
             public var isRange: Bool
             /// Whether it may be compared in a way that an index on the column does not serve, as under another collation.
             public var isInDoubt = false
 
-            public init(column: String, comparison: Comparison = .itself, rowsKept: Double?, isRange: Bool = false) {
+            public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false) {
                 self.column = column
                 self.comparison = comparison
                 self.rowsKept = rowsKept
@@ -194,8 +194,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// those of one of them.
         public var isPerProcess: Bool
         public var details: [Detail]
-        /// The columns that an index might be for, of which a row has to pass
-        /// each. Empty also where the driver does not understand all that is tested.
+        /// The columns it tests, of which a row has to pass each. Empty also where the driver does not understand all that is tested.
         public var conditions: [Condition]
         /// For the first step of such a subquery. Nil also where it is not known how often it runs.
         public var testedCount: TestedCount?

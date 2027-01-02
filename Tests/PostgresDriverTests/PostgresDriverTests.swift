@@ -3415,7 +3415,7 @@ struct PostgresPlanTests {
     @Test func ofSeveralColumnsTheOneWithFewRowsForAnyValueGetsAdvice() async throws {
         try await looking(in: "plan_several", ofDatabase: "plan_several", """
             create table big (id int, customer int, shop int, kind int, skewed int, status varchar(10), code varchar(10), at date, doc jsonb, fresh int, flag boolean);
-            insert into big select n, n % 5000, n % 100, n % 3, case when n % 2 = 0 then 0 else n end, 's' || n % 4, 'c' || n % 6000,
+            insert into big select n, n % 5000, n % 100, n % 3, case when n % 2 = 0 then 0 else n end, 's' || n % 4, 'c' || n,
                 '2026-01-01'::date + n % 300, '{}', null, n % 2 = 0 from generate_series(1, 60000) n;
             analyze big;
             create view big_view as select id, customer, kind, code collate "C" as code, status from big;
@@ -3434,12 +3434,17 @@ struct PostgresPlanTests {
                 ("status = 's3' and customer = 7", "customer"), ("shop = 7 and customer = 7", "customer"), ("shop = 7 and kind = 1", "shop"),
                 ("customer = $1 and status = $2", "customer"), ("code = 'c7' and kind = 1", "code"), ("kind = 1 and at = '2026-02-01'", "at"),
                 ("customer = 7 and at >= '2026-02-01'", "customer"), ("customer = 7 and customer > 5 and kind = 1", "customer"),
-                ("id = 7 and kind = 1", "id"), ("doc = '[]' and shop = 7", "shop"),
+                ("id = 7 and kind = 1", "id"),
+                // Here the other column is the worse one, by what the plan keeps.
+                ("skewed = 0 and shop = 7", "shop"), ("shop = 7 and at >= '2026-02-01'", "shop"), ("shop = 7 and kind = 1 and at >= '2026-02-01'", "shop"),
             ] { #expect(try await column(condition) == expected, "\(condition)") }
             for condition in [
                 "status = 's3' and kind = 1", "skewed = 7 and kind = 1", "customer = 7 or kind = 1", "customer = 7 and (kind = 1 or shop = 7)",
                 "customer > 4990 and kind = 1", "customer = 7 and id > $1", "customer = 7 and kind <> 1", "customer = 7 and kind = 1 limit 1",
                 "code = 'c7' collate \"C\" and kind = 1", "customer = 7 and flag", "fresh = 1 and kind = 1",
+                // The other one is better for this value, and an index on it is not advised.
+                "skewed = 7 and shop = 7", "skewed = $1 and shop = $2", "shop = 7 and at >= '2026-10-27'", "shop = 7 and id > 59990",
+                "doc = '[]' and shop = 7",
             ] { #expect(try await column(condition) == nil, "\(condition)") }
             // A collation that the plan may not show rules out a text, and what is worse than it.
             #expect(try await column("code = 'c7' and kind = 1", from: "big_view") == nil)
@@ -3454,18 +3459,17 @@ struct PostgresPlanTests {
                 insert into odd select 'u' || n, array[n], 'w' || n, repeat(md5(n::text), 10), n % 50, n % 5000 from generate_series(1, 60000) n;
                 analyze odd;
                 """, rowLimit: 1)
-            for condition in ["email = 'u7'", "tags = '{7}'", "word = 'w7'"] {
+            for condition in ["email = 'u7'", "tags = '{7}'", "word = 'w7'", "long = 'x'"] {
                 #expect(try await column("\(condition) and shop = 7", from: "odd") == nil, "\(condition)")
             }
-            // No index can be on these, or none that serves.
-            for condition in ["long = 'x'", "customer::text = '7'"] {
-                #expect(try await column("\(condition) and shop = 7", from: "odd") == "shop", "\(condition)")
-            }
+            // An index on the column does not serve this.
+            #expect(try await column("customer::text = '7' and shop = 7", from: "odd") == "shop")
 
             // Not looked at yet.
             _ = try await writer.run("alter table big add later int default 1", rowLimit: 1)
             #expect(try await column("later = 1 and kind = 1") == nil)
             #expect(try await column("later = 1 and customer = 7") == nil)
+            #expect(try await column("later >= 1 and customer = 7") == nil)
             _ = try await writer.run(try #require(found.first?.sql), rowLimit: 1)
             let plan = try await looker.plan("select * from big where customer = 7 and status = 's3'", values: [])
             #expect(all(plan.steps).contains { $0.index == "big_customer_idx" })

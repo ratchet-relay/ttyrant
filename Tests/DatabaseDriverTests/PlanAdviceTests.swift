@@ -93,17 +93,28 @@ import Testing
     }
 
     @Test func ofSeveralColumnsTheOneWithTheFewestRowsForAnyValueIsBest() {
-        func best(_ most: [Double?]) -> String? {
-            PlanAdvice.best(of: most.enumerated().map { (Condition(column: "c\($0)", rowsKept: nil), .init(sql: "", mostInOneValue: $1)) })?.condition.column
+        func best(_ most: [Double?], usual: [Double?] = [], range: Int? = nil, kept: Double = 0) -> String? {
+            PlanAdvice.best(of: most.enumerated().map {
+                (Condition(column: "c\($0)", rowsKept: 1, isRange: $0 == range),
+                 .init(sql: "", mostInOneValue: $1, usualInOneValue: usual.isEmpty ? nil : usual[$0]))
+            }, kept: kept)?.condition.column
         }
         #expect(best([0.04, 0.001, 0.002]) == "c1")
         #expect(best([0.3, 0.05]) == "c1")
         #expect(best([0.3, 0.051]) == nil && best([]) == nil)
         // The one that nothing is known of may be the best.
         #expect(best([0.001, nil]) == nil)
-        // The plan says nothing of one column alone.
-        #expect(!PlanAdvice.keepsFew(.init(column: "a", rowsKept: nil), rows: 1_000_000, isGuess: false))
-        let reason = PlanAdvice.reason(scan(1, few), .init(column: "customer_id", rowsKept: nil), rows: 1_000_000, index: .init(sql: "", mostInOneValue: 0.0002))
+        // One with a single common value may be far better for the others, unless the plan keeps too much for that.
+        #expect(best([0.1, 0.04], usual: [0.000005, 0.04], kept: 0.000005) == nil)
+        #expect(best([0.1, 0.04], usual: [0.000005, 0.04], kept: 0.004) == "c1")
+        #expect(best([0.9, 0.001], usual: [0.03, 0.001]) == "c1")
+        // So may a range. What a third column keeps is not taken for the range's.
+        #expect(best([0.04, 0.1], range: 1, kept: 0.0001) == nil && best([0.04, 0.1], range: 1, kept: 0.02) == "c0")
+        #expect(best([0.04, 0.1, 0.25], range: 1, kept: 0.0012) == "c0" && best([0.04, 0.001], range: 1, kept: 0.02) == "c0")
+        #expect(best([0.3, 0.001], range: 1, kept: 0.02) == nil)
+        var several = scan(1, few)
+        several.conditions.append(.init(column: "status", rowsKept: 10))
+        let reason = PlanAdvice.reason(several, few, rows: 1_000_000, index: .init(sql: "", mostInOneValue: 0.0002))
         #expect(reason.contains("no value of customer_id is in more than about 200. An index on customer_id may help"))
     }
 }

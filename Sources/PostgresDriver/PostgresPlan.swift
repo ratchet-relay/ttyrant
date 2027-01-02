@@ -269,9 +269,9 @@ extension PostgresConnection {
     /// index needs. A `varchar` is compared as text, and its index serves
     /// that; a number compared as text has no use for one. Not known where the
     /// server has not looked at the column's values since it was added: what
-    /// it says of them is a guess then. Nor for a type that is not taken but may well have an index, such as `citext`. An entry of an index takes 2,704 bytes
+    /// it says of them is a guess then. Nor for a type that is not taken but may well have an index, such as `citext` or `jsonb`, nor for texts that are long as a rule. An entry of an index takes 2,704 bytes
     /// at most, and a row with a longer value is refused: of the types
-    /// without a fixed length only texts and numbers are taken, and no texts that are long as a rule.
+    /// without a fixed length only texts and numbers are taken.
     ///
     /// Where the server lists no most common values, it saw none that stands
     /// out, and each is taken to be in as many rows as the others.
@@ -284,12 +284,10 @@ extension PostgresConnection {
                     """
                     select n.nspname,
                            t.typname = 'text' or (t.typname in ('varchar', 'bpchar') and (a.atttypmod < 0 or a.atttypmod - 4 > 675)),
-                           coalesce(s.most_common_freqs[1]::float8,
-                                    (1 - s.null_frac) / case when s.n_distinct > 0 then s.n_distinct
-                                                             when s.n_distinct < 0 and c.reltuples > 0 then -s.n_distinct::float8 * c.reltuples end),
-                           case when t.typname in ('json', 'jsonb') or s.avg_width > 200 then 'unfit'
-                                when \(condition.comparison == .text ? "t.typname <> 'varchar' and t.typtype <> 'd'" : "false") then 'unfit'
-                                when s.attname is not null and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
+                           coalesce(s.most_common_freqs[1]::float8, (1 - s.null_frac) / d.values),
+                           case when d.values > 1 then greatest(1 - s.null_frac - s.most_common_freqs[1]::float8, 0) / (d.values - 1) end,
+                           case when \(condition.comparison == .text ? "t.typname <> 'varchar' and t.typtype <> 'd'" : "false") then 'unfit'
+                                when s.avg_width <= 200 and (t.typlen > 0 or t.typname in ('text', 'varchar', 'bpchar', 'numeric'))
                                     and \(condition.comparison == .text ? "t.typname = 'varchar'" : """
                                         (t.typtype = 'e' or t.typname = 'varchar' or exists (
                                             select 1 from pg_opclass o join pg_am m on m.oid = o.opcmethod
@@ -300,12 +298,14 @@ extension PostgresConnection {
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
                         left join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
+                        cross join lateral (select case when s.n_distinct > 0 then s.n_distinct::float8
+                                                        when s.n_distinct < 0 and c.reltuples > 0 then -s.n_distinct::float8 * c.reltuples end) d (values)
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
                     """)
             }
-            guard let row = found.first, let schema = row[0], row[3] != "unfit" else { return nil }
-            guard row[3] == "fit" else { throw Self.ownError("It is not known whether an index on this column would help.") }
+            guard let row = found.first, let schema = row[0], row[4] != "unfit" else { return nil }
+            guard row[4] == "fit" else { throw Self.ownError("It is not known whether an index on this column would help.") }
             let name = { SQLDialect.postgres.identifier($0) }
             // The server names it, as a name must be free in the whole schema.
             // Without `CONCURRENTLY`, every write to the table waits until the index is made.
@@ -316,7 +316,7 @@ extension PostgresConnection {
                 note: "Made this way, it does not block writes while it is built, but takes longer and cannot run in a transaction. "
                     + "If it fails, drop the invalid index it leaves."
                     + (canBeTooLong ? " A row whose \(condition.column) is longer than about 2,700 bytes makes it fail, and is refused once the index is there." : ""),
-                mostInOneValue: row[2].flatMap(Double.init))
+                mostInOneValue: row[2].flatMap(Double.init), usualInOneValue: row[3].flatMap(Double.init))
         }
     }
 
@@ -471,13 +471,14 @@ enum PostgresPlan {
         guard node.type == "Seq Scan", node.isReadToItsEnd, let filter = node.json["Filter"] as? String, let rows = node.number("Plan Rows"),
             let comparisons = comparisons(in: filter)
         else { return [] }
-        if let column = column(in: filter) {
-            return [.init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1), isRange: column.isRange)]
-        }
-        // How many rows a range keeps is only known where it is all there is.
-        return comparisons.filter { !$0.isRange }.reduce(into: []) { found, each in
-            let condition = QueryPlan.Step.Condition(column: each.column, comparison: each.as, rowsKept: nil)
-            if !found.contains(condition) { found.append(condition) }
+        let rowsKept = rows * (node.isParallel ? node.processes : 1)
+        return comparisons.reduce(into: []) { found, each in
+            if let place = found.firstIndex(where: { $0.column == each.column && $0.comparison == each.as }) {
+                // With one value there too, it is for no more than that.
+                if !each.isRange { found[place].isRange = false }
+            } else {
+                found.append(.init(column: each.column, comparison: each.as, rowsKept: rowsKept, isRange: each.isRange))
+            }
         }
     }
 
