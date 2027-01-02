@@ -46,8 +46,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
-        /// What a step that reads a table to its end tests each row for, where that is
-        /// one column compared with fixed values and nothing else. It holds no such value.
+        /// What a step that reads a table to its end tests a column for, where all
+        /// it tests is columns compared with fixed values. It holds no such value.
         public struct Condition: Codable, Equatable, Sendable {
             /// What the column is compared as.
             public enum Comparison: String, Codable, Equatable, Sendable {
@@ -57,9 +57,12 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             public var column: String
             public var comparison: Comparison
             /// About how many of the table's rows pass each time it runs, for all processes.
+            /// Where the step tests other columns too, those that pass all of it: a plan says no more.
             public var rowsKept: Double
             /// Whether it is for more than one value: `<`, `>=` and so on.
             public var isRange: Bool
+            /// Whether it may be compared in a way that an index on the column does not serve, as under another collation.
+            public var isInDoubt = false
 
             public init(column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false) {
                 self.column = column
@@ -74,13 +77,23 @@ public struct QueryPlan: Codable, Equatable, Sendable {
                 in text: String, and: String,
                 _ comparison: (Substring) -> (column: String, as: Comparison, isRange: Bool, end: String.Index)?
             ) -> (name: String, as: Comparison, isRange: Bool)? {
-                if let only = comparison(text[...]), only.end == text.endIndex { return (only.column, only.as, only.isRange) }
+                guard let all = comparisons(in: text, and: and, comparison), let first = all.first,
+                    all.allSatisfy({ $0.column == first.column && $0.as == first.as })
+                else { return nil }
+                return (first.column, first.as, all.contains(where: \.isRange))
+            }
+
+            /// All that a condition compares, each with its own text. Nil where any part of it is something else.
+            public static func comparisons(
+                in text: String, and: String,
+                _ comparison: (Substring) -> (column: String, as: Comparison, isRange: Bool, end: String.Index)?
+            ) -> [(column: String, as: Comparison, isRange: Bool, text: Substring)]? {
+                if let only = comparison(text[...]), only.end == text.endIndex { return [(only.column, only.as, only.isRange, text[...])] }
                 guard text.hasPrefix("("), text.hasSuffix(")") else { return nil }
                 var rest = text.dropFirst().dropLast()
-                var found: (name: String, as: Comparison, isRange: Bool)?
+                var found: [(column: String, as: Comparison, isRange: Bool, text: Substring)] = []
                 while let next = comparison(rest) {
-                    if let found, found.name != next.column || found.as != next.as { return nil }
-                    found = (next.column, next.as, next.isRange || found?.isRange == true)
+                    found.append((next.column, next.as, next.isRange, rest[..<next.end]))
                     rest = rest[next.end...]
                     if rest.isEmpty { return found }
                     guard rest.hasPrefix(and) else { return nil }
@@ -194,8 +207,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// those of one of them.
         public var isPerProcess: Bool
         public var details: [Detail]
-        /// Nil also where the driver does not understand the condition.
-        public var condition: Condition?
+        /// The columns it tests, of which a row has to pass each. Empty also where the driver does not understand all that is tested.
+        public var conditions: [Condition]
         /// For the first step of such a subquery. Nil also where it is not known how often it runs.
         public var testedCount: TestedCount?
         /// Nil also where the plan does not show a limit. The table is that of the step inside it.
@@ -207,7 +220,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
             totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
-            condition: Condition? = nil, testedCount: TestedCount? = nil, firstRows: FirstRows? = nil, steps: [Step] = []
+            conditions: [Condition] = [], testedCount: TestedCount? = nil, firstRows: FirstRows? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -221,7 +234,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.totalRows = totalRows
             self.isPerProcess = isPerProcess
             self.details = details
-            self.condition = condition
+            self.conditions = conditions
             self.testedCount = testedCount
             self.firstRows = firstRows
             self.steps = steps
