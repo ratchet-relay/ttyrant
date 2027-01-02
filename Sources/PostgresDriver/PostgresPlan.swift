@@ -358,6 +358,7 @@ extension PostgresConnection {
 
     /// There is advice only where the condition keeps few rows, by the
     /// column's statistics: what the plan says is a fixed part of any table.
+    /// Without `offset 0` the server would work `o` out again for each value it knows.
     /// An index with another collation than the column's does not serve the column either.
     /// `character` alone would be one character long, so that type is called `bpchar`.
     func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? {
@@ -387,7 +388,7 @@ extension PostgresConnection {
                         join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
                         cross join lateral (
                             select p.others, p.others / greatest(cardinality(s.histogram_bounds::text::text[]) - 1, 1) as each
-                            from (select greatest(1 - s.null_frac - coalesce((select sum(f) from unnest(s.most_common_freqs) f), 0), 0)::float8 as others) p) o
+                            from (select greatest(1 - s.null_frac - coalesce((select sum(f) from unnest(s.most_common_freqs) f), 0), 0)::float8 as others) p offset 0) o
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
                       and exists (select 1 from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am m on m.oid = x.relam
@@ -417,7 +418,7 @@ extension PostgresConnection {
             case .day:
                 let remedy = parameter.map {
                     "Compare \(column) itself instead: \(column) >= \($0)::date and \(column) < \($0)::date + 1. "
-                        + "That takes each value for a whole day, also one with a time of day, which finds nothing now."
+                        + "That takes each value for a whole day. If your client sends it as a timestamp, one with a time of day finds nothing now."
                 }
                 return itself("the date of \(column)", remedy ?? PlanAdvice.dayRemedy(column))
             case .fallback: return itself("coalesce(\(column), …)", PlanAdvice.fallbackRemedy(column))

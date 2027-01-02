@@ -3451,6 +3451,22 @@ struct PostgresPlanTests {
         }
     }
 
+    /// What the server knows of a column is gone through once, not once for each value.
+    @Test func adviceOnAnExpressionComesInTimeWithManyStatistics() async throws {
+        try await looking(in: "plan_known", ofDatabase: "plan_known", """
+            create table big (url text, at timestamp); alter table big alter url set statistics 3000, alter at set statistics 3000;
+            insert into big select 'https://example.com/' || repeat('a', 80) || n, timestamp '2000-01-01' + n * interval '6 hours' from generate_series(1, 30000) n;
+            create index on big (url); create index on big (at); analyze big;
+            """) { (_, looker) async throws in
+            for test in ["lower(url) = $1", "at::date = $1"] {
+                let plan = try await looker.plan("select * from big where \(test)", values: [])
+                let start = ContinuousClock.now
+                #expect(await looker.advice(on: plan).count == 1, "\(test)")
+                #expect(ContinuousClock.now - start < .seconds(2), "\(test)")
+            }
+        }
+    }
+
     @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
         try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
             create table big (id int, low int);
