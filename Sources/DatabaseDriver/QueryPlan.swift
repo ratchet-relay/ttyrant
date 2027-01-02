@@ -153,6 +153,16 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// How a step finds its rows by indexes.
+        public indirect enum Lookup: Codable, Equatable, Sendable {
+            /// By one, with the columns that each have to equal something.
+            case index(String, columns: [String])
+            /// The rows that any of these finds.
+            case any([Lookup])
+            /// The rows that all of these find.
+            case all([Lookup])
+        }
+
         public var role: Role
         /// What the server calls it, such as `Bitmap Heap Scan`.
         public var name: String
@@ -183,8 +193,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public var details: [Detail]
         /// Whether it gives only the rows that pass a condition, understood or not. How many those are is an estimate.
         public var isSelective: Bool
-        /// The columns that its index finds rows by, each by values it has to equal. Empty also where the driver does not say.
-        public var columnsLookedUp: [String]
+        /// Nil also where the driver does not say.
+        public var lookup: Lookup?
         /// Nil also where the driver does not understand the condition.
         public var condition: Condition?
         /// For the first step of such a subquery. Nil also where it is not known how often it runs.
@@ -196,7 +206,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
             totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [], isSelective: Bool = false,
-            columnsLookedUp: [String] = [], condition: Condition? = nil, testedCount: TestedCount? = nil, steps: [Step] = []
+            lookup: Lookup? = nil, condition: Condition? = nil, testedCount: TestedCount? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -211,7 +221,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.isPerProcess = isPerProcess
             self.details = details
             self.isSelective = isSelective
-            self.columnsLookedUp = columnsLookedUp
+            self.lookup = lookup
             self.condition = condition
             self.testedCount = testedCount
             self.steps = steps

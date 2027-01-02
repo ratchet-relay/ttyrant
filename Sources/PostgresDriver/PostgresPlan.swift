@@ -315,7 +315,8 @@ extension PostgresConnection {
     /// counted their rows, as `VACUUM` does. That view leaves out what
     /// this user may not read, and a table that had no rows when it was
     /// analyzed has none there either: neither is known to lack them. Before
-    /// version 14 the planner takes an empty table to have rows all the same.
+    /// version 14 the planner takes an empty table to have rows all the same,
+    /// but in no version one that others inherit from.
     /// `ANALYZE` of a partitioned table is for its partitions too.
     func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] {
         let tables = Array(tables)
@@ -356,6 +357,7 @@ extension PostgresConnection {
                     join pg_class c on c.relnamespace = n.oid and c.relname = v.name
                 where c.relkind in ('r', 'm', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
                   and not (c.reltuples = 0 and \(isKnownEmpty)) and not row_security_active(c.oid)
+                  and not (c.relhassubclass and c.relkind <> 'f' and pg_relation_size(c.oid) = 0)
                   and exists (select 1 from pg_attribute a
                               where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                                 and coalesce(a.attstattarget, -1) <> 0 and has_column_privilege(c.oid, a.attnum, 'select'))
@@ -527,7 +529,21 @@ enum PostgresPlan {
                 text(value).map { .init(key, $0) }
             },
             isSelective: json.keys.contains { $0 == "Filter" || $0.hasSuffix(" Cond") },
-            columnsLookedUp: (json["Index Cond"] as? String).map(columnsLookedUp) ?? [], condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
+            lookup: lookup(of: node), condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
+    }
+
+    /// A table read by a bitmap is looked up as the steps inside it say.
+    private static func lookup(of node: Node) -> QueryPlan.Step.Lookup? {
+        switch node.type {
+        case "Bitmap Heap Scan": return node.outer.flatMap(lookup)
+        case "BitmapOr", "BitmapAnd":
+            let parts = node.children.compactMap(lookup)
+            guard parts.count == node.children.count, !parts.isEmpty else { return nil }
+            return node.type == "BitmapOr" ? .any(parts) : .all(parts)
+        default:
+            guard let index = node.json["Index Name"] as? String, let condition = node.json["Index Cond"] as? String else { return nil }
+            return .index(index, columns: columnsLookedUp(in: condition))
+        }
     }
 
     private static func condition(of node: Node) -> QueryPlan.Step.Condition? {

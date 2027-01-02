@@ -97,12 +97,16 @@ import Testing
         #expect(places([.init(.join, name: "Hash Join", steps: [read("known"), read("a", isSelective: false)])]) == [2])
         // One row may be a guess too, but not by all columns of a unique index.
         #expect(places([read("a", .indexLookup, rows: 1)]) == [0])
-        func lookup(_ index: String, _ columns: [String]) -> Bool {
-            var step = read("a", .indexLookup, rows: 1)
-            (step.index, step.columnsLookedUp) = (index, columns)
-            return PlanAdvice.MissingStatistics(rows: nil, sql: "", uniqueIndexes: ["key": ["x", "y"]]).isUniqueLookup(step)
-        }
-        #expect(lookup("key", ["y", "x"]) && !lookup("key", ["x"]) && !lookup("other", ["x", "y"]))
+        let missing = PlanAdvice.MissingStatistics(rows: 50_000, sql: "", uniqueIndexes: ["key": ["x", "y"]])
+        let unique = QueryPlan.Step.Lookup.index("key", columns: ["y", "x"]), other = QueryPlan.Step.Lookup.index("other", columns: ["x", "y"])
+        #expect(missing.isUnique(unique) && !missing.isUnique(.index("key", columns: ["x"])) && !missing.isUnique(other))
+        #expect(missing.isUnique(.any([unique, unique])) && !missing.isUnique(.any([unique, other])))
+        #expect(missing.isUnique(.all([unique, other])) && !missing.isUnique(.all([other, other])))
+        var step = read("a", .indexLookup, rows: 1)
+        func isGuess() -> Bool { PlanAdvice.isGuess(QueryPlan(steps: [read("known"), step]), missing: [.init(kind: .table, name: "a"): missing]) }
+        #expect(isGuess())
+        step.lookup = unique
+        #expect(!isGuess())
         // Once for a table, and for all partitions of one.
         #expect(places([.init(.other, name: "Append", steps: [read("b_1"), read("b_2"), read("a"), read("a")])]) == [1, 3])
         // Those are large together.

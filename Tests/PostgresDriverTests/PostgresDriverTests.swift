@@ -3373,6 +3373,8 @@ struct PostgresPlanTests {
             insert into ahead select id, kind from known; analyze ahead;
             create table guessed (id int, a int, b int, c int, d int, unique (c, d) include (id)) with (autovacuum_enabled = off);
             insert into guessed select n, n % 2, n % 3, n, n from generate_series(1, 100000) n; create index on guessed (a);
+            create table parent (id int, kind int) with (autovacuum_enabled = off);
+            create table child () inherits (parent); insert into child select id, kind from known; analyze child;
             create role plan_unknown_reader; grant usage on schema plan_unknown to plan_unknown_reader;
             create view through as select * from "Never"; grant select on through, filled to plan_unknown_reader;
             """) { (writer, looker) async throws in
@@ -3396,6 +3398,9 @@ struct PostgresPlanTests {
             #expect(try await advice("select * from guessed where c = 7 and d = 7").isEmpty)
             #expect(try await statements(#"select * from known k join "Never" n on n.id = k.kind where k.id = 7"#)
                 == ["CREATE INDEX CONCURRENTLY ON plan_unknown.known (id);"])
+            let several = try await looker.plan("select * from guessed where (c, d) in ((5, 5), (6, 6))", values: [])
+            #expect(all(several.steps).contains { $0.name == "BitmapOr" })
+            #expect(await looker.advice(on: several).isEmpty)
             #expect(try await statements("select * from guessed where c = 7") == ["ANALYZE plan_unknown.guessed;"])
             // What is known still gets its own.
             #expect(try await statements(#"select id from known where kind = 7 union all select id from "Never" where kind = 7"#)
@@ -3412,6 +3417,11 @@ struct PostgresPlanTests {
             // One that was analyzed while it was empty, as a partition made ahead of time, is known to be.
             let ahead = "select id, (select count(*) from known k where k.kind = a.id) > 0 has from ahead a"
             #expect(try await advice(ahead).contains { $0.reason.contains("Use exists (") })
+            // So is an empty one that others inherit from, and what a primary key finds takes no statistics to tell.
+            for counting in [
+                "select id, (select count(*) from known k where k.kind = p.id) > 0 has from parent p",
+                #"select id, (select count(*) from "Never" n where n.id = a.kind) > 0 has from known a"#,
+            ] { #expect(try await advice(counting).contains { $0.reason.contains("Use exists (") }, "\(counting)") }
             // Who may not read a table is not shown whether it has statistics.
             _ = try await writer.run("alter role plan_unknown_reader login", rowLimit: 1)
             var settings = try #require(TestServer.shared).settings

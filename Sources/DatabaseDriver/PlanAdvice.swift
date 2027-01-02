@@ -43,10 +43,12 @@ public struct PlanAdvice: Equatable, Sendable {
         }
 
         /// Whether a step finds one row at most for each value, which takes no statistics to tell.
-        func isUniqueLookup(_ step: QueryPlan.Step) -> Bool {
-            func isUnique(_ step: QueryPlan.Step) -> Bool { step.index.flatMap { uniqueIndexes[$0] }?.isSubset(of: step.columnsLookedUp) == true }
-            // The index can be searched by a step of its own, which names no table.
-            return isUnique(step) || step.steps.contains { $0.table == nil && isUnique($0) }
+        func isUnique(_ lookup: QueryPlan.Step.Lookup) -> Bool {
+            switch lookup {
+            case .index(let name, let columns): uniqueIndexes[name]?.isSubset(of: columns) == true
+            case .any(let parts): parts.allSatisfy(isUnique)
+            case .all(let parts): parts.contains(where: isUnique)
+            }
         }
     }
 
@@ -100,6 +102,17 @@ public struct PlanAdvice: Equatable, Sendable {
 
     static func tablesRead(in plan: QueryPlan) -> Set<CatalogObject> { Set(all(plan.steps).compactMap(tableRead)) }
 
+    /// What is missing on the table that a step reads, where the step's estimate needs it.
+    private static func lacking(_ step: QueryPlan.Step, _ missing: [CatalogObject: MissingStatistics]) -> MissingStatistics? {
+        guard let table = tableRead(by: step), let found = missing[table], step.lookup.map(found.isUnique) != true else { return nil }
+        return found
+    }
+
+    /// Whether the plan's estimates go by statistics that the server does not have.
+    static func isGuess(_ plan: QueryPlan, missing: [CatalogObject: MissingStatistics]) -> Bool {
+        all(plan.steps).contains { lacking($0, missing) != nil }
+    }
+
     /// Advice to collect statistics, each on the first step whose estimate
     /// needs them. Only where there are many rows in all that one statement is for, such as the partitions of a table, and once for those.
     static func onStatistics(in plan: QueryPlan, missing: [CatalogObject: MissingStatistics]) -> [Int: PlanAdvice] {
@@ -108,11 +121,11 @@ public struct PlanAdvice: Equatable, Sendable {
         var given: Set<String> = []
         return steps.enumerated().reduce(into: [:]) { advice, each in
             let step = each.element
-            guard let table = tableRead(by: step), let found = missing[table], rows[found.sql, default: 0] >= leastRows,
-                step.isSelective || hasJoin, !found.isUniqueLookup(step), given.insert(found.sql).inserted
+            guard let found = lacking(step, missing), rows[found.sql, default: 0] >= leastRows,
+                step.isSelective || hasJoin, given.insert(found.sql).inserted
             else { return }
             advice[each.offset] = PlanAdvice(
-                reason: "The server has no statistics on \(table.name), so it guesses how many rows match, and the plan may be a poor one. "
+                reason: "The server has no statistics on \(step.table ?? ""), so it guesses how many rows match, and the plan may be a poor one. "
                     + "Collect them, then run Explain again: the plan and the advice on it may change.",
                 sql: found.sql)
         }
@@ -172,7 +185,7 @@ extension DatabaseConnection {
         // Without an answer, advice goes by the plan alone.
         let missing = read.isEmpty ? [:] : (try? await missingStatistics(among: read)) ?? [:]
         // How often a count is made, and its part of the cost, depend on every table of the plan, also on a small one.
-        var advice = missing.isEmpty ? PlanAdvice.onCounts(in: plan) : PlanAdvice.onStatistics(in: plan, missing: missing)
+        var advice = !PlanAdvice.isGuess(plan, missing: missing) ? PlanAdvice.onCounts(in: plan) : PlanAdvice.onStatistics(in: plan, missing: missing)
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
         for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
