@@ -19,11 +19,18 @@ public struct PlanAdvice: Equatable, Sendable {
         public var isGuess: Bool
         /// What to know before running it, as sentences for the user.
         public var note: String?
+        /// The part of the table's rows that the column's most common value
+        /// is in. Nil where the driver does not know.
+        public var mostInOneValue: Double?
+        /// The part that each of its other values is in, on average. Nil where there are none, or none stands out.
+        public var usualInOneValue: Double?
 
-        public init(sql: String, isGuess: Bool = false, note: String? = nil) {
+        public init(sql: String, isGuess: Bool = false, note: String? = nil, mostInOneValue: Double? = nil, usualInOneValue: Double? = nil) {
             self.sql = sql
             self.note = note
             self.isGuess = isGuess
+            self.mostInOneValue = mostInOneValue
+            self.usualInOneValue = usualInOneValue
         }
     }
 
@@ -71,14 +78,14 @@ public struct PlanAdvice: Equatable, Sendable {
 
     /// The steps that an index might help, by what the plan alone says. By
     /// their places among the plan's steps, each before those inside it.
-    static func candidates(in plan: QueryPlan) -> [(place: Int, step: QueryPlan.Step, condition: QueryPlan.Step.Condition)] {
+    static func candidates(in plan: QueryPlan) -> [(place: Int, step: QueryPlan.Step)] {
         let steps = all(plan.steps), whole = cost(steps)
         guard whole > 0 else { return [] }
         return steps.enumerated().compactMap { place, step in
-            guard step.role == .scan, step.index == nil, step.table != nil, let condition = step.condition,
+            guard step.role == .scan, step.index == nil, step.table != nil, !step.conditions.isEmpty,
                 (step.ownCost ?? 0) / whole >= leastShare
             else { return nil }
-            return (place, step, condition)
+            return (place, step)
         }
     }
 
@@ -86,6 +93,30 @@ public struct PlanAdvice: Equatable, Sendable {
     /// value may well be of few rows, and a range says nothing.
     static func keepsFew(_ condition: QueryPlan.Step.Condition, rows: Int, isGuess: Bool) -> Bool {
         isGuess ? !condition.isRange : condition.rowsKept / Double(rows) <= mostKept
+    }
+
+    /// Of several columns that a step tests, the one whose index leaves the
+    /// fewest rows to read, whatever the values are. Nil where a value of each can be in many rows,
+    /// and where another column may be better for the values there are:
+    /// nothing is known of it, it is tested for a range, or only its most
+    /// common value is in many rows. `kept` is the part of the rows that passes all.
+    static func best(
+        of found: [(condition: QueryPlan.Step.Condition, index: Index)], kept: Double
+    ) -> (condition: QueryPlan.Step.Condition, index: Index)? {
+        let known = found.compactMap { each in each.index.mostInOneValue.map { (found: each, most: $0) } }
+        guard known.count == found.count,
+            let best = known.filter({ !$0.found.condition.isRange && $0.most <= mostKept }).min(by: { $0.most < $1.most })
+        else { return nil }
+        // What the doubtful columns keep together: each keeps that much at least.
+        var left = kept / best.most, isInDoubt = false
+        for other in known where other.found.condition.column != best.found.condition.column {
+            if other.found.condition.isRange || (other.most > mostKept && (other.found.index.usualInOneValue ?? other.most) < best.most) {
+                isInDoubt = true
+            } else {
+                left /= other.most
+            }
+        }
+        return isInDoubt && left < best.most ? nil : best.found
     }
 
     /// Whether the table is large and no index starts with the column.
@@ -100,16 +131,22 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
-    static func reason(_ step: QueryPlan.Step, _ condition: QueryPlan.Step.Condition, rows: Int, isGuess: Bool) -> String {
+    static func reason(_ step: QueryPlan.Step, _ condition: QueryPlan.Step.Condition, rows: Int, index: Index) -> String {
         let table = step.table ?? ""
-        let all = rows.formatted(.number.precision(.significantDigits(1...2)))
-        let kept = max(condition.rowsKept.rounded(), 1)
+        func about(_ rows: Double) -> String { rows.formatted(.number.precision(.significantDigits(1...2))) }
+        let all = about(Double(rows))
         let reads = "This step reads all of \(table), about \(all) rows, "
         let helps = "An index on \(condition.column) may help, but makes writes to the table slower."
-        guard !isGuess else {
+        guard !index.isGuess else {
             return reads + "to find those with the right \(condition.column). \(helps) "
                 + "The server only guesses how many rows match. If it is a large part of them, the index will not help."
         }
+        guard step.conditions.count == 1 else {
+            let most = max(((index.mostInOneValue ?? 1) * Double(rows)).rounded(), 1)
+            return reads + "to keep those that pass all of its conditions. By the server's statistics, no value of \(condition.column) "
+                + "is in more than about \(about(most)). \(helps)"
+        }
+        let kept = max(condition.rowsKept.rounded(), 1)
         return reads + "to keep about \(kept.formatted(.number.precision(.fractionLength(0)))). \(helps)"
     }
 }
@@ -122,21 +159,43 @@ extension DatabaseConnection {
         var advice = PlanAdvice.onCounts(in: plan)
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
-        for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
+        for (place, step) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
             guard !Task.isCancelled, let name = step.table else { break }
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
             if tables[table] == nil { tables[table] = .some(await largeTable(table)) }
             guard let (rows, indexes) = tables[table] ?? nil,
-                PlanAdvice.lacksIndex(condition, rows: rows, indexes: indexes),
-                let index = try? await indexStatement(for: condition, on: table),
-                PlanAdvice.keepsFew(condition, rows: rows, isGuess: index.isGuess)
+                let (condition, index) = await missingIndex(for: step.conditions, on: table, rows: rows, indexes: indexes)
             else { continue }
             advice[place] = PlanAdvice(
-                reason: [PlanAdvice.reason(step, condition, rows: rows, isGuess: index.isGuess), index.note]
+                reason: [PlanAdvice.reason(step, condition, rows: rows, index: index), index.note]
                     .compactMap { $0 }.joined(separator: " "),
                 sql: index.sql)
         }
         return advice
+    }
+
+    /// The index to advise, and the condition it is for.
+    private func missingIndex(
+        for conditions: [QueryPlan.Step.Condition], on table: CatalogObject, rows: Int, indexes: [TableDescription.Index]
+    ) async -> (QueryPlan.Step.Condition, PlanAdvice.Index)? {
+        func isMissing(_ condition: QueryPlan.Step.Condition) -> Bool { PlanAdvice.lacksIndex(condition, rows: rows, indexes: indexes) }
+        if conditions.count == 1, let only = conditions.first {
+            guard isMissing(only), let index = try? await indexStatement(for: only, on: table),
+                PlanAdvice.keepsFew(only, rows: rows, isGuess: index.isGuess)
+            else { return nil }
+            return (only, index)
+        }
+        guard conditions.contains(where: { !$0.isRange && isMissing($0) }) else { return nil }
+        var found: [(condition: QueryPlan.Step.Condition, index: PlanAdvice.Index)] = []
+        for condition in conditions {
+            // Without an answer for one of them, which is best is not known.
+            do {
+                if let index = try await indexStatement(for: condition, on: table) { found.append((condition, index)) }
+            } catch { return nil }
+        }
+        // Where the best one has an index already, or may have no use for one, a lesser one is not advised in its place.
+        guard let best = PlanAdvice.best(of: found, kept: conditions[0].rowsKept / Double(rows)), !best.condition.isInDoubt, isMissing(best.condition) else { return nil }
+        return (best.condition, best.index)
     }
 
     /// A table's rows and indexes, or nil for one too small to need an index. That is asked first, as it takes the least.
