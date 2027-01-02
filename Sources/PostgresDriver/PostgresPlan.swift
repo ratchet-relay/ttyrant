@@ -467,7 +467,8 @@ enum PostgresPlan {
     }
 
     private static func testedCount(of node: Node) -> QueryPlan.Step.TestedCount? {
-        guard let test = node.countTest, !node.mayStopAtAMatch, let least = node.leastCounted else { return nil }
+        // Where a limit stops it, the server guesses how many rows it takes to find enough.
+        guard let test = node.countTest, !node.mayStopAtAMatch, node.timesPaid >= node.runs * 0.99, let least = node.leastCounted else { return nil }
         return .init(test, runs: node.timesPaid, leastRuns: node.timesPaid * least, isUsedElsewhere: node.isCountUsedElsewhere)
     }
 
@@ -528,7 +529,10 @@ enum PostgresPlan {
                         let isAlone = QueryPlan.Step.CountTest.isAlone(from: comparison.start, in: text, escapesWithBackslash: false),
                         isAlone || key == "Filter"
                     else { return nil }
-                    if !isAlone { part = min(part, user.rows / use.runs) }
+                    guard !isAlone else { continue }
+                    // The server never says less than 1, also where there is none.
+                    guard user.rows > 1 else { return nil }
+                    part = min(part, user.rows / use.runs)
                 }
             }
             all += user.runs * use.runs
@@ -645,6 +649,24 @@ enum PostgresPlan {
             // One whole run at least: a later part of an `Append` may never start.
             rowsPaid >= max(timesPaid, 1) * 0.99 && !mayStopAtAMatch
         }
+        /// Whether it is a join that looks for one match only.
+        var stopsAtOne: Bool {
+            ["Semi", "Anti"].contains(json["Join Type"] as? String ?? "") || (json["Inner Unique"] as? Bool) == true
+        }
+        /// Whether how many rows it or a step inside it gives is a mere guess of the server's.
+        func isGuess(parameters: Int) -> Bool {
+            if ["Function Scan", "Table Function Scan", "CTE Scan", "WorkTable Scan", "ProjectSet"].contains(type) { return true }
+            // The plan does not show what the limit is.
+            if type == "Limit", parameters > 0 { return true }
+            // At least 1 for each partition, also where there is none.
+            if ["Append", "Merge Append"].contains(parent?.type), rows <= 1, json["Filter"] != nil { return true }
+            // A range, or a list, against what is not known yet. For one value it goes by the usual number of rows.
+            let isUnknown = texts.contains { key, text in
+                (key.hasSuffix("Filter") || key.hasSuffix("Cond"))
+                    && text.matches(of: /(.{0,3})(?:\$\d+|\(InitPlan \w+\))/).contains { !$0.output.1.hasSuffix(" = ") || $0.output.1.hasPrefix("<") }
+            }
+            return isUnknown || inner.contains { $0.relationship != "InitPlan" && $0.isGuess(parameters: parameters) }
+        }
         /// Whether something above it may stop it early that its cost does not show.
         var mayStopAtAMatch: Bool {
             var node = self
@@ -653,12 +675,13 @@ enum PostgresPlan {
             while let above = node.parent {
                 // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
                 if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return true }
+                // It stops once the number it gives is past what is asked for.
+                if above.type == "WindowAgg", above.json["Run Condition"] != nil, !isTakenWhole { return true }
                 // A `WITH` query is read as what takes its rows asks for them, and is charged whole too.
                 if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return true }
                 let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
                 if node.relationship == "Outer", above.type == "Sort" || isGrouping { isTakenWhole = true }
-                let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
-                if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return true }
+                if above.type == "Nested Loop", node.relationship == "Inner", above.stopsAtOne { return true }
                 node = above
             }
             return false
@@ -935,6 +958,7 @@ enum PostgresPlan {
                 countRuns(subquery, subqueries: subqueries)
             }
             for subquery in subqueries where subquery.countTest != nil {
+                guard areRunsKnown(of: subquery, parameters: server.parameters) else { continue }
                 subquery.leastCounted = PostgresPlan.leastCounted(subquery, by: users[ObjectIdentifier(subquery)]!)
             }
             for node in order.reversed() { divideCost(of: node) }
@@ -943,6 +967,32 @@ enum PostgresPlan {
         }
 
         private static func all(_ node: Node) -> [Node] { [node] + node.children.flatMap(all) }
+
+        /// Whether the server knows for how many rows a subquery is run, and
+        /// nothing ends that early which its cost does not show.
+        private func areRunsKnown(of subquery: Node, parameters: Int) -> Bool {
+            users[ObjectIdentifier(subquery)]!.allSatisfy { user in
+                guard !user.stopsAtOne, !user.isGuess(parameters: parameters) else { return false }
+                var node = user
+                while true {
+                    // Made for no row at all, or as often as a recursive query goes on.
+                    guard node.json["One-Time Filter"] == nil, node.type != "Recursive Union" else { return false }
+                    guard let above = node.parent else { return true }
+                    if node.isSubquery {
+                        for user in users[ObjectIdentifier(node)] ?? [] {
+                            for (_, text) in user.texts(naming: node) {
+                                let isHashed = Node.says("hashed \(node.subplanName)", in: text)
+                                // It is left at its first match, or not run for every row.
+                                if !isHashed, text.contains(/\b(?:ANY|ALL|EXISTS|AND|OR|CASE|COALESCE)\b/) { return false }
+                            }
+                        }
+                        return areRunsKnown(of: node, parameters: parameters)
+                    }
+                    if above.type == "Nested Loop", node.relationship == "Inner", above.outer?.isGuess(parameters: parameters) == true { return false }
+                    node = above
+                }
+            }
+        }
 
         /// Before PostgreSQL 14, an `EXISTS` can have two plans: one that is
         /// run for each row, and one that is made once and kept in a hash. The

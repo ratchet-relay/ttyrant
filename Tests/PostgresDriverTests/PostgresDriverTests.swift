@@ -3080,13 +3080,19 @@ struct PostgresPlanTests {
             insert into members select n, n % 10, n from generate_series(1, 2000) n;
             insert into items select n, n % 1500 from generate_series(1, 20000) n;
             create index on customers (grp, email); create index on members (g); create index on items (customer);
+            create table orders (id int primary key, customer int, status text); create index on orders (customer);
+            insert into orders select n, n % 2000, case when n % 5000 = 0 then 'failed' else 'done' end from generate_series(1, 20000) n;
+            create table parts (id int, email text) partition by hash (id);
+            do $$ begin for n in 0..199 loop execute format('create table parts_%s partition of parts for values with (modulus 200, remainder %s)', n, n); end loop; end $$;
+            insert into parts select id, email from customers;
             analyze;
             """) { (writer, looker) async throws in
             func count(_ of: String) -> String { "(select count(*) from items i where i.customer = \(of)) > 0" }
-            func check(_ sql: String, isAdvised: Bool?) async throws {
+            /// With the values that its parameters have when it is run.
+            func check(_ sql: String, isAdvised: Bool?, parameter: String = "") async throws {
                 let plan = try await looker.plan(sql, values: [])
                 let said = PlanAdvice.onCounts(in: plan).keys.compactMap { all(plan.steps)[$0].testedCount }.map { ($0.leastRuns, $0.runs) }.max { $0.0 < $1.0 }
-                let text = try await writer.run("explain analyze \(sql)", rowLimit: 200).first?.rows.compactMap { $0.first ?? nil }.joined(separator: "\n") ?? ""
+                let text = try await writer.run("explain analyze \(sql.replacingOccurrences(of: "$1", with: parameter))", rowLimit: 2000).first?.rows.compactMap { $0.first ?? nil }.joined(separator: "\n") ?? ""
                 // The step below the name of a subquery.
                 let made = text.matches(of: /SubPlan.*\n.*Aggregate.*loops=([0-9]+)/).compactMap { Double($0.output.1) }.max() ?? 0
                 #expect((said?.0 ?? 0) <= made * 1.5 + 50, "\(sql), said \(String(describing: said))\n\(text)")
@@ -3102,7 +3108,32 @@ struct PostgresPlanTests {
                 "select c.id from customers c join members o on o.id = c.id where c.email = 'u7' and \(count("o.id"))",
                 "select * from (select * from customers where email = 'u7' limit 1000) c where \(count("c.id"))",
                 "select id from customers c where \(count("c.id")) limit 10", "select id, case when email = 'u7' then \(count("c.id")) end from customers c",
+                // Never less than 1 row, for each run or partition.
+                """
+                select c.id, (select max(o.id) from orders o where o.customer = c.id and o.status = 'failed' and \(count("o.id"))) from customers c
+                """,
+                "select id from parts c where email = 'u7' and \(count("c.id"))",
+                "select c.id from parts c join members o on o.id = c.id where c.email = 'u7' and \(count("o.customer"))",
+                // Stopped by a row's number.
+                "select * from (select id, row_number() over (order by id) rn from customers c where \(count("c.id"))) s where rn <= 10",
+                "select * from (select id, \(count("c.id")) has, row_number() over (order by id) rn from customers c) s where rn <= 10",
+                // Left at the first match.
+                "select id, g.id in (select o.g from members o where o.g = g.id and \(count("o.customer"))) from grps g",
+                "select id from grps g where g.id not in (select o.g from members o where o.g >= g.id and \(count("o.customer")))",
+                "select g.id from grps g where exists (select 1 from members o where \(count("o.customer + g.id")))",
+                "select g.id from grps g where not exists (select 1 from members o where \(count("o.customer + g.id")))",
+                // Nothing the server knows.
+                "select id from generate_series(1, 5) c(id) where \(count("c.id"))",
+                "select id from customers c where \(count("c.id")) and exists (select 1 from grps where id > 50)",
+                "with recursive c(id) as (select 1 union all select m.id from c join members m on m.g = c.id + 20 where \(count("m.id"))) select * from c",
             ] { try await check(sql, isAdvised: false) }
+            for (sql, parameter) in [
+                ("select id from orders c where \(count("c.id")) limit $1", "10"), ("select id from orders c where id > $1 and \(count("c.id"))", "19995"),
+                ("select id from orders c where id = any($1) and \(count("c.id"))", "'{1}'::int[]"),
+                ("select c.id from orders c join members o on o.id = c.customer where c.id > $1 and \(count("o.id"))", "19995"),
+                ("select c.id from (select * from orders limit $1) c where \(count("c.id"))", "5"),
+            ] { try await check(sql, isAdvised: false, parameter: parameter) }
+            try await check("select id from customers c where grp = $1 and \(count("c.id"))", isAdvised: true, parameter: "1")
             for sql in [
                 "select distinct g.name from grps g join members o on o.g = g.id where \(count("o.customer"))",
                 "select g.name from grps g where g.id in (select o.g from members o where \(count("o.customer")))",
