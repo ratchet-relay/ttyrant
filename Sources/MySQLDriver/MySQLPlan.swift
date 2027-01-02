@@ -491,7 +491,12 @@ enum MySQLPlan {
                     // One inside an aggregate runs for each row.
                     let isForGroups = isGrouping && member.key != "group_by_subqueries" && !isAggregated(subquery)
                     let rows = isForGroups ? nil : ofResult(member.key, subquery, around) ?? rows(testedBy: node, read, around)
-                    return parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
+                    var steps = parts(of: member.key, value, Around(runs: runs(of: subquery, forRows: rows, in: around, isTable: false))).all
+                    // The plan has no step for the counting: what it reads stands for it.
+                    if !steps.isEmpty, let select = subquery["query_block"]?.object?["select_id"]?.double {
+                        steps[0].countTest = selects?.countTests[Int(select)]
+                    }
+                    return steps
                 }
             }
             return Parts(own: read.own, subqueries: read.subqueries + found)
@@ -593,6 +598,9 @@ struct MySQLSelects {
     private(set) var givesOneRow: Set<Int> = []
     /// Those inside what an aggregate is called with, such as `sum((select …))`.
     private(set) var aggregated: Set<Int> = []
+    /// Those that count all their rows and are only asked whether there are
+    /// any: `((/* select#2 */ select count(0) from …) > 0)`.
+    private(set) var countTests: [Int: QueryPlan.Step.CountTest] = [:]
 
     private static let aggregates: Set<Substring> = [
         "count", "sum", "avg", "min", "max", "group_concat", "json_arrayagg", "json_objectagg", "bit_and", "bit_or", "bit_xor", "std", "stddev",
@@ -605,6 +613,23 @@ struct MySQLSelects {
         var select: Int?
         var isReading = false
         let isAggregate: Bool
+        /// Where its parenthesis is among the tokens.
+        var start = 0
+        /// Whether it is one `SELECT` that gives the count of all its rows, and always one row.
+        var isCount = false
+    }
+
+    /// What ends a `SELECT` that gives one row, or makes it one of several.
+    private static let changesRows: Set<Substring> = ["group", "having", "limit", "union", "except", "intersect"]
+
+    /// What the parentheses from `start` to `end` are compared for, where that is all that those around them hold.
+    private static func countTest(_ tokens: [Substring], from start: Int, to end: Int) -> QueryPlan.Step.CountTest? {
+        // Each digit and sign is a token: `>= 1` has three.
+        let after = tokens[(end + 1)...].prefix(4).prefix { $0 != ")" }, before = tokens[..<start].suffix(4).reversed().prefix { $0 != "(" }
+        guard after.isEmpty != before.isEmpty else { return nil }
+        let (first, last) = (start - before.count - 1, end + after.count + 1)
+        guard first >= 0, last < tokens.count, tokens[first] == "(", tokens[last] == ")" else { return nil }
+        return .init((before.reversed() + after).joined())
     }
 
     init(_ text: String) {
@@ -613,23 +638,37 @@ struct MySQLSelects {
         /// A word that the next one or a parenthesis makes something of.
         var last: Substring = ""
         let tokens = text.matches(of: /`(?:[^`]|``)*`|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|\/\* select#(\d+) \*\/|([A-Za-z_][A-Za-z0-9_]*)|[()]|[^\s]/.dotMatchesNewlines())
+        let texts = tokens.map(\.output.0)
+        /// Those that are also read for something else.
+        var shown: Set<Int> = []
         for (place, token) in tokens.enumerated() {
             let word = token.output.2 ?? ""
             defer { last = word }
             if let number = token.output.1.flatMap({ Int($0) }) {
                 // Aggregates around it, up to the query it is in.
                 for level in levels.reversed().prefix(while: { $0.select == nil }) where level.isAggregate { aggregated.insert(number) }
+                let isFirst = levels[levels.count - 1].select == nil && levels.count > 1 && levels[levels.count - 1].start == place - 1
+                let given = texts[(place + 1)...].prefix(7)
+                // `count(*)` is `count(0)` here. It can have a name, as in `count(0) AS `n``.
+                levels[levels.count - 1].isCount = isFirst && given.starts(with: ["select", "count", "("])
+                    && given.dropFirst(3).first?.allSatisfy(\.isNumber) == true && given.dropFirst(4).first == ")"
+                    && (given.dropFirst(5).first == "from" || (given.dropFirst(5).first == "AS" && place + 8 < texts.count && texts[place + 8] == "from"))
                 levels[levels.count - 1].select = number
                 levels[levels.count - 1].isReading = false
             } else if token.output.0 == "(" {
-                levels.append(Level(isAggregate: Self.aggregates.contains(last)))
+                levels.append(Level(isAggregate: Self.aggregates.contains(last), start: place))
             } else if token.output.0 == ")" {
                 guard levels.count > 1 else { continue }
                 let closed = levels.removeLast()
+                if let select = closed.select {
+                    let test = closed.isCount ? Self.countTest(texts, from: closed.start, to: place) : nil
+                    if let test, countTests[select] ?? test == test { countTests[select] = test } else { shown.insert(select) }
+                }
                 let isWindow = place + 1 < tokens.count && tokens[place + 1].output.0.lowercased() == "over"
                 // One in a condition on rows is of a query around that one.
                 if closed.isAggregate, !isWindow, let owner = levels.last(where: { $0.select != nil && !$0.isReading })?.select { aggregating.insert(owner) }
             } else if levels[levels.count - 1].select != nil {
+                if Self.changesRows.contains(word) { levels[levels.count - 1].isCount = false }
                 switch word {
                 case "from": levels[levels.count - 1].isReading = true
                 case "having": levels[levels.count - 1].isReading = false
@@ -640,6 +679,7 @@ struct MySQLSelects {
             }
         }
         givesOneRow = aggregating.subtracting(grouped)
+        for select in shown { countTests[select] = nil }
     }
 }
 

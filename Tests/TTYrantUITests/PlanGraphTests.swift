@@ -129,6 +129,16 @@ import Testing
         #expect(lines[0].lines[0].lines[1].lines.first?.content == .detail(.init("Advice", "Why. \(sql)")))
     }
 
+    @Test func adviceWithoutAStatementHasNoButtons() {
+        let pane = pane()
+        pane.show(Self.plan, advice: [2: PlanAdvice(reason: "Use exists.")])
+        pane.go(to: 2)
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.detailText.string.hasPrefix("Advice\nUse exists.\nSeq Scan"))
+        #expect(pane.copyButton.isHidden && pane.openButton.isHidden)
+        #expect(pane.outline.lines[0].lines[0].lines[1].lines.first?.content == .detail(.init("Advice", "Use exists.")))
+    }
+
     @Test func aSmallPlanIsFittedAndALargeOneStaysReadable() throws {
         #expect(pane(width: 1000).graphScroll.magnification < 1)
         let many = QueryPlan(steps: [.init(.other, name: "Append", ownCost: 1, steps: (0..<300).map {

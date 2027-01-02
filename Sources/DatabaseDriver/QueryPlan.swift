@@ -90,6 +90,21 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// What a count of rows is compared for, where that is only whether there are any.
+        public enum CountTest: String, Codable, Equatable, Sendable {
+            case isAny, isNone
+
+            /// Of a comparison without its spaces, and with nothing in place
+            /// of the count: `>0`, or `0<`. Nil where it asks for more than that.
+            public init?(_ comparison: String) {
+                switch comparison {
+                case ">0", ">=1", "<>0", "0<", "1<=", "0<>": self = .isAny
+                case "=0", "<1", "<=0", "0=", "1>", "0>=": self = .isNone
+                default: return nil
+                }
+            }
+        }
+
         public var role: Role
         /// What the server calls it, such as `Bitmap Heap Scan`.
         public var name: String
@@ -120,6 +135,9 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public var details: [Detail]
         /// Nil also where the driver does not understand the condition.
         public var condition: Condition?
+        /// For the first step of a subquery that counts all its rows, where
+        /// the statement only asks whether there are any.
+        public var countTest: CountTest?
         /// The steps it takes its rows from.
         public var steps: [Step]
 
@@ -127,7 +145,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
             totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
-            condition: Condition? = nil, steps: [Step] = []
+            condition: Condition? = nil, countTest: CountTest? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -142,6 +160,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.isPerProcess = isPerProcess
             self.details = details
             self.condition = condition
+            self.countTest = countTest
             self.steps = steps
         }
     }

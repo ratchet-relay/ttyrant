@@ -3053,10 +3053,56 @@ struct PostgresPlanTests {
             let name = try #require(try await advice("name = 'n7'"))
             #expect(name.reason.contains("2,700"))
             // As the note says.
-            _ = try await writer.run(name.sql, rowLimit: 1)
+            _ = try await writer.run(try #require(name.sql), rowLimit: 1)
             await #expect(throws: DatabaseError.self) {
                 try await writer.run("insert into big (name) select string_agg(md5(n::text), '') from generate_series(1, 1000) n", rowLimit: 1)
             }
+        }
+    }
+
+    @Test func aComparedCountIsUnderstood() {
+        func tests(_ text: String) -> [QueryPlan.Step.CountTest?] { PostgresPlan.countTests(of: "SubPlan 1", in: text) }
+        #expect(tests("((c.n > 5) AND ((SubPlan 1) > 0))") == [.isAny])
+        #expect(tests("(((SubPlan 1) <= 0) OR ('1'::bigint <= (SubPlan 1)))") == [.isNone, .isAny])
+        #expect(tests("((SubPlan 10) > 0)").isEmpty)
+        for other in ["((SubPlan 1) > 10)", "((SubPlan 1) > c.n)", "(((SubPlan 1) + 1) > 0)", "(SubPlan 1)", "((SubPlan 1) = 1)"] {
+            #expect(tests(other) == [nil], "\(other)")
+        }
+    }
+
+    @Test func aCountOnlyToSeeWhetherThereAreAnyGetsAdvice() async throws {
+        try await looking(in: "plan_counts", ofDatabase: "plan_counts", """
+            create table customers (id int primary key, n int); create table items (id int primary key, customer int, size int);
+            insert into customers select n, n from generate_series(1, 2000) n;
+            insert into items select n, n % 1500, n from generate_series(1, 40000) n;
+            create index on items (customer);
+            analyze customers; analyze items;
+            """) { (_, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                let plan = try await looker.plan(sql, values: []), found = await looker.advice(on: plan)
+                let steps = all(plan.steps)
+                #expect(found.keys.allSatisfy { steps[$0].name == "Aggregate" })
+                return Array(found.values)
+            }
+            func count(_ what: String = "count(*)", _ rest: String = "") -> String { "(select \(what) from items i where i.customer = c.id \(rest))" }
+            func customers(_ test: String) -> String { "select id from customers c where \(test)" }
+            for test in ["\(count()) > 0", "\(count()) >= 1", "\(count()) <> 0", "0 < \(count())", "\(count("count(1)")) > 0", "n > 5 and \(count()) > 0"] {
+                let found = try await advice(customers(test))
+                #expect(found.count == 1 && found.first?.sql == nil, "\(test)")
+                #expect(found.first?.reason.contains("rows of items about 2,000 times") == true, "\(test)")
+                #expect(found.first?.reason.contains("Use exists (") == true, "\(test)")
+            }
+            for test in ["\(count()) = 0", "\(count()) < 1", "not \(count()) > 0"] {
+                #expect(try await advice(customers(test)).first?.reason.contains("Use not exists (") == true, "\(test)")
+            }
+            for sql in [
+                customers("\(count("count(size)")) > 0"), customers("\(count("count(distinct size)")) > 0"), customers("\(count()) > 5"),
+                customers("\(count("count(*) filter (where size > 3)")) > 0"), customers("\(count()) = n"),
+                customers("\(count("count(*)", "group by customer")) = 0"), customers("\(count("count(*)", "having count(*) > 2")) > 0"),
+                customers("\(count("count(*)", "limit 1")) > 0"), customers("\(count("count(*)", "offset 1")) > 0"),
+                customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"), customers("id < 50 and \(count()) > 0"),
+                "select id, \(count()) from customers c",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
         }
     }
 
@@ -3112,7 +3158,7 @@ struct PostgresPlanTests {
             _ = try await writer.run(#"alter table "Big" add fresh int default 1"#, rowLimit: 1)
             #expect(try await advice(#"select * from "Big" where fresh = 1"#).isEmpty)
             // What it says works, and then there is nothing left to say.
-            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            _ = try await writer.run(try #require(found.first?.sql), rowLimit: 1)
             let plan = try await looker.plan(#"select * from "Big" b where b.customer = 7"#, values: [])
             #expect(all(plan.steps).contains { $0.index == "Big_customer_idx" })
             #expect(await looker.advice(on: plan).isEmpty)

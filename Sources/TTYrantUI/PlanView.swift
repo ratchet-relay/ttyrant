@@ -84,7 +84,7 @@ enum PlanText {
 
     /// What the tree says of a step that there is advice on.
     static func advice(_ advice: PlanAdvice) -> QueryPlan.Step.Detail {
-        .init("Advice", "\(advice.reason) \(advice.sql)")
+        .init("Advice", [advice.reason, advice.sql].compactMap { $0 }.joined(separator: " "))
     }
 
     /// A step as VoiceOver says it.
@@ -113,8 +113,8 @@ enum PlanText {
         let perProcess = step.isPerProcess ? " per process" : ""
         if let advice = node.advice {
             add("Advice", bold, color, space: 4)
-            add(advice.reason, font, color, space: 6)
-            add(advice.sql, NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular), color, space: 16)
+            add(advice.reason, font, color, space: advice.sql == nil ? 16 : 6)
+            if let sql = advice.sql { add(sql, NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular), color, space: 16) }
         }
         add(step.name, bold, color, space: 8)
         add("Reads", fullPlace(of: step))

@@ -2519,6 +2519,40 @@ struct MySQLPlanTests {
         }
     }
 
+    @Test func aCountOnlyToSeeWhetherThereAreAnyGetsAdvice() async throws {
+        try await looking(in: "plan_counts", [
+            "create table customers (id int primary key, n int)", "create table items (id int primary key, customer int, size int, key (customer))",
+            "insert into customers select a.d + b.d * 10 + c.d * 100 + e.d * 1000, a.d from digits a, digits b, digits c, digits e where e.d < 2",
+            "insert into items select a.id * 10 + d, (a.id * 10 + d) % 1500, d from customers a, digits", "analyze table customers, items",
+        ]) { (_, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            func count(_ what: String = "count(*)", _ rest: String = "") -> String { "(select \(what) from items i where i.customer = c.id \(rest))" }
+            func customers(_ test: String) -> String { "select id from customers c where \(test)" }
+            for test in [
+                "\(count()) > 0", "\(count()) >= 1", "\(count()) <> 0", "0 < \(count())", "\(count("count(1)")) > 0", "n > 5 and \(count()) > 0", count(),
+                "\(count("count(*) as k")) > 0",
+            ] {
+                let found = try await advice(customers(test))
+                #expect(found.count == 1 && found.first?.sql == nil, "\(test)")
+                #expect(found.first?.reason.contains("rows of items about 2,000 times") == true, "\(test)")
+                #expect(found.first?.reason.contains("Use exists (") == true, "\(test)")
+            }
+            for test in ["\(count()) = 0", "\(count()) < 1", "not \(count()) > 0"] {
+                #expect(try await advice(customers(test)).first?.reason.contains("Use not exists (") == true, "\(test)")
+            }
+            for sql in [
+                customers("\(count("count(size)")) > 0"), customers("\(count("count(distinct size)")) > 0"), customers("\(count()) > 5"),
+                customers("\(count()) > 10"), customers("\(count()) = n"), customers("\(count()) + 1 > 0"),
+                customers("\(count("count(*)", "group by size")) > 0"), customers("\(count("count(*)", "having count(*) > 2")) > 0"),
+                customers("\(count("count(*)", "limit 1")) > 0"), customers("\(count("count(*)", "union select count(*) from items where size = c.id")) > 0"),
+                customers("(select count(*) from items) > 0"), customers("exists \(count("1"))"),
+                "select id, \(count()) from customers c", "select id, \(count()) k from customers c having k > 0",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+        }
+    }
+
     @Test func anIndexIsAdvisedWhereOneIsMissing() async throws {
         try await looking(in: "plan_advice", [
             """
@@ -2552,7 +2586,7 @@ struct MySQLPlanTests {
             _ = try await writer.run("create index BIG_customer_idx on big (tenth, customer)", rowLimit: 1)
             let renamed = try await advice("select * from big where customer = 7")
             #expect(renamed.map(\.sql) == ["CREATE INDEX `big_customer_idx2` ON `big` (`customer`);"])
-            _ = try await writer.run(try #require(renamed.first).sql, rowLimit: 1)
+            _ = try await writer.run(try #require(renamed.first?.sql), rowLimit: 1)
             _ = try await writer.run("drop index BIG_customer_idx on big; drop index big_customer_idx2 on big", rowLimit: 1)
             // Under a limit it stops early, but not where all the rows are sorted first.
             #expect(try await advice("select * from big where customer = 7 order by name limit 10").count == 1)
@@ -2591,7 +2625,7 @@ struct MySQLPlanTests {
             _ = try await writer.run("drop view recent; drop database plan_advice_far", rowLimit: 1)
             #expect(far.isEmpty)
 
-            _ = try await writer.run(try #require(found.first).sql, rowLimit: 1)
+            _ = try await writer.run(try #require(found.first?.sql), rowLimit: 1)
             #expect(try await advice("select * from big b where b.customer = 7").isEmpty)
         }
     }

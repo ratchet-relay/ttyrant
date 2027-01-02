@@ -455,7 +455,7 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            condition: condition(of: node), steps: node.children.map(step))
+            condition: condition(of: node), countTest: node.countTest, steps: node.children.map(step))
     }
 
     private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
@@ -464,6 +464,38 @@ enum PostgresPlan {
         else { return nil }
         return .init(column: column.name, comparison: column.as, rowsKept: rows * (node.isParallel ? node.processes : 1),
             isRange: column.isRange)
+    }
+
+    /// What a subquery's count is compared for, where it counts all its rows
+    /// and every step that names it only compares it: `((SubPlan 1) > 0)`.
+    /// One with a `GROUP BY` can give no row, or several.
+    private static func countTest(of subquery: Node, in all: [Node]) -> QueryPlan.Step.CountTest? {
+        guard subquery.type == "Aggregate", subquery.json["Strategy"] as? String == "Plain",
+            subquery.json["Filter"] == nil, subquery.json["Group Key"] == nil, subquery.json["Grouping Sets"] == nil,
+            let output = subquery.json["Output"] as? [String], output.count == 1, output[0].wholeMatch(of: /count\((?:\*|[0-9]+)\)/) != nil
+        else { return nil }
+        let name = subquery.subplanName
+        var found: QueryPlan.Step.CountTest?
+        for (_, text) in all.flatMap(\.texts) where Node.says(name, in: text) {
+            let tests = countTests(of: name, in: text)
+            guard let test = found ?? tests.first ?? nil, tests.allSatisfy({ $0 == test }) else { return nil }
+            found = test
+        }
+        return found
+    }
+
+    /// For each time that a text names a subquery, what it is compared for there.
+    static func countTests(of name: String, in text: String) -> [QueryPlan.Step.CountTest?] {
+        text.ranges(of: name).filter { Node.says(name, in: String(text[$0.lowerBound...].prefix(name.count + 1))) }.map { range in
+            let before = text[..<range.lowerBound], after = text[range.upperBound...]
+            if before.hasSuffix("(("), let match = after.prefixMatch(of: /\) (<>|[<>]=|[<>=]) (?:([0-9]+)|'([0-9]+)'::bigint)\)/) {
+                return .init("\(match.output.1)\(match.output.2 ?? match.output.3 ?? "")")
+            }
+            if after.hasPrefix("))"), let match = before.firstMatch(of: /\((?:([0-9]+)|'([0-9]+)'::bigint) (<>|[<>]=|[<>=]) \($/) {
+                return .init("\(match.output.1 ?? match.output.2 ?? "")\(match.output.3)")
+            }
+            return nil
+        }
     }
 
     /// The column in `(o.id = 5)`, or in `((o.at >= '…'::date) AND (o.at < '…'::date))`.
@@ -595,6 +627,7 @@ enum PostgresPlan {
         var changingValues: [String: Double] = [:]
         /// Whether it has a `$0` that is no `InitPlan`'s. So old versions write such a value.
         var readsUnnamedValue = false
+        var countTest: QueryPlan.Step.CountTest?
         /// The subqueries that it runs, which may be listed under another step.
         var uses: [Use] = []
 
@@ -813,6 +846,7 @@ enum PostgresPlan {
             for node in all { node.readsUnnamedValue = node.ownNamesRead().contains { $0.hasPrefix("$") && !known.contains($0) } }
             let subqueries = all.filter { $0.isSubquery && !$0.isLeftOut }
             for subquery in subqueries {
+                subquery.countTest = PostgresPlan.countTest(of: subquery, in: all)
                 var found = all.filter { !$0.texts(naming: subquery).isEmpty }
                 // A heap is only checked again for what its index was asked.
                 let others = found.filter { node in !node.texts(naming: subquery).allSatisfy { $0.key == "Recheck Cond" } }
