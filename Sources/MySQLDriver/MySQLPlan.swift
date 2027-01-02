@@ -109,7 +109,7 @@ extension MySQLConnection {
                   AND c.COLUMN_NAME = \(Self.literal(condition.column)) AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'
                   AND c.TABLE_SCHEMA NOT IN ('mysql', 'sys') AND c.DATA_TYPE IN (\(types))
                   AND COALESCE(c.CHARACTER_OCTET_LENGTH, 0)
-                      <= IF(t.ROW_FORMAT IN ('Dynamic', 'Compressed'), LEAST(3072, @@innodb_page_size * 3 DIV 16), 767)
+                      <= \(Self.mostIndexedBytes)
                 """)
             guard let record = found.first, let column = record["NAME"] else { return nil }
             // Version 5.7 has no histograms, and no such table.
@@ -124,6 +124,9 @@ extension MySQLConnection {
                 isGuess: histograms?.isEmpty != false)
         }
     }
+
+    /// How long a value in an index can be, by how the table `t` stores its rows and the size of a page.
+    private static let mostIndexedBytes = "IF(t.ROW_FORMAT IN ('Dynamic', 'Compressed'), LEAST(3072, @@innodb_page_size * 3 DIV 16), 767)"
 
     /// The statement for an index with a name that is free.
     private func newIndex(on table: CatalogObject, in schema: String, named column: String, of part: String) throws -> String {
@@ -164,6 +167,8 @@ extension MySQLConnection {
             let found = try self.records(
                 """
                 SELECT c.TABLE_SCHEMA AS PLACE, c.COLUMN_NAME AS NAME, c.COLLATION_NAME AS COLLATED, c.CHARACTER_MAXIMUM_LENGTH AS LENGTH, c.CHARACTER_SET_NAME AS LETTERS,
+                       COALESCE(c.CHARACTER_OCTET_LENGTH, 0) AS BYTES,
+                       \(Self.mostIndexedBytes) AS MOST_BYTES,
                        (SELECT COUNT(*) FROM information_schema.COLUMNS e WHERE e.TABLE_SCHEMA = 'information_schema'
                             AND e.TABLE_NAME = 'STATISTICS' AND e.COLUMN_NAME = 'EXPRESSION') AS EXPRESSIONS
                 FROM information_schema.COLUMNS c JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
@@ -173,7 +178,7 @@ extension MySQLConnection {
                   \(condition.wrapper == .cast ? "AND c.COLUMN_TYPE NOT LIKE '%zerofill%'" : "")
                   AND (SELECT MAX(s.CARDINALITY) FROM information_schema.STATISTICS s
                        WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME AND s.COLUMN_NAME = c.COLUMN_NAME
-                         AND s.SEQ_IN_INDEX = 1) >= \(Int((1 / PlanAdvice.mostKept).rounded()))
+                         AND s.SEQ_IN_INDEX = 1 AND s.INDEX_TYPE = 'BTREE') >= \(Int((1 / PlanAdvice.mostKept).rounded()))
                 """)
             guard let record = found.first, let column = record["NAME"] else { return nil }
             let ignoresCase = MySQLPlan.ignoresCase(record["COLLATED"] ?? "")
@@ -181,8 +186,9 @@ extension MySQLConnection {
                 // Since version 8.0.13. What a function gives of a longer text is a `TEXT`, which cannot be in an index.
                 // In some character sets a letter can take more bytes in the other case, and half of that is the most.
                 let grows = ["gb18030", "ujis", "eucjpms"].contains(record["LETTERS"] ?? "")
-                let most = grows && function != "trim" ? 256 : 512
-                guard record["EXPRESSIONS"] == "1", let length = record["LENGTH"].flatMap(Int.init), length <= most else { return nil }
+                let times = grows && function != "trim" ? 2 : 1
+                guard record["EXPRESSIONS"] == "1", let length = record["LENGTH"].flatMap(Int.init), length * times <= 512,
+                    let bytes = record["BYTES"].flatMap(Int.init), let most = record["MOST_BYTES"].flatMap(Int.init), bytes * times <= most else { return nil }
                 return .init(
                     subject: "\(function)(\(column))",
                     remedy: "An index on \(function)(\(column)) may help, but makes writes to the table slower. \(other)",
@@ -417,16 +423,16 @@ enum MySQLPlan {
     /// The column in "(lower(`shop`.`o`.`name`) = 'x')", or in another
     /// expression on one column alone that something better can be said for.
     /// Only where it is compared with one value by `=`, and not for a text
-    /// compared with a number: that is read as one row by row, by any index.
+    /// compared with a number or a date: that is read as one row by row, by any index.
     static func wrappedColumn(in condition: String) -> (name: String, as: QueryPlan.Step.Condition.Comparison, wrapper: QueryPlan.Step.Condition.Wrapper)? {
         let pattern =
             /\((?:(?<call>lower|upper|trim|cast|coalesce|ifnull)\((?:`(?:[^`]|``)+`\.){0,2}`(?<name>(?:[^`]|``)+)`(?<rest> as date| as char charset [a-z0-9_]+|,(?<other>-?[0-9]+|'(?:[^'\\]|\\.|'')*'))?\)) = (?<value>-?[0-9]+|(?:DATE)?'(?:[^'\\]|\\.|'')*')\)/
         guard let match = condition.wholeMatch(of: pattern) else { return nil }
         let wrapper: QueryPlan.Step.Condition.Wrapper, isText = match.value.hasSuffix("'")
         switch (match.call, match.rest) {
-        case ("lower", nil) where isText: wrapper = .lower
-        case ("upper", nil) where isText: wrapper = .upper
-        case ("trim", nil) where isText: wrapper = .trim
+        case ("lower", nil) where match.value.hasPrefix("'"): wrapper = .lower
+        case ("upper", nil) where match.value.hasPrefix("'"): wrapper = .upper
+        case ("trim", nil) where match.value.hasPrefix("'"): wrapper = .trim
         // No day is the same as a time of day.
         case ("cast", " as date") where match.value.wholeMatch(of: /(?:DATE)?'[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}'/) != nil: wrapper = .day
         // A text that is no number would be 0 for the column itself.

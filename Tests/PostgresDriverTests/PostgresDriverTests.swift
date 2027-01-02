@@ -3361,7 +3361,7 @@ struct PostgresPlanTests {
         #expect(types("5.0", as: "numeric") == ["int2", "int4", "int8"] && types("'3000000000'::double precision", as: "double precision") == ["int8"])
         #expect(types("'0a000000-0000-0000-0000-000000000005'::text") == ["uuid", "bpchar"] && types("'0A000000-0000-0000-0000-000000000005'::text") == ["bpchar"])
         for other in [
-            "((o.at)::date = 'infinity'::date)", "(date(o.at) = '-infinity'::date)", "((COALESCE(o.code, ''::bpchar))::text = 'x'::text)", "(COALESCE(o.price, 'NaN'::numeric) = 'NaN'::numeric)", "((o.n)::numeric = 5.5)", "((o.n)::numeric = $1)", "(COALESCE(o.n, 0) = 0)", "(COALESCE(o.name, 'X'::text) = 'x'::text)", "(COALESCE(o.n, 0) = $1)",
+            "((o.at)::date = 'infinity'::date)", "((o.at)::date = '2020-02-01 05:00:00'::timestamp without time zone)", "(date(o.at) = '-infinity'::date)", "((COALESCE(o.code, ''::bpchar))::text = 'x'::text)", "(COALESCE(o.price, 'NaN'::numeric) = 'NaN'::numeric)", "((o.n)::numeric = 5.5)", "((o.n)::numeric = $1)", "(COALESCE(o.n, 0) = 0)", "(COALESCE(o.name, 'X'::text) = 'x'::text)", "(COALESCE(o.n, 0) = $1)",
             "(COALESCE(o.a, o.b) = 5)", "(lower(o.name) = o.other)", "(lower(o.name) <> 'x'::text)", "(lower(o.name) ~~ 'x%'::text)",
             "((lower(o.name) = 'x'::text) AND (o.n = 5))", "((lower(o.name) = 'x'::text) OR (lower(o.name) = 'y'::text))", "(lower((o.a || o.b)) = 'x'::text)",
             "(btrim(o.name, 'x'::text) = 'y'::text)", "(length(o.name) = 5)", "((o.n + 1) = 5)", "((o.price)::integer = 5)", "(my.lower(o.name) = 'x'::text)",
@@ -3411,6 +3411,8 @@ struct PostgresPlanTests {
             ] { #expect(try await advice(test) == nil, "\(test)") }
             #expect(try await advice("lower(name) = 'n5'", from: "some_big") == nil)
             #expect(try await advice("code = 'c5'::text")?.reason.contains("its own type, bpchar,") == true)
+            #expect(try await advice("n::text = '5'")?.reason.contains("Each value passed") == false)
+            #expect(try await advice("n::text = $1")?.reason.contains("Each value passed then has to be a valid integer") == true)
             // And what an index on the expression serves.
             for (test, expression) in [("lower(email) = 'e5'", "lower(email)"), ("upper(name) = $1", "upper(name)"), ("trim(name) = 'N5'", "btrim(name)")] {
                 let found = try #require(try await advice(test))
@@ -3420,6 +3422,32 @@ struct PostgresPlanTests {
                 #expect(try await usesIndex(test), "\(test)")
                 _ = try await writer.run("drop index plan_unused.big_\(expression.prefix { $0 != "(" })_idx", rowLimit: 1)
             }
+        }
+    }
+
+    /// Goes by the value, or by the most common one for a parameter.
+    @Test func adviceOnAnExpressionIsForFewRows() async throws {
+        try await looking(in: "plan_few", ofDatabase: "plan_few", """
+            create table big (id int, skewed text, rare text, low text, kind text, at timestamp, busy timestamp);
+            alter table big alter low set statistics 10, alter at set statistics 10;
+            insert into big select n, case when n % 12 = 0 then '' else 'S' || n end, case when n = 7 then 'R7' end, 'L' || n, 'K' || n % 10,
+                timestamp '2000-01-01' + n * interval '6 hours', case when n % 5 = 0 then timestamp '2020-02-01' + n * interval '1 second' else timestamp '2000-01-01' + n * interval '6 hours' end
+            from generate_series(1, 20000) n;
+            create index on big (skewed); create index on big (rare); create index on big (low); create index on big (kind); create index on big (at); create index on big (busy);
+            analyze big;
+            """) { (_, looker) async throws in
+            func advice(_ test: String) async throws -> PlanAdvice? {
+                await looker.advice(on: try await looker.plan("select * from big where \(test)", values: [])).values.first
+            }
+            for test in [
+                "lower(skewed) = 's5'", "coalesce(skewed, 'x') = 'S5'", "lower(rare) = 'r7'", "lower(rare) = $1", "lower(low) = 'l5'", "lower(low) = $1",
+                "at::date = '2005-02-01'", "at::date = $1", "busy::date = '2005-02-01'",
+            ] { #expect(try await advice(test) != nil, "\(test)") }
+            for test in ["lower(skewed) = ''", "lower(skewed) = $1", "coalesce(skewed, 'x') = ''", "lower(kind) = 'k1'", "lower(kind) = $1", "busy::date = '2020-02-01'", "busy::date = $1"] {
+                #expect(try await advice(test) == nil, "\(test)")
+            }
+            #expect(try await advice("at::date = $1")?.reason.contains("at >= $1::date and at < $1::date + 1.") == true)
+            #expect(try await advice("id::text = $1") == nil)
         }
     }
 

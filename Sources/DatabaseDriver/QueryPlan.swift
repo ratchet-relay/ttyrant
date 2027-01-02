@@ -47,7 +47,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         }
 
         /// What a step that reads a table to its end tests each row for, where that is
-        /// one column compared with fixed values and nothing else. It holds no such value.
+        /// one column compared with fixed values and nothing else.
         public struct Condition: Codable, Equatable, Sendable {
             /// What the column is compared as.
             public enum Comparison: String, Codable, Equatable, Sendable {
@@ -76,10 +76,13 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             /// Where the column is compared as another type: the types, by the
             /// server's names, that write this value the same way themselves.
             public var typesOfValue: [String]
+            /// The one value that it is compared with, as the server writes it
+            /// in SQL, where the driver looks at that. It can be from a row, or a parameter.
+            public var value: String?
 
             public init(
                 column: String, comparison: Comparison = .itself, rowsKept: Double, isRange: Bool = false, wrapper: Wrapper? = nil,
-                typesOfValue: [String] = []
+                typesOfValue: [String] = [], value: String? = nil
             ) {
                 self.column = column
                 self.comparison = comparison
@@ -87,6 +90,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
                 self.isRange = isRange
                 self.wrapper = wrapper
                 self.typesOfValue = typesOfValue
+                self.value = value
             }
 
             /// Whether two values, as a plan writes them, are different under
@@ -98,7 +102,9 @@ public struct QueryPlan: Codable, Equatable, Sendable {
                     if let quoted = text.wholeMatch(of: /'([A-Za-z0-9 _.:-]*)'(?:::.*)?/) { return (quoted.output.1.lowercased().replacing(/^ +| +$/, with: ""), true) }
                     return text.wholeMatch(of: /-?[0-9.]+/).map { (String($0.output), false) }
                 }
-                guard let one = plain(one), let other = plain(other), one.isText == other.isText else { return false }
+                // A day and a time at midnight can be equal, and are not written alike.
+                func timeType(_ text: String) -> Substring? { text.firstMatch(of: /'::((?:date|time).*)$/)?.output.1 }
+                guard timeType(one) == timeType(other), let one = plain(one), let other = plain(other), one.isText == other.isText else { return false }
                 // `'5.0'` and `'5'` can be one number.
                 // And `nan`, which no number is equal to, is one value.
                 if let first = Double(one.text), let second = Double(other.text), !(first.isNaN && second.isNaN) { return first != second }

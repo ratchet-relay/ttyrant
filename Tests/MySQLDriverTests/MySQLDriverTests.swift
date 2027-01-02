@@ -2644,7 +2644,7 @@ struct MySQLPlanTests {
         #expect(wrapped("(cast(`o`.`n` as char charset utf8mb4) = '5')") == "n cast")
         #expect(wrapped("(coalesce(`o`.`name`,'') = 'x')") == "name fallback" && wrapped("(ifnull(`o`.`n`,0) = 5)") == "n fallback")
         for other in [
-            "(cast(`o`.`at` as date) = '2026-01-01 05:00:00')", "(cast(`o`.`at` as date) = 'x')", "(lower(`o`.`name`) = 5)", "(trim(`o`.`name`) = 5)", "(cast(`o`.`n` as char charset utf8mb4) = 'x')", "(ifnull(`o`.`n`,0) = 0)", "(coalesce(`o`.`name`,'X') = 'x')", "(coalesce(`o`.`a`,`o`.`b`) = 5)", "(lower(`o`.`name`) = `o`.`other`)",
+            "(cast(`o`.`at` as date) = '2026-01-01 05:00:00')", "(cast(`o`.`at` as date) = 'x')", "(lower(`o`.`name`) = DATE'2026-01-01')", "(trim(`o`.`name`) = DATE'2026-01-01')", "(lower(`o`.`name`) = 5)", "(trim(`o`.`name`) = 5)", "(cast(`o`.`n` as char charset utf8mb4) = 'x')", "(ifnull(`o`.`n`,0) = 0)", "(coalesce(`o`.`name`,'X') = 'x')", "(coalesce(`o`.`a`,`o`.`b`) = 5)", "(lower(`o`.`name`) = `o`.`other`)",
             "(lower(`o`.`name`) <> 'x')", "(lower(`o`.`name`,'x') = 'y')", "(cast(`o`.`name` as char charset binary) = 'x')", "(year(`o`.`at`) = 2026)",
             "((lower(`o`.`name`) = 'x') and (`o`.`n` = 5))", "(lower(trim(`o`.`name`)) = 'x')", "(lower(`o`.`name`) = <cache>(upper('x')))",
         ] { #expect(wrapped(other) == nil, "\(other)") }
@@ -2665,7 +2665,7 @@ struct MySQLPlanTests {
             """
             create table big (id int primary key, name varchar(20), cased varchar(20) collate utf8mb4_bin, kind varchar(20), n int, at datetime, ts timestamp,
                 plain varchar(20), fits varchar(512) collate utf8mb4_bin, wide varchar(513) collate utf8mb4_bin, zeros int(6) unsigned zerofill, turkish varchar(20) collate utf8mb4_tr_0900_ai_ci,
-                han varchar(256) character set gb18030, hanzi varchar(257) character set gb18030, key (fits), key (wide), key (zeros), key (turkish), key (han), key (hanzi), key (name), key (cased), key (kind), key (n), key (at), key (ts)) character set utf8mb4 stats_sample_pages = 1000
+                han varchar(256) character set gb18030, hanzi varchar(257) character set gb18030, key (fits), key (wide), key (zeros), key (turkish), key (han), key (hanzi), key (name), fulltext key (kind), key (cased), key (kind), key (n), key (at), key (ts)) character set utf8mb4 stats_sample_pages = 1000
             """,
             """
             insert into big select n, concat('N', n), concat('C', n), concat('K', n % 3), n, '2020-01-01' + interval n hour, '2020-01-02' + interval n * 2 minute, n, concat('F', n), concat('W', n), n, concat('I', n), concat('H', n), concat('H', n) from
@@ -2697,6 +2697,18 @@ struct MySQLPlanTests {
                 "coalesce(n, '') = 'x'", "coalesce(n, 'none') = ''", "lower(wide) = 'w5'", "cast(zeros as char) = '5'", "lower(hanzi) = 'h5'", "trim(wide) = 'W5'", "lower(plain) = '5'", "coalesce(name, 'x') = 'X'", "length(name) = 3", "date(at) > '2020-02-01'",
                 "lower(name) in ('n5', 'n6')", "lower(name) = 'n5' and plain = '5'", "name > 5",
             ] { #expect(try await advice(test) == nil, "\(test)") }
+            // Rows stored the old way allow an index 767 bytes, and the lower case of gb18030 can take twice as many as the text.
+            _ = try await writer.run("""
+                create table old (id int primary key, fits varchar(95) character set gb18030, wide varchar(96) character set gb18030, key (fits), key (wide)) row_format = compact stats_sample_pages = 1000
+                """, rowLimit: 1)
+            _ = try await writer.run("insert into old select id, name, name from big", rowLimit: 1)
+            _ = try await writer.run("analyze table old", rowLimit: 9)
+            func onOld(_ test: String) async throws -> PlanAdvice? {
+                await looker.advice(on: try await looker.plan("select * from old where \(test)", values: [])).values.first
+            }
+            #expect(try await onOld("lower(wide) = 'n5'") == nil)
+            #expect(try await onOld("trim(wide) = 'N5'")?.sql != nil)
+            _ = try await writer.run(try #require(try await onOld("lower(fits) = 'n5'")?.sql), rowLimit: 1)
             for (test, function, name) in [("lower(cased) = 'c5'", "lower", "cased"), ("lower(fits) = 'f5'", "lower", "fits"),
                 ("lower(turkish) = 'i5'", "lower", "turkish"), ("lower(han) = 'h5'", "lower", "han"), ("trim(hanzi) = 'H5'", "trim", "hanzi"), ("trim(name) = 'N5'", "trim", "name")] {
                 let found = try #require(try await advice(test))

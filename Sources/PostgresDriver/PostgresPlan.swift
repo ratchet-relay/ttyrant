@@ -307,23 +307,62 @@ extension PostgresConnection {
         }
     }
 
-    /// How many rows match is worked out from what the server knows of the
-    /// column's values: its most common ones, and those that divide the others
-    /// into equal parts. There is advice only where even the most common
-    /// result of the expression is in few rows, as the value is not looked at.
+    /// The part of a table's rows that a condition on an expression keeps, as
+    /// SQL, from what the server knows of the column's values: its most common
+    /// ones, and the bounds that divide the others into parts of `o.each`. It is that
+    /// of the value compared with, or for a parameter of the most common one.
+    private static func partKept(by condition: QueryPlan.Step.Condition) -> String {
+        let value = condition.value.flatMap { $0.hasPrefix("$") ? nil : $0 }
+        let common = "unnest(s.most_common_vals::text::text[], s.most_common_freqs) m (value, part)"
+        // Almost all are null where there are neither.
+        let unknown = "1 - s.null_frac"
+        if condition.wrapper == .day {
+            func day(_ text: String) -> String { "case t.typname when 'timestamp' then \(text)::timestamp::date else \(text)::timestamptz::date end" }
+            // The rows between two bounds are divided among the days there.
+            let spans = """
+                select \(day("m.value")) as first, \(day("m.value")) as last, m.part::float8 as part from \(common)
+                union all
+                select b.first, b.last, o.each / case when isfinite(b.first) and isfinite(b.last) then b.last - b.first + 1 else 1 end
+                from (select \(day("h.value")) as first, lead(\(day("h.value"))) over (order by h.place) as last
+                      from unnest(s.histogram_bounds::text::text[]) with ordinality h (value, place)) b
+                where b.last is not null
+                """
+            guard value == nil else { return "(select coalesce(sum(d.part), 0) from (\(spans)) d where \(value!) between d.first and d.last)" }
+            return """
+                (select coalesce(max(r.part), \(unknown)) from (
+                    select sum(d.part) as part from (\(spans)) d
+                        cross join lateral (select d.first as day union select d.last) e group by e.day) r)
+                """
+        }
+        // A `character` has spaces at the end that no comparison sees.
+        let text = "case t.typname when 'bpchar' then rtrim(v.value) else v.value end"
+        let result =
+            switch condition.wrapper {
+            case .lower: "lower(\(text))"
+            case .upper: "upper(\(text))"
+            case .trim: "btrim(\(text))"
+            default: text
+            }
+        // As the type it is compared as: 5 and 5.0 are one number.
+        let type = value?.firstMatch(of: /'::([a-z ]+)$/).map { String($0.output.1) } ?? "numeric"
+        let compared = [.cast, .fallback].contains(condition.wrapper)
+            ? "v.value::\(["smallint", "integer", "bigint"].contains(type) ? "numeric" : type)" : result
+        // A bound that is there twice has a whole part between, and one that is there once says little.
+        let part = "coalesce(sum(v.part), 0) + greatest(count(*) filter (where v.part is null) - 1, 0) * o.each"
+        let values = "(select m.value, m.part::float8 as part from \(common) union all select h.value, null from unnest(s.histogram_bounds::text::text[]) h (value)) v"
+        // What is not among the common ones has the usual number of rows.
+        let usual = "case when s.n_distinct > 0 then o.others / greatest(s.n_distinct - coalesce(cardinality(s.most_common_freqs), 0), 1) else 0 end"
+        if let value { return "(select case when count(v.part) > 0 then \(part) else greatest(\(part), \(usual)) end from \(values) where \(compared) = \(value))" }
+        return "(select greatest(coalesce(max(r.part), \(unknown)), \(usual)) from (select \(part) as part from \(values) group by \(result)) r)"
+    }
+
+    /// There is advice only where the condition keeps few rows, by the
+    /// column's statistics: what the plan says is a fixed part of any table.
     /// An index with another collation than the column's does not serve the column either.
     /// `character` alone would be one character long, so that type is called `bpchar`.
     func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? {
         let isCastToText = condition.wrapper == nil && condition.comparison == .text
         guard condition.wrapper != nil || isCastToText else { return nil }
-        let result =
-            switch condition.wrapper {
-            case .lower: "lower(v.value)"
-            case .upper: "upper(v.value)"
-            case .trim: "btrim(v.value)"
-            case .day: "case t.typname when 'timestamp' then v.value::timestamp::date else v.value::timestamptz::date end"
-            case .fallback, .cast, nil: "v.value"
-            }
         let types =
             switch condition.wrapper {
             case .lower, .upper, .trim: "'text', 'varchar', 'bpchar'"
@@ -346,20 +385,16 @@ extension PostgresConnection {
                         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                         join pg_type t on t.oid = a.atttypid
                         join pg_stats s on s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname and not s.inherited
+                        cross join lateral (
+                            select p.others, p.others / greatest(cardinality(s.histogram_bounds::text::text[]) - 1, 1) as each
+                            from (select greatest(1 - s.null_frac - coalesce((select sum(f) from unnest(s.most_common_freqs) f), 0), 0)::float8 as others) p) o
                     where \(names) and c.relname = \(Self.literal(table.name)) and a.attname = \(Self.literal(condition.column))
                       and c.relkind = 'r' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
                       and exists (select 1 from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am m on m.oid = x.relam
                                   where i.indrelid = c.oid and i.indkey[0] = a.attnum and i.indcollation[0] = a.attcollation
                                     and i.indisvalid and i.indpred is null and m.amname = 'btree')
                       and t.typname in (\(types)) and t.typnamespace = 'pg_catalog'::regnamespace
-                      and (select max(part) from (
-                              select sum(v.part) as part from (
-                                  select * from unnest(s.most_common_vals::text::text[], s.most_common_freqs) m (value, part)
-                                  union all
-                                  select h.value, (1 - s.null_frac - coalesce((select sum(f) from unnest(s.most_common_freqs) f), 0))
-                                                  / greatest(count(*) over () - 1, 1)
-                                  from unnest(s.histogram_bounds::text::text[]) h (value)
-                              ) v group by \(result)) r) <= \(PlanAdvice.mostKept)
+                      and \(Self.partKept(by: condition)) <= \(PlanAdvice.mostKept)
                     """)
             }
             guard let row = found.first, row.count == 4, let schema = row[0], let type = row[1] else { return nil }
@@ -373,17 +408,25 @@ extension PostgresConnection {
                         + Self.indexNote(column: condition.column, canBeTooLong: row[2] == "t"),
                     sql: "CREATE INDEX CONCURRENTLY ON \(name(schema)).\(name(table.name)) (\(expression));")
             }
+            let parameter = condition.value.flatMap { $0.hasPrefix("$") ? $0 : nil }
             func itself(_ subject: String, _ remedy: String) -> PlanAdvice.UnusedIndex { .init(subject: subject, remedy: remedy) }
             switch condition.wrapper {
             case .lower: return index("lower(\(column))", "If all values are in lower case already, compare \(column) itself instead.")
             case .upper: return index("upper(\(column))", "If all values are in upper case already, compare \(column) itself instead.")
             case .trim: return index("btrim(\(column))", "If no value has spaces around it, compare \(column) itself instead.")
-            case .day: return itself("the date of \(column)", PlanAdvice.dayRemedy(column))
+            case .day:
+                let remedy = parameter.map {
+                    "Compare \(column) itself instead: \(column) >= \($0)::date and \(column) < \($0)::date + 1. "
+                        + "That takes each value for a whole day, also one with a time of day, which finds nothing now."
+                }
+                return itself("the date of \(column)", remedy ?? PlanAdvice.dayRemedy(column))
             case .fallback: return itself("coalesce(\(column), …)", PlanAdvice.fallbackRemedy(column))
             case .cast, nil:
                 return itself(
                     "\(column) converted to another type",
-                    "Compare \(column) itself with a value of its own type, \(type), such as by a cast of the value instead of the column.")
+                    "Compare \(column) itself with a value of its own type, \(type), such as by a cast of the value instead of the column."
+                        + (parameter == nil ? "" : " Each value passed then has to be a valid \(type), written as the server writes it: "
+                            + "any other finds nothing now, and would fail or find other rows."))
             }
         }
     }
@@ -549,11 +592,17 @@ enum PostgresPlan {
         if let column = column(in: filter) {
             return .init(
                 column: column.name, comparison: column.as, rowsKept: kept, isRange: column.isRange,
-                typesOfValue: column.as == .text && !column.isRange ? typesOfValue(in: filter) : [])
+                typesOfValue: column.as == .text && !column.isRange ? typesOfValue(in: filter) : [], value: column.isRange ? nil : value(in: filter))
         }
         return wrappedColumn(in: filter).map {
-            .init(column: $0.name, comparison: $0.as, rowsKept: kept, wrapper: $0.wrapper, typesOfValue: $0.wrapper == .cast ? typesOfValue(in: filter) : [])
+            .init(column: $0.name, comparison: $0.as, rowsKept: kept, wrapper: $0.wrapper, typesOfValue: $0.wrapper == .cast ? typesOfValue(in: filter) : [],
+                value: value(in: filter))
         }
+    }
+
+    /// What a column or an expression is compared with by `=`, at the end of a filter.
+    private static func value(in filter: String) -> String? {
+        filter.firstMatch(of: /\ = (\$[0-9]+|-?[0-9.]+|'(?:[^']|'')*'::[a-z ]+)\)$/).map { String($0.output.1) }
     }
 
     /// The types that write the value in `((o.n)::text = '5'::text)` the same
@@ -588,8 +637,8 @@ enum PostgresPlan {
         guard let match = filter.wholeMatch(of: sides) else { return nil }
         var left = match.left
         let value = match.value
-        // `infinity` has no day after it.
-        let isDay = value.hasPrefix("$") || value.hasPrefix("'") && value.dropFirst().first?.isNumber == true
+        // `infinity` has no day after it, and a time of day is not what a day is compared with.
+        let isDay = value.hasPrefix("$") || (value.hasSuffix("::date") && value.dropFirst().first?.isNumber == true)
         /// The name in `o.name`, or in `(o.name)::text`.
         func name(_ text: Substring) -> String? {
             let column = #/(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))/#
