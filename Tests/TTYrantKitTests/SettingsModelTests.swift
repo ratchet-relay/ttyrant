@@ -301,6 +301,7 @@ import Testing
         changed.connectionsShowSystemSchemas = true
         changed.databaseIdleMinutes = 30
         changed.databaseHintsParameters = false
+        changed.databaseAdvisesOnPlans = true
 
         let terminal = changed.withDefaultTerminal
         #expect(!terminal.copyOnSelect)
@@ -531,6 +532,15 @@ import Testing
     }
 }
 
+
+@Test func adviceOnPlansIsOffUntilItIsTurnedOn() {
+    #expect(!Appearance().databaseAdvisesOnPlans)
+    #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("planAdvice"))
+    var changed = Appearance()
+    changed.databaseAdvisesOnPlans = true
+    #expect(Appearance(json: changed.encoded()).databaseAdvisesOnPlans)
+    #expect(!changed.withDefaultDatabases.databaseAdvisesOnPlans)
+}
 
 @Suite struct DatabaseIdleSettingTests {
     @Test func theIdleTimeIsReadCheckedAndWrittenOnlyWhenChanged() {

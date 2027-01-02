@@ -117,6 +117,7 @@ private final class Tab: SavedConnectionUser {
         state = driver.state
         state.withLock { $0.sessions.append(database) }
     }
+    func stopAdvice(on connection: String, database: String?) -> Task<Void, Never>? { nil }
     /// As a real one, it takes a moment to close.
     func letGoOfConnection() -> Task<Void, Never>? {
         guard let database = connectedDatabase else { return nil }

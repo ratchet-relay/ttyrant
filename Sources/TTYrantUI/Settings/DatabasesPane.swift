@@ -70,6 +70,8 @@ struct DatabasesPane: View {
 
             queryEditor
 
+            queryPlans
+
             connectionsPanel
 
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultDatabases)
@@ -100,6 +102,18 @@ struct DatabasesPane: View {
         } footer: {
             Text(
                 "Database objects are schemas, tables, columns and your own functions. Parameter hints show what a function takes while you write a call to it. In more than a million characters of SQL, neither appears by itself."
+            )
+        }
+    }
+
+    private var queryPlans: some View {
+        Section {
+            Toggle("Show advice on query plans (Experimental)", isOn: store.setting(\.databaseAdvisesOnPlans))
+        } header: {
+            Text("Query Plans")
+        } footer: {
+            Text(
+                "Explain marks the steps of a plan that an index may make faster, and has the SQL to create it. Advice comes from the server's estimates, so check it before you use it. It is never run by itself."
             )
         }
     }

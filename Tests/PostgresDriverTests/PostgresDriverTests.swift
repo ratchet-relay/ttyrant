@@ -3037,6 +3037,142 @@ struct PostgresPlanTests {
         }
     }
 
+    /// What reads it may be read by something else in turn, and one of its readers is enough.
+    @Test func aScanInAWithQueryGetsAdviceWhereItRunsToItsEnd() async throws {
+        try await looking(in: "plan_with", ofDatabase: "plan_with", """
+            create table big (id int, kind int); create table small (id int);
+            insert into big select n, n % 25 from generate_series(1, 100000) n;
+            insert into small select generate_series(1, 1000);
+            create table mid as select generate_series(1, 20000) id;
+            analyze big; analyze small; analyze mid;
+            """) { (writer, looker) async throws in
+            func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
+            let x = "with x as materialized (select * from big where kind = 3)"
+            let hashed = "select m.id from mid m join big b on b.id = m.id where b.kind = 3"
+            for sql in [
+                "\(x) select count(*) from x a join x b using (id)", "\(x) select * from x", "\(x) select * from x order by id limit 10",
+                "\(x) select (select count(*) from x), exists (select 1 from x)",
+                "\(x), y as materialized (select * from x where id > 5) select count(*) from y",
+                "with x as materialized (select from big where kind = 3) select count(*) from x",
+                "with x as materialized (select id, count(*) from big where kind = 3 group by id) select exists (select 1 from x)",
+                "with x as materialized (select id from small union all \(hashed)) select count(*) from x",
+                // Worked out where a step uses it, which is not where the plan lists it.
+                "with x as materialized (select (select count(*) from big where kind = 3) as n union all select 5::bigint) select * from x limit 1",
+                "\(x) select (select count(*) from x), (select max(id) from x), 1",
+                "with x as materialized (select id from small where id > (select avg(id) from big where kind = 3)) select count(*) from x",
+                "select id from small where id > (select avg(id) from big where kind = 3) limit 10",
+                "select id from small limit (select count(*) from big where kind = 3)",
+                "with x as materialized (select id from small where (select count(*) from big where kind = 3) > 5) select * from x",
+                "with gone as (delete from big where kind = 3) select 1",
+                "with gone as (delete from big where kind = 3 returning id) select * from gone limit 1",
+                "with moved as (update big set id = 0 where kind = 3 returning id) select exists (select 1 from moved)",
+                "with x as materialized (select s.id from small s join big b on b.id = s.id where b.kind = 3) select count(*) from x",
+            ] {
+                #expect(try await count(sql) == 1, "\(sql)")
+                // And the server does read the table then.
+                let ran = try await writer.run("begin; explain (analyze, costs off, timing off) \(sql); rollback", rowLimit: 200)
+                let lines = ran.flatMap(\.rows).compactMap { $0.first ?? nil }
+                let scan = try #require(lines.first { $0.contains("Seq Scan on big") }, "\(sql)")
+                #expect(!scan.contains("never executed"), "\(sql)")
+            }
+            for sql in [
+                "\(x), y as materialized (select * from x where id > 5) select * from y limit 1",
+                "\(x) select * from (select * from x limit 1) a, (select * from x limit 2) b",
+                // The name is another query's where it is read to its end.
+                "\(x) select (select id from x limit 1), (with x as materialized (select * from small) select count(*) from x)",
+                // The join's hash or the sort would take all of it, but never starts.
+                "with x as materialized (\(hashed)) select id from small union all select id from x limit 1",
+                "with x as materialized (select id from small union all \(hashed)) select * from x limit 1",
+                "\(x), y as materialized (select id from small union all (select id from x order by kind, id limit 5)) select * from y limit 1",
+                "with recursive r as (select id from small union all select r.id from r join big b on b.id = r.id where b.kind = 3) select * from r limit 1",
+                // What uses the subquery may never do so, as the scan of `big` is never run in most of these.
+                "\(x) select id from small where id > 0 or id = (select max(id) from x)",
+                "\(x) select id from small where id > 0 or id in (select id from x)",
+                "\(x) select id from small where id < 0 and id > (select avg(id) from x)",
+                "\(x) select (select max(id) from x) from small where id < 0",
+                "\(x) select coalesce(1, (select max(id) from x))",
+                "\(x) select (select max(id) from x) where now() < '2000-01-01'",
+                // A condition that is checked once, before anything is read.
+                "\(x) select * from x where now() < '2000-01-01'",
+                "\(x) select * from (select (select max(id) from x) m offset 0) a where now() < '2000-01-01'",
+                "with x as materialized (select * from big where kind = 3 and now() < '2000-01-01') select * from x",
+                "with gone as (delete from big where kind = 3 and now() < '2000-01-01') select 1",
+                "\(x) select id from small union all select (select max(id) from x) limit 1",
+                "\(x) select case when s.id = -1 then (select max(id) from x) end from small s",
+                "\(x) select case when s.id = -1 then (select max(x.id) from x where x.id > s.id) end from small s",
+                "\(x) select coalesce(s.id, (select max(id) from x)) from small s",
+                "with x as materialized (select id::bigint from small union all select (select count(*) from big where kind = 3)) select * from x limit 1",
+            ] { #expect(try await count(sql) == 0, "\(sql)") }
+        }
+    }
+
+    /// Version 19 numbers the second `WITH` query of a name, and its scans still have the name as it was written.
+    @Test func aWithQuerysReadersAreFoundByTheNamesOfVersion19() throws {
+        let cost = #""Startup Cost": 0, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4"#
+        func query(_ name: String, _ table: String) -> String {
+            #"{"Node Type": "Seq Scan", "Parent Relationship": "InitPlan", "Subplan Name": "CTE \#(name)", "Relation Name": "\#(table)", \#(cost), "Filter": "(\#(table).kind = 3)"}"#
+        }
+        func read(_ name: String) -> String { #"{"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "\#(name)", "Alias": "\#(name)", \#(cost)}"# }
+        func sort(_ relationship: String, _ inside: String...) -> String {
+            #"{"Node Type": "Sort", "Parent Relationship": "\#(relationship)", "Startup Cost": 100, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4, "Plans": [\#(inside.joined(separator: ", "))]}"#
+        }
+        func advised(_ plan: String) throws -> Set<String> { Set(try steps(plan).filter { $0.condition != nil }.compactMap(\.table)) }
+        // Each nested in the other's query, the inner one read to its end: it is not known which of the two that is.
+        for inner in ["x", "x_1"] {
+            let plan = sort("", query("x", "outer"), sort("Outer", query(inner, "inner"), read("x")))
+            #expect(try advised(plan) == (inner == "x" ? ["inner"] : []), "\(inner)")
+        }
+        // Beside each other, each is only seen where it is.
+        let beside = #"{"Node Type": "Append", "Startup Cost": 0, "Total Cost": 200, "Plan Rows": 200, "Plan Width": 4, "Plans": [\#(sort("Member", query("x", "first"), read("x"))), \#(sort("Member", query("x_1", "second"), read("x")))]}"#
+        #expect(try advised(beside) == ["first", "second"])
+        // Two that are named so in the statement, and one that is read before another of its name is there.
+        #expect(try advised(sort("", query("x", "one"), query("x_1", "two"), read("x"))) == ["one"])
+        // A name that has a number itself: these are an `x` and an `x_1`, with another `x` elsewhere.
+        let both = sort("", query("x", "first"), sort("Outer", query("x_1", "x"), query("x_1_1", "x_1"), read("x_1")))
+        #expect(try advised(both) == [])
+        #expect(try advised(sort("", query("x_1", "one"), read("x_1"))) == ["one"])
+        let z = sort("InitPlan", read("y")).replacingOccurrences(of: #""InitPlan""#, with: #""InitPlan", "Subplan Name": "CTE z""#)
+        #expect(try advised(sort("", query("y", "one"), sort("Outer", z, query("y", "two"), read("z")))) == ["one"])
+    }
+
+    /// Before version 17 a subquery's value is written as a parameter of the statement is, so it is not clear which one a step has.
+    @Test(arguments: [("InitPlan 2", "(InitPlan 2).col1", true), ("InitPlan 2", "((InitPlan 2).col1 + 1)", false), ("InitPlan 2 (returns $1)", "$1", false)])
+    func aSubqueryThatReadsAWithQueryRunsWhereItsValueIsAllThatIsAskedFor(name: String, output: String, isAdvised: Bool) throws {
+        let cost = #""Startup Cost": 0, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4"#
+        let all = try steps(#"""
+            {"Node Type": "Result", "Startup Cost": 200, "Total Cost": 200, "Plan Rows": 1, "Plan Width": 4, "Output": ["\#(output)"], "Plans": [
+              {"Node Type": "Seq Scan", "Parent Relationship": "InitPlan", "Subplan Name": "CTE x", "Relation Name": "big", \#(cost), "Filter": "(big.kind = 3)"},
+              {"Node Type": "Aggregate", "Strategy": "Plain", "Parent Relationship": "InitPlan", "Subplan Name": "\#(name)", "Startup Cost": 100,
+               "Total Cost": 100, "Plan Rows": 1, "Plan Width": 4, "Output": ["max(x.id)"], "Plans": [
+                {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", \#(cost)}]}]}
+            """#)
+        #expect((try #require(all.first { $0.table == "big" }).condition != nil) == isAdvised)
+    }
+
+    /// A hash takes all rows of its side before the join gives one; the other side stops with the join.
+    @Test func theHashedSideOfAJoinInAWithQueryIsReadToItsEnd() throws {
+        func scan(under side: String) throws -> QueryPlan.Step.Condition? {
+            let scan = """
+                {"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Relation Name": "big", "Startup Cost": 0, "Total Cost": 100,
+                 "Plan Rows": 100, "Plan Width": 4, "Filter": "(big.kind = 3)"}
+                """
+            let other = scan.replacingOccurrences(of: "big", with: "small").replacingOccurrences(of: #""Filter": "(small.kind = 3)""#, with: #""Alias": "s""#)
+            let (outer, hashed) = side == "hash" ? (other, scan) : (scan, other)
+            let all = try steps("""
+                {"Node Type": "Limit", "Startup Cost": 210, "Total Cost": 211, "Plan Rows": 1, "Plan Width": 4, "Plans": [
+                  {"Node Type": "Hash Join", "Parent Relationship": "InitPlan", "Subplan Name": "CTE x", "Startup Cost": 100, "Total Cost": 210,
+                   "Plan Rows": 100, "Plan Width": 4, "Plans": [\(outer),
+                    {"Node Type": "Hash", "Parent Relationship": "Inner", "Startup Cost": 100, "Total Cost": 100, "Plan Rows": 100, "Plan Width": 4,
+                     "Plans": [\(hashed)]}]},
+                  {"Node Type": "CTE Scan", "Parent Relationship": "Outer", "CTE Name": "x", "Alias": "x", "Startup Cost": 0, "Total Cost": 100,
+                   "Plan Rows": 100, "Plan Width": 4}]}
+                """)
+            return try #require(all.first { $0.table == "big" }).condition
+        }
+        #expect(try scan(under: "hash") != nil)
+        #expect(try scan(under: "join") == nil)
+    }
+
     @Test func anIndexIsOnlyForValuesThatFit() async throws {
         try await looking(in: "plan_fits", ofDatabase: "plan_fits", """
             create table big (id int, doc jsonb, body text, name text, code varchar(20), wide varchar(2000));

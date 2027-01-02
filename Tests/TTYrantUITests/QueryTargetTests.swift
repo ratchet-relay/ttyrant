@@ -242,7 +242,9 @@ private struct FakeServer: DatabaseDriver {
     }
 
     private func pane(_ settings: [String: String]) -> QueryPane {
-        QueryPane(settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: Appearance(), connections: store)
+        var appearance = Appearance()
+        appearance.databaseAdvisesOnPlans = true
+        return QueryPane(settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: appearance, connections: store)
     }
 
     /// A macro's query starts where its connection lands, and its menus are read from the server.
@@ -1010,6 +1012,23 @@ private struct FakeServer: DatabaseDriver {
         log.isHeld = false
         await pane.advising?.value
         #expect(hasAdvice())
+        // Turned off in Settings, what is being worked out stops, and the next plan has none.
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        let unwanted = pane.advising
+        pane.apply(Appearance())
+        await unwanted?.value
+        #expect(unwanted != nil && log.lines.contains("stopped") && !hasAdvice())
+        log.isHeld = false
+        pane.explain()
+        await settle(pane)
+        await pane.advising?.value
+        #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
+        #expect(log.stillOpen == 1)
+        var advises = Appearance()
+        advises.databaseAdvisesOnPlans = true
+        pane.apply(advises)
         // Closing the tab stops it, and the plan is left as it is.
         log.isHeld = true
         pane.explain()
@@ -1022,18 +1041,56 @@ private struct FakeServer: DatabaseDriver {
     }
 
     /// A database is dropped once what that gives is done, and nothing may be connected to it then.
-    @Test func lettingGoClosesTheConnectionForAdviceToo() async {
+    @Test func lettingGoClosesTheConnectionForAdviceToo() async throws {
         let pane = pane(["connection": "t"])
         (pane.keyView as? NSTextView)?.string = "advised"
         log.isHeld = true
         pane.explain()
         await settle(pane)
         #expect(log.stillOpen == 2)
-        await pane.letGoOfConnection()?.value
-        #expect(log.stillOpen == 0)
+        try await store.dropDatabase("t", named: "app")
+        await wait { log.stillOpen == 0 }
+        let stopped = try #require(log.lines.firstIndex(of: "stopped")), dropped = try #require(log.lines.firstIndex { $0.lowercased().hasPrefix("drop") })
+        #expect(stopped < dropped)
         // A driver waits for the server there, which would hold up the app.
         #expect(log.lines.contains("stopped") && !log.lines.contains("stopped on main"))
         #expect(pane.planPane.graphView.graph.nodes.count == 1)
+        log.isHeld = false
+        pane.terminate()
+    }
+
+    /// The plan still shows then, and its advice has a connection of its own.
+    @Test(arguments: [false, true]) func adviceGoesOnWhenTheTabMoves(toAnotherConnection: Bool) async throws {
+        let pane = pane(["connection": "t"])
+        (pane.keyView as? NSTextView)?.string = "advised"
+        func hasAdvice() -> Bool { pane.planPane.graphView.graph.nodes.contains { $0.advice != nil } }
+        func move() async {
+            if toAnotherConnection { pane.choose(connection: "f") } else { pane.choose(database: "other") }
+            await wait { toAnotherConnection ? pane.savedConnectionID == "f" : pane.database == "other" }
+            await settle(pane)
+        }
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        await move()
+        // What happens to where it is now does not matter to it.
+        if toAnotherConnection { store.disconnect("f") } else { store.closeDatabase("t", "other") }
+        log.isHeld = false
+        await pane.advising?.value
+        #expect(hasAdvice() && !log.lines.contains("stopped"))
+
+        // Dropping the first database stops it, and waits for that.
+        pane.choose(connection: "t")
+        await settle(pane)
+        pane.choose(database: "app")
+        await settle(pane)
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        await move()
+        try await store.dropDatabase("t", named: "app")
+        let stopped = try #require(log.lines.firstIndex(of: "stopped")), dropped = try #require(log.lines.firstIndex { $0.lowercased().hasPrefix("drop") })
+        #expect(stopped < dropped && !hasAdvice())
         log.isHeld = false
         pane.terminate()
     }

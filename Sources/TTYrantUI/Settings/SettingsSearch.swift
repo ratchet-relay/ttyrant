@@ -97,6 +97,7 @@ enum SettingsIndex {
         named(.databases, "Query Editor", [
             "Autocomplete as you type", "Suggest database objects", "Show parameter hints", "Largest file to open",
         ]),
+        named(.databases, "Query Plans", ["Show advice on query plans (Experimental)"]),
         named(.databases, "Connections Panel", ["Open the connection's own database", "List system schemas"]),
         named(.codeEditor, "SQL", ["Indent with", "Width"]),
         named(.codeEditor, "Bash", ["Indent with", "Width"]),
