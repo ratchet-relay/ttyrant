@@ -179,7 +179,17 @@ private struct FakeServer: DatabaseDriver {
         func setSchemas(_ names: [String]) async throws { path = names }
         func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
             log.add("plan \(sql) @ \(now).\(path.joined(separator: ","))")
+            if sql == "advised" {
+                return QueryPlan(steps: [.init(.scan, name: "Scan", table: "orders", ownCost: 1, condition: .init(column: "a", rowsKept: 1))])
+            }
             return QueryPlan(steps: [.init(.scan, name: "Scan")])
+        }
+        func statistics(of table: CatalogObject) async throws -> TableStatistics {
+            while log.isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            return TableStatistics(rowCount: 1_000_000)
+        }
+        func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? {
+            .init(sql: "create index")
         }
         func setSchema(_ name: String) async throws {
             if name == "denied" { throw DatabaseError(kind: .query, message: "not \(name)", hint: "ask") }
@@ -976,6 +986,28 @@ private struct FakeServer: DatabaseDriver {
         pane.letGoOfConnection()
         #expect(!store.isLive("t") && !pane.status.isConnected)
         pane.terminate()
+    }
+
+    @Test func aPlanShowsBeforeItsAdvice() async {
+        let pane = pane(["connection": "t"])
+        (pane.keyView as? NSTextView)?.string = "advised"
+        func hasAdvice() -> Bool { pane.planPane.graphView.graph.nodes.contains { $0.advice != nil } }
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
+        log.isHeld = false
+        await pane.advising?.value
+        #expect(hasAdvice())
+        // Closing the tab stops it, and the plan is left as it is.
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        let advising = pane.advising
+        pane.terminate()
+        await advising?.value
+        #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
+        log.isHeld = false
     }
 
     /// The tab can be pointed elsewhere while its plan still shows.

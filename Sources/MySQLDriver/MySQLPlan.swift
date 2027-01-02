@@ -206,8 +206,9 @@ extension MySQLConnection {
         // What the server made of the statement comes as a note on its plan.
         let notes = (try? runBlocking("SHOW WARNINGS", rowLimit: .max).first?.rows) ?? []
         let rewritten = notes.first { $0.count > 2 && $0[1] == "1003" }?[2]
-        let steps = try MySQLPlan.steps(
-            fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect), selects: rewritten.map(MySQLSelects.init))
+        let names = MySQLTableNames(in: statement.text, dialect: dialect)
+        let steps = MySQLPlan.leavingOutStopped(
+            try MySQLPlan.steps(fromJSON: text ?? "", names: names, selects: rewritten.map(MySQLSelects.init)), stop: names.stop)
         return QueryPlan(steps: steps, dependsOnValues: !values.isEmpty)
     }
 }
@@ -278,6 +279,22 @@ enum MySQLPlan {
         var names = names
         names.keepOwnNames(in: tableNames(in: .object(block)))
         return Reader(names: names, selects: selects).parts(of: "query_block", .object(block), Reader.Around()).all
+    }
+
+    /// The steps without the conditions of those that may not read all of
+    /// their table, which a plan does not show. Under a limit, a sort and a
+    /// temporary table are made of all the rows, and what else there is stops with it.
+    static func leavingOutStopped(_ steps: [QueryPlan.Step], stop: MySQLTableNames.Stop) -> [QueryPlan.Step] {
+        func checked(_ step: QueryPlan.Step, _ isReadWhole: Bool) -> QueryPlan.Step {
+            var step = step
+            if stop == .atAMatch || (stop == .atALimit && !isReadWhole) { step.condition = nil }
+            let takesAll = step.details.contains { ["using filesort", "using temporary table"].contains($0.label) && $0.value == "yes" }
+            // What is in a table's step is another query.
+            let passesOn = [.join, .sort, .aggregate].contains(step.role)
+            step.steps = step.steps.map { checked($0, passesOn && (takesAll || isReadWhole)) }
+            return step
+        }
+        return steps.map { checked($0, false) }
     }
 
     /// The column in "(`shop`.`o`.`id` = 5)", or in two such with `and` between them.
@@ -636,6 +653,10 @@ struct MySQLTableNames {
     /// as for one that a view reads.
     func table(_ name: String) -> Table { (tables[name.lowercased()] ?? nil) ?? Table(name: name) }
 
+    /// What may end the reading of a table early.
+    enum Stop { case never, atALimit, atAMatch }
+    private(set) var stop = Stop.never
+
     /// Names of tables that the query has an index hint for.
     private var hinted: Set<String> = []
     /// Whether a comment holds hints, or SQL that only some versions read.
@@ -675,6 +696,19 @@ struct MySQLTableNames {
 
     init(in sql: String, dialect: SQLDialect = .mysql) {
         let pieces = Self.pieces(of: sql, dialect)
+        for (place, piece) in pieces.enumerated() {
+            guard case .word(let word) = piece else { continue }
+            var opensQuery = false
+            if place + 2 < pieces.count, pieces[place + 1] == .sign(0x28), case .word(let next) = pieces[place + 2] {
+                opensQuery = ["select", "with", "table", "values"].contains(next.lowercased())
+            }
+            switch word.lowercased() {
+            case "exists": stop = .atAMatch
+            case "in", "any", "some", "all": if opensQuery { stop = .atAMatch }
+            case "limit": if stop == .never { stop = .atALimit }
+            default: break
+            }
+        }
         hasHintComments = sql.contains("/*+") || sql.contains("/*!")
         var places: [Place] = [.other]
         /// The `WITH` query that each pair of parentheses is in.

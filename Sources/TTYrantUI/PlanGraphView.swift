@@ -71,6 +71,13 @@ final class PlanGraphView: NSView {
         changed()
     }
 
+    /// Nothing moves: the tags are on steps that are there.
+    func add(_ advice: [Int: PlanAdvice]) {
+        graph.add(advice)
+        needsDisplay = true
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
     private func changed() {
         setFrameSize(graph.size)
         needsDisplay = true

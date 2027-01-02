@@ -55,6 +55,11 @@ struct PlanGraph {
         place()
     }
 
+    /// Advice that came after the plan.
+    mutating func add(_ advice: [Int: PlanAdvice]) {
+        for (id, advice) in advice where nodes.indices.contains(id) { nodes[id].advice = advice }
+    }
+
     private mutating func add(_ step: QueryPlan.Step, parent: Int?, depth: Int) {
         let id = nodes.count
         nodes.append(Node(id: id, step: step, parent: parent, depth: depth))

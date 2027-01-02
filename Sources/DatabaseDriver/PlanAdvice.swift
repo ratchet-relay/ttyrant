@@ -86,11 +86,13 @@ extension DatabaseConnection {
     /// advice is worse than none. Only on a connection held to looking.
     public func advice(on plan: QueryPlan) async -> [Int: PlanAdvice] {
         var advice: [Int: PlanAdvice] = [:]
+        // A plan can read one table several times.
+        var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
         for (place, step, condition) in PlanAdvice.candidates(in: plan) {
             guard !Task.isCancelled, let name = step.table else { break }
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
-            guard let rows = try? await statistics(of: table).rowCount,
-                let indexes = try? await describe(table).indexes,
+            if tables[table] == nil { tables[table] = .some(await largeTable(table)) }
+            guard let (rows, indexes) = tables[table] ?? nil,
                 PlanAdvice.lacksIndex(condition, rows: rows, indexes: indexes),
                 let index = try? await indexStatement(for: condition, on: table),
                 PlanAdvice.keepsFew(condition, rows: rows, isGuess: index.isGuess)
@@ -101,5 +103,13 @@ extension DatabaseConnection {
                 sql: index.sql)
         }
         return advice
+    }
+
+    /// A table's rows and indexes, or nil for one too small to need an index. That is asked first, as it takes the least.
+    private func largeTable(_ table: CatalogObject) async -> (rows: Int, indexes: [TableDescription.Index])? {
+        guard let rows = try? await statistics(of: table).rowCount, rows >= PlanAdvice.leastRows,
+            let indexes = try? await describe(table).indexes
+        else { return nil }
+        return (rows, indexes)
     }
 }

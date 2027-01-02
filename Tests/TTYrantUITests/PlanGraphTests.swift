@@ -175,6 +175,21 @@ import Testing
         }
     }
 
+    @Test func adviceThatComesLaterMovesNothing() {
+        let pane = pane()
+        pane.graphView.toggle(3)
+        pane.go(to: 2)
+        pane.layoutSubtreeIfNeeded()
+        let frames = pane.graphView.graph.frames
+        pane.add([2: PlanAdvice(reason: "Why.", sql: "create index")])
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.graphView.graph.frames == frames && pane.graphView.selected == 2 && pane.graphView.graph.folded == [3])
+        #expect(pane.detailText.string.hasPrefix("Advice\nWhy.") && !pane.copyButton.isHidden)
+        #expect(pane.outline.lines[0].lines[0].lines[1].lines.map(\.content) == [
+            .detail(.init("Advice", "Why. create index")), .detail(.init("Filter", "(total > 100)")),
+        ])
+    }
+
     /// A part of the tag is above the step's box.
     @Test func aClickAnywhereOnTheAdviceTagPicksItsStep() throws {
         let pane = pane(), window = window(pane), view = pane.graphView

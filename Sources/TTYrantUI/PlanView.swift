@@ -11,7 +11,7 @@ final class PlanLine {
 
     let content: Content
     /// A step's details first, then the steps it takes its rows from.
-    let lines: [PlanLine]
+    fileprivate(set) var lines: [PlanLine]
     /// What a step costs by itself as a part of its plan, 0 to 1; nil where
     /// the server gives no cost.
     let share: Double?
@@ -31,7 +31,7 @@ final class PlanLine {
     private static func line(_ node: PlanGraph.Node, in graph: PlanGraph) -> PlanLine {
         PlanLine(
             .step(node.step),
-            lines: [PlanText.advice(node)].compactMap { $0 }.map { PlanLine(.detail($0)) }
+            lines: (node.advice.map { [PlanLine(.detail(PlanText.advice($0)))] } ?? [])
                 + node.step.details.map { PlanLine(.detail($0)) } + node.children.map { line(graph.nodes[$0], in: graph) },
             share: node.share)
     }
@@ -83,8 +83,8 @@ enum PlanText {
     }
 
     /// What the tree says of a step that there is advice on.
-    static func advice(_ node: PlanGraph.Node) -> QueryPlan.Step.Detail? {
-        node.advice.map { .init("Advice", "\($0.reason) \($0.sql)") }
+    static func advice(_ advice: PlanAdvice) -> QueryPlan.Step.Detail {
+        .init("Advice", "\(advice.reason) \(advice.sql)")
     }
 
     /// A step as VoiceOver says it.
@@ -243,6 +243,28 @@ final class PlanOutline: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
 
     /// Shows a plan with every step open, or nothing for nil.
     func show(_ plan: QueryPlan?, advice: [Int: PlanAdvice] = [:]) { show(plan.map { PlanLine.lines(of: $0, advice: advice) } ?? []) }
+
+    /// Advice that came after the plan, each first under its step. What is picked and folded stays so.
+    func add(_ advice: [Int: PlanAdvice]) {
+        var place = 0
+        func go(through lines: [PlanLine]) {
+            for line in lines {
+                guard case .step = line.content else { continue }
+                let found = advice[place].map(PlanText.advice), wasEmpty = line.lines.isEmpty
+                place += 1
+                go(through: line.lines)
+                guard let found else { continue }
+                line.lines.insert(PlanLine(.detail(found)), at: 0)
+                if wasEmpty {
+                    outline.reloadItem(line)
+                    outline.expandItem(line)
+                } else {
+                    outline.insertItems(at: [0], inParent: line)
+                }
+            }
+        }
+        go(through: lines)
+    }
 
     private func show(_ lines: [PlanLine]) {
         self.lines = lines

@@ -3003,6 +3003,57 @@ struct PostgresPlanTests {
         #expect(try kept(workers: 2, isParallel: false) == 3870)
     }
 
+    @Test func onlyNumbersAndDatesHaveNoCollation() {
+        for filter in ["(o.a = 5)", "((o.at >= '2026-01-01 00:00:00-06'::timestamp with time zone) AND (o.at < '2026-02-01'::date))"] {
+            #expect(PostgresPlan.comparesNoText(filter), "\(filter)")
+        }
+        for filter in ["((o.a)::text = 'x'::text)", "(o.a = 'x'::bpchar)", "(o.a = $1)", "((o.a > 'a'::text) AND (o.a < 'b'::text))"] {
+            #expect(!PostgresPlan.comparesNoText(filter), "\(filter)")
+        }
+        #expect(PostgresPlan.names(in: #"select Big."Na""me", 'orders' from Shop.Big -- users"#) == ["select", "big", "Na\"me", "from", "shop"])
+    }
+
+    @Test func aScanThatStopsEarlyGetsNoAdvice() async throws {
+        try await looking(in: "plan_stops", ofDatabase: "plan_stops", """
+            create table big (id int, kind int); create table small (id int);
+            insert into big select n, n % 25 from generate_series(1, 100000) n;
+            insert into small select generate_series(1, 10);
+            analyze big; analyze small;
+            """) { (_, looker) async throws in
+            func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
+            #expect(try await count("select * from big where kind = 3") == 1)
+            #expect(try await count("select * from big where kind = 3 order by id limit 10") == 1)
+            #expect(try await count("select count(*) from big where kind = 3 limit 10") == 1)
+            for sql in [
+                "select * from big where kind = 3 limit 10", "select * from small where exists (select 1 from big where kind = 3)",
+                "select * from small s where exists (select 1 from big b where b.kind = 3 and b.id > s.id)",
+            ] { #expect(try await count(sql) == 0, "\(sql)") }
+        }
+    }
+
+    @Test func anIndexIsOnlyForValuesThatFit() async throws {
+        try await looking(in: "plan_fits", ofDatabase: "plan_fits", """
+            create table big (id int, doc jsonb, body text, name text, code varchar(20), wide varchar(2000));
+            insert into big select n, '{}', repeat(md5(n::text), 10), 'n' || n, 'c' || n, 'w' || n from generate_series(1, 20000) n;
+            analyze big;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> PlanAdvice? {
+                await looker.advice(on: try await looker.plan("select * from big where \(sql)", values: [])).values.first
+            }
+            #expect(try await advice("doc = '{\"a\": 1}'") == nil)
+            #expect(try await advice("body = 'x'") == nil)
+            #expect(try await advice("code = 'c7'")?.reason.contains("2,700") == false)
+            #expect(try await advice("wide = 'w7'")?.reason.contains("2,700") == true)
+            let name = try #require(try await advice("name = 'n7'"))
+            #expect(name.reason.contains("2,700"))
+            // As the note says.
+            _ = try await writer.run(name.sql, rowLimit: 1)
+            await #expect(throws: DatabaseError.self) {
+                try await writer.run("insert into big (name) select string_agg(md5(n::text), '') from generate_series(1, 1000) n", rowLimit: 1)
+            }
+        }
+    }
+
     @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
         try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
             create table big (id int, low int);
@@ -3045,10 +3096,13 @@ struct PostgresPlanTests {
             #expect(try await advice(#"select * from "Big" where customer >= $1 and customer < $2"#).isEmpty)
             #expect(try await advice(#"select * from "Big" where name = 'n7' collate "C""#).isEmpty)
             // The plan does not show a collation that is on the column.
-            _ = try await writer.run(#"create view renamed as select id, name collate "C" as name from "Big""#, rowLimit: 1)
-            for sql in [#"select * from "Big" where name collate "C" = 'n7'"#, "select * from renamed where name = 'n7'"] {
-                #expect(try await advice(sql).isEmpty, "\(sql)")
-            }
+            _ = try await writer.run(#"create view "Big_view" as select id, customer, name collate "C" as name from "Big""#, rowLimit: 1)
+            for sql in [
+                #"select * from "Big" where name collate "C" = 'n7'"#, #"select * from "Big_view" where name = 'n7'"#,
+                #"select * from "Big_view" v where name = 'n7' and exists (select 1 from "Big")"#,
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // A number has none.
+            #expect(try await advice(#"select * from "Big_view" where customer = 7"#).count == 1)
             _ = try await writer.run(#"alter table "Big" add fresh int default 1"#, rowLimit: 1)
             #expect(try await advice(#"select * from "Big" where fresh = 1"#).isEmpty)
             // What it says works, and then there is nothing left to say.

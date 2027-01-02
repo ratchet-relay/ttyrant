@@ -2541,6 +2541,14 @@ struct MySQLPlanTests {
             for sql in ["name = 7", "note = 'x'", "customer > 7", "id = 7", "customer + 0 = 7"] {
                 #expect(try await advice("select * from big where \(sql)").isEmpty, "\(sql)")
             }
+            // Under a limit it stops early, but not where all the rows are sorted first.
+            #expect(try await advice("select * from big where customer = 7 order by name limit 10").count == 1)
+            #expect(try await advice("select tenth, count(*) from big where customer = 7 group by tenth limit 10").count == 1)
+            for sql in [
+                "select * from big where customer = 7 limit 10", "select * from big where customer = 7 order by id limit 10",
+                "select * from digits where exists (select 1 from big where customer = 7)",
+                "select * from digits where d in (select tenth from big where customer = 7)",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
             // Three guesses of a third make few rows of any table.
             #expect(try await advice("select * from big where customer > 7 and customer < 90 and customer >= 8").isEmpty)
             // A hint leaves a new index out.

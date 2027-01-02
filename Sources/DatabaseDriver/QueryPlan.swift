@@ -46,7 +46,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
-        /// What a step that reads a table tests each row for, where that is
+        /// What a step that reads a table to its end tests each row for, where that is
         /// one column compared with fixed values and nothing else. It holds no such value.
         public struct Condition: Codable, Equatable, Sendable {
             /// What the column is compared as.

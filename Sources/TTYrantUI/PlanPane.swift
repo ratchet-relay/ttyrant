@@ -148,6 +148,15 @@ final class PlanPane: NSView {
         needsLayout = true
     }
 
+    /// Advice that came after the plan that shows, which is left as it is otherwise.
+    func add(_ advice: [Int: PlanAdvice]) {
+        guard !advice.isEmpty else { return }
+        graphView.add(advice)
+        outline.add(advice)
+        guard let picked = graphView.selected, advice[picked] != nil, !detailScroll.isHidden else { return }
+        describe(picked)
+    }
+
     // MARK: Graph or tree
 
     @objc private func modeChosen() {

@@ -258,6 +258,8 @@ final class QueryPane: NSObject, Pane {
     let messages = MessageText()
     /// A plan is being made: Cancel stops its task, not the tab's session.
     private var isPlanning = false
+    /// Works out the advice on the plan that shows.
+    private(set) var advising: Task<Void, Never>?
     private var resultsTable: StackedView?
     let resultPicker = NSPopUpButton()
     let footer = StatusText()
@@ -552,6 +554,7 @@ final class QueryPane: NSObject, Pane {
     func terminate() {
         if isReading { stopReading(isClosing: true) }
         running?.cancel()
+        advising?.cancel()
         readingView?.cancel()
         readingNames?.task.cancel()
         checkingPlace?.cancel()
@@ -815,21 +818,25 @@ final class QueryPane: NSObject, Pane {
             try Task.checkCancellation()
             let opened = try await driver.open(try await connectionSettings(driver, target))
             let plan: QueryPlan
-            let advice: [Int: PlanAdvice]
             do {
                 try await opened.restrict(to: ReadLimits())
                 if driver.hasSchemas, !schemas.isEmpty { try await opened.setSchemas(schemas) }
                 plan = try await opened.plan(sql, values: [])
-                advice = await opened.advice(on: plan)
+                try Task.checkCancellation()
             } catch {
                 await opened.close()
                 throw error
             }
-            await opened.close()
-            try Task.checkCancellation()
             waiting = nil
-            show(plan, advice)
+            show(plan)
             settingsOfPlan = place
+            // Apart from the plan, which shows at once and stays if this is stopped.
+            advising = Task { [weak self] in
+                let advice = await opened.advice(on: plan)
+                await opened.close()
+                guard !Task.isCancelled else { return }
+                self?.planPane.add(advice)
+            }
             // Asked after, and not for long: a session that is gone does not answer.
             if let unseen = await reasonToStayOpen(within: .seconds(2)), !Task.isCancelled {
                 note(plan, unseen: unseen)
@@ -872,10 +879,10 @@ final class QueryPane: NSObject, Pane {
         return last
     }
 
-    private func show(_ plan: QueryPlan, _ advice: [Int: PlanAdvice]) {
+    private func show(_ plan: QueryPlan) {
         results = []
         rowStates = [:]
-        showPlan(plan, advice)
+        showPlan(plan)
         note(plan, unseen: nil)
         showPickedRows()
     }
@@ -889,8 +896,10 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// Puts a plan in the grid's place, or the results back for nil.
-    private func showPlan(_ plan: QueryPlan?, _ advice: [Int: PlanAdvice] = [:]) {
-        planPane.show(plan, advice: advice)
+    private func showPlan(_ plan: QueryPlan?) {
+        advising?.cancel()
+        advising = nil
+        planPane.show(plan)
         settingsOfPlan = nil
         hasPlan = plan != nil
         placeResults()
