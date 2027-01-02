@@ -3342,6 +3342,7 @@ struct PostgresPlanTests {
         }
     }
 
+
     @Test func anExpressionOnOneColumnIsUnderstood() {
         func wrapped(_ filter: String) -> String? { PostgresPlan.wrappedColumn(in: filter).map { "\($0.name) \($0.wrapper)" } }
         #expect(wrapped("(lower((o.name)::text) = 'x'::text)") == "name lower")
@@ -3360,7 +3361,7 @@ struct PostgresPlanTests {
         #expect(types("5.0", as: "numeric") == ["int2", "int4", "int8"] && types("'3000000000'::double precision", as: "double precision") == ["int8"])
         #expect(types("'0a000000-0000-0000-0000-000000000005'::text") == ["uuid", "bpchar"] && types("'0A000000-0000-0000-0000-000000000005'::text") == ["bpchar"])
         for other in [
-            "((COALESCE(o.code, ''::bpchar))::text = 'x'::text)", "(COALESCE(o.price, 'NaN'::numeric) = 'NaN'::numeric)", "((o.n)::numeric = 5.5)", "((o.n)::numeric = $1)", "(COALESCE(o.n, 0) = 0)", "(COALESCE(o.name, 'X'::text) = 'x'::text)", "(COALESCE(o.n, 0) = $1)",
+            "((o.at)::date = 'infinity'::date)", "(date(o.at) = '-infinity'::date)", "((COALESCE(o.code, ''::bpchar))::text = 'x'::text)", "(COALESCE(o.price, 'NaN'::numeric) = 'NaN'::numeric)", "((o.n)::numeric = 5.5)", "((o.n)::numeric = $1)", "(COALESCE(o.n, 0) = 0)", "(COALESCE(o.name, 'X'::text) = 'x'::text)", "(COALESCE(o.n, 0) = $1)",
             "(COALESCE(o.a, o.b) = 5)", "(lower(o.name) = o.other)", "(lower(o.name) <> 'x'::text)", "(lower(o.name) ~~ 'x%'::text)",
             "((lower(o.name) = 'x'::text) AND (o.n = 5))", "((lower(o.name) = 'x'::text) OR (lower(o.name) = 'y'::text))", "(lower((o.a || o.b)) = 'x'::text)",
             "(btrim(o.name, 'x'::text) = 'y'::text)", "(length(o.name) = 5)", "((o.n + 1) = 5)", "((o.price)::integer = 5)", "(my.lower(o.name) = 'x'::text)",

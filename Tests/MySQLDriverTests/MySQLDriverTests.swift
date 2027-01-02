@@ -2636,6 +2636,7 @@ struct MySQLPlanTests {
         }
     }
 
+
     @Test func anExpressionOnOneColumnIsUnderstood() {
         func wrapped(_ condition: String) -> String? { MySQLPlan.wrappedColumn(in: condition).map { "\($0.name) \($0.wrapper)" } }
         #expect(wrapped("(lower(`t`.`o`.`na``me`) = 'it\\'s')") == "na`me lower" && wrapped("(upper(`o`.`name`) = 'X')") == "name upper")
@@ -2643,7 +2644,7 @@ struct MySQLPlanTests {
         #expect(wrapped("(cast(`o`.`n` as char charset utf8mb4) = '5')") == "n cast")
         #expect(wrapped("(coalesce(`o`.`name`,'') = 'x')") == "name fallback" && wrapped("(ifnull(`o`.`n`,0) = 5)") == "n fallback")
         for other in [
-            "(lower(`o`.`name`) = 5)", "(trim(`o`.`name`) = 5)", "(cast(`o`.`n` as char charset utf8mb4) = 'x')", "(ifnull(`o`.`n`,0) = 0)", "(coalesce(`o`.`name`,'X') = 'x')", "(coalesce(`o`.`a`,`o`.`b`) = 5)", "(lower(`o`.`name`) = `o`.`other`)",
+            "(cast(`o`.`at` as date) = '2026-01-01 05:00:00')", "(cast(`o`.`at` as date) = 'x')", "(lower(`o`.`name`) = 5)", "(trim(`o`.`name`) = 5)", "(cast(`o`.`n` as char charset utf8mb4) = 'x')", "(ifnull(`o`.`n`,0) = 0)", "(coalesce(`o`.`name`,'X') = 'x')", "(coalesce(`o`.`a`,`o`.`b`) = 5)", "(lower(`o`.`name`) = `o`.`other`)",
             "(lower(`o`.`name`) <> 'x')", "(lower(`o`.`name`,'x') = 'y')", "(cast(`o`.`name` as char charset binary) = 'x')", "(year(`o`.`at`) = 2026)",
             "((lower(`o`.`name`) = 'x') and (`o`.`n` = 5))", "(lower(trim(`o`.`name`)) = 'x')", "(lower(`o`.`name`) = <cache>(upper('x')))",
         ] { #expect(wrapped(other) == nil, "\(other)") }

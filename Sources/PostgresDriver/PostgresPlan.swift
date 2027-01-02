@@ -588,6 +588,8 @@ enum PostgresPlan {
         guard let match = filter.wholeMatch(of: sides) else { return nil }
         var left = match.left
         let value = match.value
+        // `infinity` has no day after it.
+        let isDay = value.hasPrefix("$") || value.hasPrefix("'") && value.dropFirst().first?.isNumber == true
         /// The name in `o.name`, or in `(o.name)::text`.
         func name(_ text: Substring) -> String? {
             let column = #/(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?(?:"(?<quoted>(?:[^"]|"")+)"|(?<plain>[\p{L}_][\p{L}\p{N}_$]*))/#
@@ -597,10 +599,11 @@ enum PostgresPlan {
         }
         if let call = left.wholeMatch(of: /(lower|upper|btrim|date)\(([^,]+)\)/) {
             let wrapper: QueryPlan.Step.Condition.Wrapper = switch call.output.1 { case "lower": .lower case "upper": .upper case "btrim": .trim default: .day }
+            guard wrapper != .day || isDay else { return nil }
             return name(call.output.2).map { ($0, .itself, wrapper) }
         }
         if let call = left.wholeMatch(of: /TRIM\(BOTH FROM (.+)\)/) { return name(call.output.1).map { ($0, .itself, .trim) } }
-        if let cast = left.wholeMatch(of: /\((.+)\)::date/) { return name(cast.output.1).map { ($0, .itself, .day) } }
+        if isDay, let cast = left.wholeMatch(of: /\((.+)\)::date/) { return name(cast.output.1).map { ($0, .itself, .day) } }
         // A whole number, as what has a fraction is no value of the column.
         if let cast = left.wholeMatch(of: /\((.+)\)::(?:numeric|double precision)/), value.wholeMatch(of: /'?-?[0-9]+(?:\.0*)?(?:'::.+)?/) != nil {
             return name(cast.output.1).map { ($0, .itself, .cast) }

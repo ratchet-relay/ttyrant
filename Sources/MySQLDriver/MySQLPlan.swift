@@ -427,7 +427,8 @@ enum MySQLPlan {
         case ("lower", nil) where isText: wrapper = .lower
         case ("upper", nil) where isText: wrapper = .upper
         case ("trim", nil) where isText: wrapper = .trim
-        case ("cast", " as date") where isText: wrapper = .day
+        // No day is the same as a time of day.
+        case ("cast", " as date") where match.value.wholeMatch(of: /(?:DATE)?'[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}'/) != nil: wrapper = .day
         // A text that is no number would be 0 for the column itself.
         case ("cast", let rest?) where rest.hasPrefix(" as char") && !rest.hasSuffix(" binary") && match.value.wholeMatch(of: /'?(?:0|-?[1-9][0-9]*)'?/) != nil:
             wrapper = .cast
