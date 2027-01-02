@@ -351,6 +351,78 @@ extension PostgresConnection {
         }
     }
 
+    /// Those without a row in `pg_stats`, whether or not the server has
+    /// counted their rows, as `VACUUM` does. That view leaves out what
+    /// this user may not read, and a table that had no rows when it was
+    /// analyzed has none there either: neither is known to lack them. Nor
+    /// is an empty one that others inherit from: the planner takes it to be empty.
+    /// A foreign table is left out, as its server can have the estimates.
+    /// `ANALYZE` of a partitioned table is for its partitions too.
+    func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] {
+        let tables = Array(tables)
+        guard !tables.isEmpty else { return [:] }
+        return try await reading {
+            try self.checkIsRestricted()
+            let found = try self.withFullNames(find: {}) { try self.rows(Self.tablesWithoutStatistics(tables, serverVersion: self.serverVersion)) }
+            return found.reduce(into: [:]) { missing, row in
+                guard row.count == 5, let place = row[0].flatMap(Int.init), let schema = row[2], let name = row[3], let rows = row[1].flatMap(Int.init) else { return }
+                let identifier = { SQLDialect.postgres.identifier($0) }
+                let unique = row[4].flatMap { try? JSONDecoder().decode([String: Set<String>].self, from: Data($0.utf8)) }
+                missing[tables[place]] = .init(
+                    rows: rows, sql: "ANALYZE \(identifier(schema)).\(identifier(name));", uniqueIndexes: unique ?? [:])
+            }
+        }
+    }
+
+    /// Each by its place, with its rows, what to analyze, and the columns of its unique indexes. The rows are
+    /// those that fit in its file, as the planner has it: 28 bytes for each
+    /// row, and 32 for a value without a fixed length.
+    /// `pg_stats` is read once: joined to, the server may read all of it again for each table.
+    private static func tablesWithoutStatistics(_ tables: [CatalogObject], serverVersion: Int32) -> String {
+        // Older versions do that with every `with`, and have no word for it.
+        let materialized = serverVersion >= 120000 ? "materialized" : ""
+        let keyCount = serverVersion >= 110000 ? "i.indnkeyatts" : "i.indnatts"
+        let names = tables.enumerated().map { place, table in
+            "(\(place), \(table.schema.map(literal) ?? "null")::name, \(literal(table.name))::name)"
+        }
+        return """
+            with recursive known as \(materialized) (
+                select distinct s.schemaname, s.tablename from pg_stats s
+                where s.tablename in (\(Set(tables.map(\.name)).map(literal).joined(separator: ", ")))
+            ), found as (
+                select v.place, c.oid
+                from (values \(names.joined(separator: ", "))) v (place, schema, name)
+                    join pg_namespace n on n.nspname = v.schema
+                    join pg_class c on c.relnamespace = n.oid and c.relname = v.name
+                where c.relkind in ('r', 'm') and n.nspname not in ('pg_catalog', 'information_schema')
+                  and not (c.reltuples = 0 and (c.relpages > 0 or pg_relation_size(c.oid) = 0)) and not row_security_active(c.oid)
+                  and not (c.relhassubclass and pg_relation_size(c.oid) = 0)
+                  and exists (select 1 from pg_attribute a
+                              where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                                and coalesce(a.attstattarget, -1) <> 0 and has_column_privilege(c.oid, a.attnum, 'select'))
+                  and not exists (select 1 from known k where k.schemaname = n.nspname and k.tablename = c.relname)
+            ), above(place, oid) as (
+                select place, oid from found
+                union all
+                select above.place, i.inhparent from above join pg_class c on c.oid = above.oid and c.relispartition
+                    join pg_inherits i on i.inhrelid = c.oid
+            )
+            select found.place,
+                   (pg_relation_size(found.oid) / (
+                       select 28 + coalesce(sum(case when a.attlen > 0 then a.attlen else 32 end), 0) from pg_attribute a
+                       where a.attrelid = found.oid and a.attnum > 0 and not a.attisdropped))::bigint,
+                   n.nspname, c.relname,
+                   (select json_object_agg(x.relname, (
+                        select json_agg(a.attname) from pg_attribute a
+                        where a.attrelid = i.indrelid and a.attnum = any((i.indkey::int2[])[0:\(keyCount) - 1])))
+                    from pg_index i join pg_class x on x.oid = i.indexrelid
+                    where i.indrelid = found.oid and i.indisunique and i.indexprs is null)
+            from found join above on above.place = found.place
+                join pg_class c on c.oid = above.oid and not c.relispartition
+                join pg_namespace n on n.oid = c.relnamespace
+            """
+    }
+
     /// Without an answer, a plan is read by what it says alone. One that the
     /// user stops ends the reading of the plan too.
     var whatPlansLeaveOut: PostgresPlan.Server {
@@ -495,7 +567,22 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
-            conditions: conditions(of: node), testedCount: testedCount(of: node), firstRows: firstRows(of: node), steps: node.children.map(step))
+            isSelective: json.keys.contains { $0 == "Filter" || $0.hasSuffix(" Cond") },
+            lookup: lookup(of: node), conditions: conditions(of: node), testedCount: testedCount(of: node), firstRows: firstRows(of: node), steps: node.children.map(step))
+    }
+
+    /// A table read by a bitmap is looked up as the steps inside it say.
+    private static func lookup(of node: Node) -> QueryPlan.Step.Lookup? {
+        switch node.type {
+        case "Bitmap Heap Scan": return node.outer.flatMap(lookup)
+        case "BitmapOr", "BitmapAnd":
+            let parts = node.children.compactMap(lookup)
+            guard parts.count == node.children.count, !parts.isEmpty else { return nil }
+            return node.type == "BitmapOr" ? .any(parts) : .all(parts)
+        default:
+            guard let index = node.json["Index Name"] as? String, let condition = node.json["Index Cond"] as? String else { return nil }
+            return .index(index, columns: columnsLookedUp(in: condition))
+        }
     }
 
     private static func conditions(of node: Node) -> [QueryPlan.Step.Condition] {
@@ -671,6 +758,19 @@ enum PostgresPlan {
         else { return nil }
         let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
         return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
+    }
+
+    /// The columns in `((o.id = 5) AND ((o.code)::text = ANY (…)))` that have to equal something.
+    static func columnsLookedUp(in condition: String) -> [String] {
+        let name = #"(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?("(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)"#
+        // A text is passed over whole. Where a type is compared as another, it is written after the column.
+        let pattern = #"'(?:[^']|'')*'|\(\#(name) = |\(\(\#(name)\)::[\p{L}_][^()=']*(?:\([0-9,]+\))? = "#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: condition, range: NSRange(condition.startIndex..., in: condition)).compactMap { match in
+            guard let range = Range(match.range(at: 1), in: condition) ?? Range(match.range(at: 2), in: condition) else { return nil }
+            let found = String(condition[range])
+            return found.hasPrefix("\"") ? found.dropFirst().dropLast().replacingOccurrences(of: "\"\"", with: "\"") : found
+        }
     }
 
     /// The names in a statement, outside its strings and comments: a bare one in lower case, as the server reads it.

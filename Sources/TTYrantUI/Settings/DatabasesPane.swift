@@ -113,7 +113,7 @@ struct DatabasesPane: View {
             Text("Query Plans")
         } footer: {
             Text(
-                "Explain marks the steps of a plan that an index may make faster, and has the SQL to create it. Advice comes from the server's estimates, so check it before you use it. It is never run by itself."
+                "Explain marks the steps of a plan that could be faster, such as those that lack an index or statistics, and has the SQL for it where there is any. Advice comes from the server's estimates, so check it before you use it. It is never run by itself."
             )
         }
     }
