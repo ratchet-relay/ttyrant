@@ -181,6 +181,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// those of one of them.
         public var isPerProcess: Bool
         public var details: [Detail]
+        /// Whether it gives only the rows that pass a condition, understood or not. How many those are is an estimate.
+        public var isSelective: Bool
         /// Nil also where the driver does not understand the condition.
         public var condition: Condition?
         /// For the first step of such a subquery. Nil also where it is not known how often it runs.
@@ -191,7 +193,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public init(
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
-            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
+            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [], isSelective: Bool = false,
             condition: Condition? = nil, testedCount: TestedCount? = nil, steps: [Step] = []
         ) {
             self.role = role
@@ -206,6 +208,7 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.totalRows = totalRows
             self.isPerProcess = isPerProcess
             self.details = details
+            self.isSelective = isSelective
             self.condition = condition
             self.testedCount = testedCount
             self.steps = steps

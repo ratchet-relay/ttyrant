@@ -311,6 +311,61 @@ extension PostgresConnection {
         }
     }
 
+    /// Those without a row in `pg_stats`, whether or not the server has
+    /// counted their rows, as `VACUUM` does. That view leaves out what
+    /// this user may not read, and a table that had no rows when it was
+    /// analyzed has none there either: neither is known to lack them.
+    /// `ANALYZE` of a partitioned table is for its partitions too.
+    func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] {
+        let tables = Array(tables)
+        guard !tables.isEmpty else { return [:] }
+        return try await reading {
+            try self.checkIsRestricted()
+            let found = try self.withFullNames(find: {}) { try self.rows(Self.tablesWithoutStatistics(tables)) }
+            return found.reduce(into: [:]) { missing, row in
+                guard row.count == 4, let place = row[0].flatMap(Int.init), let schema = row[2], let name = row[3] else { return }
+                let identifier = { SQLDialect.postgres.identifier($0) }
+                missing[tables[place]] = .init(rows: row[1].flatMap(Int.init), sql: "ANALYZE \(identifier(schema)).\(identifier(name));")
+            }
+        }
+    }
+
+    /// Each by its place, with its rows and what to analyze. The rows are
+    /// those that fit in its file, as the planner has it: 28 bytes for each
+    /// row, and 32 for a value without a fixed length. A foreign table has no file, and its rows are not known.
+    private static func tablesWithoutStatistics(_ tables: [CatalogObject]) -> String {
+        let names = tables.enumerated().map { place, table in
+            "(\(place), \(table.schema.map(literal) ?? "null")::name, \(literal(table.name))::name)"
+        }
+        return """
+            with recursive found as (
+                select v.place, c.oid, c.relkind
+                from (values \(names.joined(separator: ", "))) v (place, schema, name)
+                    join pg_namespace n on n.nspname = v.schema
+                    join pg_class c on c.relnamespace = n.oid and c.relname = v.name
+                where c.relkind in ('r', 'm', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
+                  and not (c.reltuples = 0 and c.relpages > 0) and not row_security_active(c.oid)
+                  and exists (select 1 from pg_attribute a
+                              where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                                and coalesce(a.attstattarget, -1) <> 0 and has_column_privilege(c.oid, a.attnum, 'select'))
+                  and not exists (select 1 from pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname)
+            ), above(place, oid) as (
+                select place, oid from found
+                union all
+                select above.place, i.inhparent from above join pg_class c on c.oid = above.oid and c.relispartition
+                    join pg_inherits i on i.inhrelid = c.oid
+            )
+            select found.place,
+                   case when found.relkind <> 'f' then (pg_relation_size(found.oid) / (
+                       select 28 + coalesce(sum(case when a.attlen > 0 then a.attlen else 32 end), 0) from pg_attribute a
+                       where a.attrelid = found.oid and a.attnum > 0 and not a.attisdropped))::bigint end,
+                   n.nspname, c.relname
+            from found join above on above.place = found.place
+                join pg_class c on c.oid = above.oid and not c.relispartition
+                join pg_namespace n on n.oid = c.relnamespace
+            """
+    }
+
     /// Without an answer, a plan is read by what it says alone. One that the
     /// user stops ends the reading of the plan too.
     var whatPlansLeaveOut: PostgresPlan.Server {
@@ -455,6 +510,7 @@ enum PostgresPlan {
             details: json.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
                 text(value).map { .init(key, $0) }
             },
+            isSelective: json.keys.contains { $0 == "Filter" || $0.hasSuffix(" Cond") },
             condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
     }
 

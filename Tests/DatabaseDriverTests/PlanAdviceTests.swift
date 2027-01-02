@@ -79,6 +79,27 @@ import Testing
         }
     }
 
+    @Test func aLargeTableWithoutStatisticsGetsAdviceWhereItsEstimateMatters() {
+        func read(_ name: String, _ role: QueryPlan.Step.Role = .scan, rows: Double = 50, isSelective: Bool = true) -> QueryPlan.Step {
+            .init(role, name: "Scan", table: name, rowCount: rows, isSelective: isSelective)
+        }
+        func places(_ steps: [QueryPlan.Step], rows: Int? = 50_000) -> [Int] {
+            let missing = Dictionary(uniqueKeysWithValues: ["a", "b", "b_1", "b_2"].map { name in
+                (CatalogObject(kind: .table, name: name), PlanAdvice.MissingStatistics(rows: rows, sql: "ANALYZE \(name.prefix(1));"))
+            })
+            return PlanAdvice.onStatistics(in: QueryPlan(steps: steps), missing: missing).keys.sorted()
+        }
+        #expect(places([read("a")]) == [0])
+        #expect(places([read("a")], rows: 9_999).isEmpty && places([read("a")], rows: nil).isEmpty)
+        #expect(places([read("known")]).isEmpty && places([read("a", .other)]).isEmpty)
+        // All rows of one table are read the same way, whatever their number is.
+        #expect(places([read("a", isSelective: false)]).isEmpty)
+        #expect(places([.init(.join, name: "Hash Join", steps: [read("known"), read("a", isSelective: false)])]) == [2])
+        #expect(places([read("a", .indexLookup, rows: 1)]).isEmpty && places([read("a", .indexLookup)]) == [0])
+        // Once for a table, and for all partitions of one.
+        #expect(places([.init(.other, name: "Append", steps: [read("b_1"), read("b_2"), read("a"), read("a")])]) == [1, 3])
+    }
+
     @Test func manyTablesAreNotNamed() {
         func reason(_ tables: [String]) -> String { PlanAdvice.reason(.init(.isAny, runs: 1000), isPerProcess: true, tables: tables) }
         #expect(reason(["a", "b", "a"]).contains("counts rows of a and b about 1,000 times in each process,"))

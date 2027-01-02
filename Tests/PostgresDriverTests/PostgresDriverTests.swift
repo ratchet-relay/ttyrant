@@ -3342,6 +3342,70 @@ struct PostgresPlanTests {
         }
     }
 
+    @Test func aTableThatWasNeverAnalyzedGetsAdviceToDoThat() async throws {
+        // The server must not analyze any by itself meanwhile, and a role is for all databases.
+        try await looking(in: "plan_unknown", ofDatabase: "plan_unknown", """
+            alter database plan_unknown set max_parallel_workers_per_gather = 0;
+            create table "Never" (id int primary key, kind int, name text) with (autovacuum_enabled = off);
+            insert into "Never" select n, n % 5000, 'n' || n from generate_series(1, 60000) n; create index on "Never" (name);
+            create table known with (autovacuum_enabled = off) as select * from "Never"; analyze known;
+            create table emptied with (autovacuum_enabled = off) as select * from "Never"; delete from emptied; analyze emptied;
+            create table filled (id int, kind int) with (autovacuum_enabled = off); analyze filled; insert into filled select id, kind from "Never";
+            create table empty (id int, kind int) with (autovacuum_enabled = off);
+            create table small with (autovacuum_enabled = off) as select n id, n kind from generate_series(1, 5) n;
+            create materialized view seen with (autovacuum_enabled = off) as select * from "Never";
+            create table parts (id int, kind int) partition by range (id);
+            create table parts_1 partition of parts for values from (0) to (30000) with (autovacuum_enabled = off);
+            create table parts_2 partition of parts for values from (30000) to (100000) with (autovacuum_enabled = off);
+            insert into parts select id, kind from "Never";
+            create role plan_unknown_reader; grant usage on schema plan_unknown to plan_unknown_reader;
+            create view through as select * from "Never"; grant select on through, filled to plan_unknown_reader;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            func statements(_ sql: String) async throws -> [String] { try await advice(sql).compactMap(\.sql).sorted() }
+            let analyze = #"ANALYZE plan_unknown."Never";"#
+            let found = try await advice(#"select * from "Never" where kind = 7"#)
+            #expect(found.map(\.sql) == [analyze] && found.first?.reason.contains("no statistics on Never,") == true)
+            #expect(try await statements(#"select * from "Never" where lower(name) = 'n7' or kind + 1 = 8"#) == [analyze])
+            #expect(try await statements(#"select * from "Never" n join known k on k.id = n.kind"#) == [analyze])
+            #expect(try await statements("select * from filled where kind = 7") == ["ANALYZE plan_unknown.filled;"])
+            #expect(try await statements("select * from seen where kind = 7") == ["ANALYZE plan_unknown.seen;"])
+            #expect(try await statements("select * from parts where kind = 7") == ["ANALYZE plan_unknown.parts;"])
+            // What is known still gets its own.
+            #expect(try await statements(#"select id from known where kind = 7 union all select id from "Never" where kind = 7"#)
+                == [analyze, "CREATE INDEX CONCURRENTLY ON plan_unknown.known (kind);"])
+            for sql in [
+                #"select * from "Never""#, #"select * from "Never" where id = 7"#, "select * from emptied where kind = 7",
+                "select * from empty where kind = 7", "select * from small where kind = 7", "insert into \"Never\" select id + 100000, kind, '' from small",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // The server takes a table of 5 rows that it never looked at to have thousands.
+            let counting = "select id from small s where (select count(*) from known k where k.kind = s.id) > 0"
+            let plan = try await looker.plan(counting, values: [])
+            #expect(!PlanAdvice.onCounts(in: plan).isEmpty)
+            #expect(await looker.advice(on: plan).isEmpty)
+            // Who may not read a table is not shown whether it has statistics.
+            _ = try await writer.run("alter role plan_unknown_reader login", rowLimit: 1)
+            var settings = try #require(TestServer.shared).settings
+            settings["dbname"] = "plan_unknown"
+            settings["user"] = "plan_unknown_reader"
+            let reader = try await driver.connect(settings)
+            try await reader.restrict(to: ReadLimits())
+            func seenByReader(_ table: String) async throws -> [PlanAdvice] {
+                await reader.advice(on: try await reader.plan("select * from plan_unknown.\(table) where kind = 7", values: []))
+                    .map(\.value)
+            }
+            #expect(try await seenByReader("through").isEmpty)
+            #expect(try await seenByReader("filled").count == 1)
+            await reader.close()
+            // What it says works, and then there can be other advice.
+            _ = try await writer.run(analyze + "analyze parts", rowLimit: 1)
+            #expect(try await statements(#"select * from "Never" where kind = 7"#) == [#"CREATE INDEX CONCURRENTLY ON plan_unknown."Never" (kind);"#])
+            #expect(try await advice("select * from parts where kind = 7").isEmpty)
+        }
+    }
+
     @Test func aParallelScanGetsTheAdviceOfAPlainOne() async throws {
         try await looking(in: "plan_parallel", ofDatabase: "plan_parallel", """
             create table big (id int, low int);

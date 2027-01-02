@@ -288,6 +288,10 @@ public protocol DatabaseConnection: Sendable {
     /// used. It does not look at the indexes there are.
     func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index?
 
+    /// Those of a plan's tables that the server has never looked at, so that what it says of their rows is a guess.
+    /// One where that is not known is not among them.
+    func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics]
+
     /// The statements that have the counters behind a table's columns go on
     /// from where they are; empty when its rows see to that by themselves.
     /// Read after the rows, so none of them is past its counter.
@@ -401,6 +405,8 @@ extension DatabaseConnection {
     public func tables(inSchema schema: String?) async throws -> TableList { throw Self.cannotLook }
     public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
     public func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
+    /// For a server that counts a table's rows by itself, as MySQL does.
+    public func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] { [:] }
     private static var cannotLook: DatabaseError {
         var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
         error.isMessageFreeOfValues = true

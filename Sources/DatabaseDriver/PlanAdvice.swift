@@ -27,6 +27,19 @@ public struct PlanAdvice: Equatable, Sendable {
         }
     }
 
+    /// A table that the server has no statistics on.
+    public struct MissingStatistics: Equatable, Sendable {
+        /// About how many rows it has, by its size alone. Nil where that is not known.
+        public var rows: Int?
+        /// The statement that has the server collect them.
+        public var sql: String
+
+        public init(rows: Int?, sql: String) {
+            self.rows = rows
+            self.sql = sql
+        }
+    }
+
     /// Below this, reading all of a table takes no time worth an index.
     static let leastRows = 10_000
     /// The part of the plan's own cost that a step has to have.
@@ -67,6 +80,34 @@ public struct PlanAdvice: Equatable, Sendable {
         }
         return "This subquery counts \(counted) \(times), only to see whether there are any. "
             + "Use \(pattern) instead of comparing the count with a number. \(gain)"
+    }
+
+    /// The table that a step reads.
+    private static func tableRead(by step: QueryPlan.Step) -> CatalogObject? {
+        guard [.scan, .indexLookup].contains(step.role), let name = step.table else { return nil }
+        return CatalogObject(kind: .table, schema: step.schema, name: name)
+    }
+
+    static func tablesRead(in plan: QueryPlan) -> Set<CatalogObject> { Set(all(plan.steps).compactMap(tableRead)) }
+
+    /// Advice to collect statistics, each on the first step whose estimate
+    /// needs them. Only for large tables, and once for all that one statement is for, such as the partitions of a table.
+    static func onStatistics(in plan: QueryPlan, missing: [CatalogObject: MissingStatistics]) -> [Int: PlanAdvice] {
+        let steps = all(plan.steps), hasJoin = steps.contains { $0.role == .join }
+        var given: Set<String> = []
+        return steps.enumerated().reduce(into: [:]) { advice, each in
+            let step = each.element
+            guard let table = tableRead(by: step), let found = missing[table], let rows = found.rows, rows >= leastRows,
+                step.isSelective || hasJoin,
+                // One row at most, as by a primary key, takes no statistics to tell.
+                step.role != .indexLookup || (step.rowCount ?? 0) > 1,
+                given.insert(found.sql).inserted
+            else { return }
+            advice[each.offset] = PlanAdvice(
+                reason: "The server has no statistics on \(table.name), so it guesses how many rows match, and the plan may be a poor one. "
+                    + "Collect them, then run Explain again: the plan and the advice on it may change.",
+                sql: found.sql)
+        }
     }
 
     /// The steps that an index might help, by what the plan alone says. By
@@ -119,12 +160,16 @@ extension DatabaseConnection {
     /// each before those inside it. None where anything is not known: wrong
     /// advice is worse than none. Only on a connection held to looking.
     public func advice(on plan: QueryPlan) async -> [Int: PlanAdvice] {
-        var advice = PlanAdvice.onCounts(in: plan)
+        let read = PlanAdvice.tablesRead(in: plan)
+        guard let missing = read.isEmpty ? [:] : try? await missingStatistics(among: read) else { return [:] }
+        // How often a count is made, and its part of the cost, depend on every table of the plan, also on a small one.
+        var advice = missing.isEmpty ? PlanAdvice.onCounts(in: plan) : PlanAdvice.onStatistics(in: plan, missing: missing)
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
         for (place, step, condition) in PlanAdvice.candidates(in: plan) where advice[place] == nil {
             guard !Task.isCancelled, let name = step.table else { break }
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
+            guard missing[table] == nil else { continue }
             if tables[table] == nil { tables[table] = .some(await largeTable(table)) }
             guard let (rows, indexes) = tables[table] ?? nil,
                 PlanAdvice.lacksIndex(condition, rows: rows, indexes: indexes),
