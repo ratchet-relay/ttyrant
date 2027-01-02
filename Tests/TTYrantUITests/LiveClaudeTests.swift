@@ -108,7 +108,8 @@ import TerminalEngine
         try await type("run the tool")
         #expect(try await report("UserPromptSubmit").prompt == "run the tool")
         #expect(try await report("PreToolUse").toolName == "Bash")
-        #expect(try await report("PermissionRequest").toolDetail != nil)
+        // All of it is there to show beside Allow, not just its first line.
+        #expect(try await report("PermissionRequest").toolRequest == FakeAPI.command)
         #expect(try await report("PostToolUse").toolName == "Bash")
         #expect(FileManager.default.fileExists(atPath: work.appendingPathComponent("made").path))
         #expect(try await report("Stop").lastMessage == FakeAPI.answer)
@@ -232,6 +233,8 @@ private final class Screen: @unchecked Sendable {
 /// it is done; a prompt with `hold` in it gets no answer.
 private final class FakeAPI: @unchecked Sendable {
     static let answer = "All done."
+    /// The command it has Claude run.
+    static let command = "echo checking the build\ntouch made"
     /// Not words: Claude's own instructions come with every request.
     static let hold = "ttyrant-hold-this-one"
 
@@ -316,7 +319,7 @@ private final class FakeAPI: @unchecked Sendable {
         // without the Bash tool.
         let hasBash = (request["tools"] as? [[String: Any]])?.contains { $0["name"] as? String == "Bash" } ?? false
         let block: [String: Any] = hasBash && !text.contains("toolu_ttyrant")
-            ? ["type": "tool_use", "id": "toolu_ttyrant", "name": "Bash", "input": ["command": "touch made", "description": "Make a file"]]
+            ? ["type": "tool_use", "id": "toolu_ttyrant", "name": "Bash", "input": ["command": Self.command, "description": "Make a file"]]
             : ["type": "text", "text": Self.answer]
         let stop = block["type"] as? String == "tool_use" ? "tool_use" : "end_turn"
         var message: [String: Any] = [

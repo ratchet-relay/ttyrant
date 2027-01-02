@@ -15,6 +15,11 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var onUpdate: (() -> Void)?
     private static let updateID = "update"
     private static let approvalCategory = "approval"
+    /// A request that is not shown whole, which can only be denied from here.
+    private static let partCategory = "approval-part"
+    /// The most characters of a request taken to show whole in a banner, when
+    /// none is wider than a Latin one.
+    nonisolated static let longestWhole = 80
     private var isReady = false
 
     private var center: UNUserNotificationCenter? {
@@ -40,12 +45,13 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             ?? (agent.state == .blocked ? agent.toolLine : agent.lastMessage.map(MarkdownBlock.plainText))
         content.body = String((body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         content.userInfo = ["pane": agent.paneID]
-        // One request can be answered from here; with several, the user
-        // should see which is which.
+        // One request can be answered from here, if all of it shows; with
+        // several, the user should see which is which.
         if agent.approvals.count == 1, let approval = agent.approvals.first {
-            content.categoryIdentifier = Self.approvalCategory
+            let shown = Self.approvalText(approval)
+            content.categoryIdentifier = shown.isWhole ? Self.approvalCategory : Self.partCategory
             content.userInfo["approval"] = approval.id
-            content.body = String(approval.line.prefix(300))
+            content.body = shown.body
         }
         // One per pane: a later one replaces the earlier.
         let request = UNNotificationRequest(identifier: agent.paneID, content: content, trigger: nil)
@@ -66,8 +72,22 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
                     UNNotificationAction(identifier: "allow", title: "Allow"),
                     UNNotificationAction(identifier: "deny", title: "Deny"),
                 ],
-                intentIdentifiers: [])
+                intentIdentifiers: []),
+            UNNotificationCategory(
+                identifier: Self.partCategory,
+                actions: [UNNotificationAction(identifier: "deny", title: "Deny")],
+                intentIdentifiers: []),
         ])
+    }
+
+    /// A permission request as a notification shows it, and whether that is all of it.
+    nonisolated static func approvalText(_ approval: Agent.Approval) -> (body: String, isWhole: Bool) {
+        if let line = approval.wholeLine, line.count <= longestWhole,
+            line.unicodeScalars.allSatisfy({ (" "..."~").contains($0) })
+        {
+            return (line, true)
+        }
+        return ("Click to see all of it before you allow it.\n" + approval.line.prefix(200), false)
     }
 
     /// Says a new version of TTYrant is ready; `open` is called when it is clicked.

@@ -135,6 +135,41 @@ extension SharedThemeTests {
         #expect(built < 30)
     }
 
+    /// Its Allow is under its end, so a request that comes up is seen from its start.
+    @Test func theNextRequestIsShownFromItsStart() async throws {
+        let model = try model(turns: 1)
+        let command = (0..<60).map { "make \($0)" }.joined(separator: "\n")
+        for id in ["r1", "r2"] {
+            let payload = try JSONSerialization.data(withJSONObject: [
+                "hook_event_name": "PermissionRequest", "tool_name": "Bash", "session_id": "s",
+                "tool_input": ["command": command + "\n" + id],
+            ])
+            var request = try #require(AgentEvent(paneID: "p", payload: payload))
+            request.requestID = id
+            model.store.apply(request)
+        }
+        let view = AgentDetailView.hosted(model)
+        let window = show(view)
+        defer { window.close() }
+        func scrolls(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
+        }
+        /// What stays in place is above the rest.
+        func pinned() -> NSScrollView? {
+            scrolls(in: view).max { $0.convert($0.bounds, to: nil).maxY < $1.convert($1.bounds, to: nil).maxY }
+        }
+        #expect(await waitUntil { (pinned()?.documentView?.frame.height ?? 0) > 1000 })
+        let scroll = try #require(pinned())
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 600))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        #expect(pinned()?.contentView.bounds.minY == 600)
+        model.store.answer(approval: "r1", allow: true)
+        #expect(model.store.roster["p"]?.approvals.map(\.id) == ["r2"])
+        #expect(await waitUntil { pinned()?.contentView.bounds.minY == 0 })
+        // Still the second request, and not an empty view.
+        #expect(await waitUntil { (pinned()?.documentView?.frame.height ?? 0) > 500 })
+    }
+
     /// Scrolling moves nothing of how the agent stands or what it asks, which
     /// leave the rest half the panel however many calls wait.
     @Test(arguments: [0, 60]) func theRestScrollsUnderWhatStaysInPlace(asked: Int) async throws {

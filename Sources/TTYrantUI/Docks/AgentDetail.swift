@@ -334,6 +334,8 @@ struct AgentDetailBody: View {
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
             }
+            // Another request starts at its top, not at the Allow under its end.
+            .id("\(agent.paneID) \(agent.approvals.first?.id ?? "")")
             .scrollBounceBehavior(.basedOnSize)
             ScrollView {
                 scrolling
@@ -375,8 +377,7 @@ struct AgentDetailBody: View {
             }
             if !agent.approvals.isEmpty {
                 block("Asking to run") {
-                    ApprovalList(
-                        approvals: agent.approvals, answer: answer, lines: 12)
+                    ApprovalList(approvals: agent.approvals, answer: answer)
                 }
             } else if agent.question == nil, agent.state == .blocked, let tool = agent.toolLine {
                 // At work, the running turn's card names the latest call:

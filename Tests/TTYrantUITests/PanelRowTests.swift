@@ -339,6 +339,37 @@ import TTYrantKit
         }
     }
 
+    /// A row has one line for the call: it offers no Allow for what is not on it.
+    @Test(arguments: ["echo ok\ntouch hidden", "echo " + String(repeating: "word ", count: 30) + "; touch hidden"])
+    func aCallThatARowCannotShowWholeIsNotAllowedThere(command: String) async throws {
+        let model = agents(["one"])
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "hook_event_name": "PermissionRequest", "tool_name": "Bash", "session_id": "s", "tool_input": ["command": command],
+        ])
+        var asked = try #require(AgentEvent(paneID: "one", payload: payload))
+        asked.requestID = "r"
+        model.store.apply(asked)
+        var shown: [String] = []
+        model.onSelect = { shown.append($0) }
+        let view = AgentsPanelView.hosted(model)
+        let window = show(view)
+        defer { window.close() }
+        await withAccessibility {
+            @MainActor func row(_ label: String) -> RowElement? { accessibilityElement(labeled: label, in: view) }
+            await wait { row("Show All")?.role == "AXButton" && row("Deny")?.role == "AXButton" }
+            #expect(row("Allow") == nil)
+            #expect(row("Show All")?.press() == true && shown == ["one"])
+        }
+
+        // The agent's detail shows all of it, with the answers below.
+        let detail = AgentDetailView.hosted(model)
+        let detailWindow = show(detail)
+        defer { detailWindow.close() }
+        await withAccessibility {
+            await wait { accessibilityElement(labeled: "Allow", in: detail)?.role == "AXButton" }
+        }
+    }
+
     // MARK: From the shortcut to the keys
 
     /// As a user does it, with one panel on show: its shortcut, then the arrows,
