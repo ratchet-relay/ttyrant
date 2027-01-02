@@ -1,6 +1,7 @@
 name: Bug report
 description: Something in TTYrant doesn't work as it should.
 labels: [bug]
+type: Bug
 body:
   - type: textarea
     id: what
