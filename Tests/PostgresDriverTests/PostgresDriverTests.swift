@@ -1111,7 +1111,7 @@ struct PostgresDriverTests {
         #expect(try await copy.run(next, rowLimit: 1).last?.rows == [["42", "6", "1"]])
 
         let data = try await exported(.data, table, rowsPerStatement: 100, driver: driver) { try await driver.connect(settings) }
-        #expect(!data.contains("CREATE") && !data.contains("twice"))
+        #expect(!data.contains("CREATE TABLE") && !data.contains("twice"))
         _ = try await copy.run(
             #"truncate shop."Order Lines"; alter table shop."Order Lines" disable trigger user, drop constraint later; "# + data,
             rowLimit: 1)
@@ -1121,6 +1121,63 @@ struct PostgresDriverTests {
             let text = try await exported(.data, table, format: format, driver: driver) { try await driver.connect(settings) }
             #expect(text.contains("last"), "\(format)")
         }
+        await copy.close()
+        await original.close()
+    }
+
+    /// Each row refers to a later one or to itself, and with one row to a statement no order of these would do: two refer to each other.
+    @Test func rowsThatReferToLaterOnesLoadWithoutTheStructure() async throws {
+        let original = try await freshDatabase("export_self")
+        let tables = """
+            create table "Staff" (
+              id int generated always as identity primary key, "Boss" int references "Staff", pay numeric(8, 2) not null,
+              twice numeric generated always as (pay * 2) stored);
+            create table parts (id int, at int, up int, up_at int, primary key (id, at), foreign key (up, up_at) references parts)
+              partition by range (at);
+            create table parts_low partition of parts for values from (0) to (10);
+            create table parts_high partition of parts for values from (10) to (20);
+            create table plain (id int primary key, staff int references "Staff")
+            """
+        _ = try await original.run(
+            tables + """
+                ;insert into "Staff" ("Boss", pay) values (3, 1.5), (1, 2), (2, 3), (4, 4), (null, 5);
+                insert into parts values (1, 1, 2, 2), (2, 2, 3, 11), (3, 11, 1, 1);
+                insert into plain values (1, 1), (2, 2)
+                """, rowLimit: 1)
+        let settings = try settings("export_self")
+        let copy = try await freshDatabase("export_self_copy")
+        _ = try await copy.run(tables, rowLimit: 1)
+        func data(_ name: String) async throws -> String {
+            try await exported(
+                .data, CatalogObject(kind: .table, schema: "public", name: name), rowsPerStatement: 1, driver: driver
+            ) { try await driver.connect(settings) }
+        }
+        for (name, sql) in [("Staff", #"select * from "Staff" order by id"#), ("parts", "select tableoid::regclass, * from parts order by id")] {
+            let text = try await data(name)
+            do { _ = try await copy.run(text, rowLimit: 1) } catch {
+                _ = try? await copy.run("rollback", rowLimit: 1)
+                Issue.record("\(error)\n\(text)")
+            }
+            let wanted = try await original.run(sql, rowLimit: 10).last?.rows
+            #expect(wanted?.isEmpty == false)
+            #expect(try await copy.run(sql, rowLimit: 10).last?.rows == wanted)
+        }
+        // Nothing is left behind, and a key to another table needs none of it.
+        #expect(try await copy.run("select to_regclass('pg_temp.ttyrant_rows')", rowLimit: 1).last?.rows == [[nil]])
+        #expect(try await data("plain") == "INSERT INTO public.plain (id, staff) VALUES\n(1, 1);\n\nINSERT INTO public.plain (id, staff) VALUES\n(2, 2);\n")
+
+        // A partition by itself has the key of its parent.
+        _ = try await original.run("delete from parts; insert into parts values (1, 1, 2, 2), (2, 2, 1, 1)", rowLimit: 1)
+        _ = try await copy.run("delete from parts", rowLimit: 1)
+        _ = try await copy.run(try await data("parts_low"), rowLimit: 1)
+        #expect(try await copy.run("select id, up from parts order by id", rowLimit: 10).last?.rows == [["1", "2"], ["2", "1"]])
+
+        // A client that goes on after an error, as psql does, loads all of the rows or none. No other row refers to the broken one.
+        _ = try await copy.run(#"truncate "Staff" cascade"#, rowLimit: 1)
+        let broken = try await data("Staff").replacingOccurrences(of: "5.00", with: "'x'")
+        #expect(broken.contains("'x'"))
+        for statement in broken.components(separatedBy: ";\n") { _ = try? await copy.run(statement, rowLimit: 1) }
+        #expect(try await copy.run(#"select count(*) from "Staff""#, rowLimit: 1).last?.rows == [["0"]])
         await copy.close()
         await original.close()
     }

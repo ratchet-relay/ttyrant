@@ -157,6 +157,54 @@ extension PostgresConnection {
         }
     }
 
+    /// A row can refer to a later one by a key to the table itself, and the server checks that key at the end of each statement. So the rows
+    /// go to a temporary table first, and from there all at once. Then no key has to be deferred, which only the table's owner may do, and
+    /// rows that refer to each other load too, which no order of them would allow.
+    ///
+    /// `psql` goes on after an error. In a transaction none of the rows are loaded then.
+    func scriptAroundRows(of table: CatalogObject, into target: String) async throws -> TableScriptAroundRows {
+        try await reading {
+            try self.withFullNames(find: { try self.relation(table) }) { relation in
+                // A partition's key can be to its parent, which has its rows too.
+                let refersToItself = try self.rows(
+                    """
+                    with recursive above(oid) as (
+                      select \(relation)::oid
+                      union all
+                      select i.inhparent from above a join pg_class c on c.oid = a.oid and c.relispartition
+                      join pg_inherits i on i.inhrelid = a.oid
+                    ), below(oid) as (
+                      select \(relation)::oid
+                      union all
+                      select i.inhrelid from below b join pg_inherits i on i.inhparent = b.oid
+                      join pg_class c on c.oid = i.inhrelid and c.relispartition
+                    )
+                    select exists (
+                      select 1 from pg_constraint where contype = 'f' and conrelid in (select oid from below)
+                        and confrelid in (select oid from above union select oid from below))
+                    """
+                ).first?[0] == "t"
+                guard refersToItself else { return TableScriptAroundRows(before: "") }
+                var parts = Parts(oid: relation, kind: "r", name: "", persistence: "p", isPopulated: true)
+                try self.readColumns(&parts)
+                let filled = zip(parts.columns, parts.description.columns).filter {
+                    if case .expression? = $0.1.generation { false } else { true }
+                }
+                let columns = filled.map(\.0.name).joined(separator: ", ")
+                let overriding = filled.contains { $0.1.generation == .identity(always: true) } ? " OVERRIDING SYSTEM VALUE" : ""
+                let rows = "pg_temp.ttyrant_rows"
+                var script = TableScriptAroundRows(
+                    before: "-- Rows can refer to later ones, so they are put together here first and go to the table all at once.\n"
+                        + Self.script([
+                            "BEGIN", "CREATE TEMPORARY TABLE ttyrant_rows ON COMMIT DROP AS\nSELECT \(columns) FROM \(target) WITH NO DATA",
+                        ]),
+                    after: Self.script(["INSERT INTO \(target) (\(columns))\(overriding)\nSELECT \(columns) FROM \(rows)", "COMMIT"]))
+                script.rowsTable = rows
+                return script
+            }
+        }
+    }
+
     func counters(of table: CatalogObject) async throws -> String {
         try await reading {
             try self.withFullNames(find: { try self.relation(table) }) { relation in
