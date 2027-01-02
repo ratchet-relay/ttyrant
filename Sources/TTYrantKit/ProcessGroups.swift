@@ -165,12 +165,24 @@ private final class OwnerSorter {
             // Not known, so not taken for ended while what started it still
             // runs: a `claude -p` in a session has one of its own, and tells nobody.
             if let above { return above }
+            if let claude = nestedClaude(of: process, origin) { return owner(of: claude) ?? .endedSession(session) }
             if let pane = origin.paneID, silentPanes.contains(pane) { return .terminal(pane) }
             return .endedSession(session)
         }
         if let above { return above }
         guard let pane = origin.paneID else { return nil }
         return panes.contains(pane) ? .terminal(pane) : .closedTerminal(pane)
+    }
+
+    /// The Claude that started a process, while it runs and was itself
+    /// started by another session. Any other Claude reports its session, so
+    /// one that is not known is over, also when that Claude has gone on to the next.
+    private func nestedClaude(of process: RunningProcess, _ origin: ProcessOrigin) -> RunningProcess? {
+        guard let claude = origin.claude.flatMap({ byPID[$0] }), let outer = claude.origin?.sessionID, outer != origin.sessionID,
+            // One that started later was only given the same number.
+            claude.id.started <= process.id.started
+        else { return nil }
+        return claude
     }
 
     /// What the ids of every build of the app start with.
