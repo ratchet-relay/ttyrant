@@ -71,6 +71,10 @@ private final class ServerLog: @unchecked Sendable {
             places.append(database)
         }
     }
+    private var closed = 0
+    /// How many connections are open.
+    var stillOpen: Int { lock.withLock { opened - closed } }
+    func countClose() { lock.withLock { closed += 1 } }
     func countCatalog() { lock.withLock { catalogs += 1 } }
     func clear() { lock.withLock { entries = [] } }
 }
@@ -211,7 +215,10 @@ private struct FakeServer: DatabaseDriver {
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
         func ddl(for object: CatalogObject) async throws -> String { "" }
         /// Only a tab's session runs anything or has a schema set; the others just read.
-        func close() async { if isSession { log.add("close") } }
+        func close() async {
+            log.countClose()
+            if isSession { log.add("close") }
+        }
     }
 }
 
@@ -1008,6 +1015,21 @@ private struct FakeServer: DatabaseDriver {
         await advising?.value
         #expect(pane.planPane.graphView.graph.nodes.count == 1 && !hasAdvice())
         log.isHeld = false
+    }
+
+    /// A database is dropped once what that gives is done, and nothing may be connected to it then.
+    @Test func lettingGoClosesTheConnectionForAdviceToo() async {
+        let pane = pane(["connection": "t"])
+        (pane.keyView as? NSTextView)?.string = "advised"
+        log.isHeld = true
+        pane.explain()
+        await settle(pane)
+        #expect(log.stillOpen == 2)
+        await pane.letGoOfConnection()?.value
+        #expect(log.stillOpen == 0)
+        #expect(pane.planPane.graphView.graph.nodes.count == 1)
+        log.isHeld = false
+        pane.terminate()
     }
 
     /// The tab can be pointed elsewhere while its plan still shows.

@@ -3018,13 +3018,19 @@ struct PostgresPlanTests {
             create table big (id int, kind int); create table small (id int);
             insert into big select n, n % 25 from generate_series(1, 100000) n;
             insert into small select generate_series(1, 10);
-            analyze big; analyze small;
+            create table archive as select * from big;
+            analyze big; analyze small; analyze archive;
             """) { (_, looker) async throws in
             func count(_ sql: String) async throws -> Int { await looker.advice(on: try await looker.plan(sql, values: [])).count }
             #expect(try await count("select * from big where kind = 3") == 1)
             #expect(try await count("select * from big where kind = 3 order by id limit 10") == 1)
             #expect(try await count("select count(*) from big where kind = 3 limit 10") == 1)
+            let both = "select * from big where kind = 3 union all select * from archive where kind = 3"
+            #expect(try await count(both) == 2)
+            #expect(try await count("with x as materialized (select id, count(*) n from big where kind = 3 group by id) select * from x limit 10") == 1)
             for sql in [
+                both + " limit 10", "with x as materialized (select * from big where kind = 3) select * from x limit 10",
+                "with x as materialized (select * from big where kind = 3) select exists (select 1 from x)",
                 "select * from big where kind = 3 limit 10", "select * from small where exists (select 1 from big where kind = 3)",
                 "select * from small s where exists (select 1 from big b where b.kind = 3 and b.id > s.id)",
             ] { #expect(try await count(sql) == 0, "\(sql)") }

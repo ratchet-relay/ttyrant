@@ -577,10 +577,15 @@ final class QueryPane: NSObject, Pane {
         isInTransaction = false
         keptOpen = nil
         whyNotConnected = "Not connected"
-        guard let old = connection else { return nil }
+        // It has a connection of its own to the same database.
+        advising?.cancel()
+        guard let old = connection else { return advising }
         connection = nil
         connectedTo = nil
-        return Task { await old.close() }
+        return Task { [advising] in
+            await old.close()
+            await advising?.value
+        }
     }
 
     /// After a run, or a connect: the connection closes once it has been
@@ -4052,7 +4057,8 @@ extension QueryPane: SavedConnectionUser {
         if isReading { stopReading(isClosing: true) }
         guard connection != nil else {
             if isConnecting { stopConnecting() }
-            return nil
+            advising?.cancel()
+            return advising
         }
         connection?.cancel()
         running?.cancel()

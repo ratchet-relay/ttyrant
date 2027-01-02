@@ -190,6 +190,22 @@ import Testing
         ])
     }
 
+    @Test func adviceThatComesWhileTheTreeShowsIsInTheGraphToo() {
+        let pane = pane()
+        pane.go(to: 2)
+        func choose(_ mode: PlanPane.Mode) {
+            pane.modeSwitch.selectedSegment = PlanPane.Mode.allCases.firstIndex(of: mode)!
+            _ = pane.modeSwitch.sendAction(pane.modeSwitch.action, to: pane.modeSwitch.target)
+            pane.layoutSubtreeIfNeeded()
+        }
+        choose(.tree)
+        pane.add([2: PlanAdvice(reason: "Why.", sql: "create index")])
+        pane.layoutSubtreeIfNeeded()
+        #expect(pane.copyButton.isHidden)
+        choose(.graph)
+        #expect(!pane.copyButton.isHidden && pane.detailText.string.hasPrefix("Advice\nWhy."))
+    }
+
     /// A part of the tag is above the step's box.
     @Test func aClickAnywhereOnTheAdviceTagPicksItsStep() throws {
         let pane = pane(), window = window(pane), view = pane.graphView

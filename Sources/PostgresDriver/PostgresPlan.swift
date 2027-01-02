@@ -553,11 +553,18 @@ enum PostgresPlan {
         var isPerProcess = false
         /// Whether nothing above it stops it early, as a limit does, or a loop that looks for one match.
         var isReadToItsEnd: Bool {
-            guard rowsPaid >= timesPaid * 0.99 else { return false }
+            // One whole run at least: a later part of an `Append` may never start.
+            guard rowsPaid >= max(timesPaid, 1) * 0.99 else { return false }
             var node = self
+            // Whether a step takes all its rows before it gives any.
+            var isTakenWhole = false
             while let above = node.parent {
                 // An `EXISTS` takes no column, only whether there is a row. Made before the rest, it is charged as if read whole.
                 if ["SubPlan", "InitPlan"].contains(node.relationship), node.number("Plan Width") == 0 { return false }
+                // A `WITH` query is read as what takes its rows asks for them, and is charged whole too.
+                if node.relationship == "InitPlan", node.subplanName.hasPrefix("CTE "), !isTakenWhole { return false }
+                let isGrouping = above.type == "Aggregate" && above.json["Strategy"] as? String != "Sorted"
+                if node.relationship == "Outer", above.type == "Sort" || isGrouping { isTakenWhole = true }
                 let stopsAtOne = ["Semi", "Anti"].contains(above.json["Join Type"] as? String ?? "") || (above.json["Inner Unique"] as? Bool) == true
                 if above.type == "Nested Loop", node.relationship == "Inner", stopsAtOne { return false }
                 node = above

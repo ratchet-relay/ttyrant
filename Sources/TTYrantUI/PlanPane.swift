@@ -153,7 +153,8 @@ final class PlanPane: NSView {
         guard !advice.isEmpty else { return }
         graphView.add(advice)
         outline.add(advice)
-        guard let picked = graphView.selected, advice[picked] != nil, !detailScroll.isHidden else { return }
+        // Also while the tree shows, for when the graph does again. What waits for a second click is described after that.
+        guard let picked = graphView.selected, advice[picked] != nil, opening == nil else { return }
         describe(picked)
     }
 

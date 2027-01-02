@@ -113,7 +113,17 @@ extension MySQLConnection {
                 """)
             guard let record = found.first, let column = record["NAME"] else { return nil }
             let place = table.schema.map { Self.quoted($0) + "." } ?? ""
-            let name = String("\(table.name)_\(column)".prefix(60)) + "_idx"
+            let inTable = "TABLE_SCHEMA = \(Self.literal(record["PLACE"] ?? "")) AND TABLE_NAME = \(Self.literal(table.name))"
+            let taken = Set(
+                try self.records("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE \(inTable)")
+                    .compactMap { $0["INDEX_NAME"]?.lowercased() })
+            // A name has 64 characters at most.
+            let start = String("\(table.name)_\(column)".prefix(56)) + "_idx"
+            var name = start, number = 2
+            while taken.contains(name.lowercased()) {
+                name = "\(start)\(number)"
+                number += 1
+            }
             // Version 5.7 has no histograms, and no such table.
             let histograms = try? self.records(
                 """
@@ -550,9 +560,10 @@ enum MySQLPlan {
         }
 
         /// Only for a table that the statement names itself, as a view's may be
-        /// another one of that name, and where no hint limits the indexes.
+        /// another one of that name, and where no hint limits the indexes. Not
+        /// for a table in partitions: it may read only some, and faster than by an index.
         private func condition(_ node: PlanJSON.Object, _ examined: Double?) -> QueryPlan.Step.Condition? {
-            guard let text = node["attached_condition"]?.string, let examined, let filtered = node["filtered"]?.double,
+            guard node["partitions"] == nil, let text = node["attached_condition"]?.string, let examined, let filtered = node["filtered"]?.double,
                 let alias = node["table_name"]?.string, names.mayUseNewIndex(alias), let column = MySQLPlan.column(in: text)
             else { return nil }
             return .init(column: column.name, comparison: column.as, rowsKept: examined * filtered / 100, isRange: column.isRange)

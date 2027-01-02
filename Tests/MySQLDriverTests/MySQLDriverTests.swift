@@ -2541,6 +2541,19 @@ struct MySQLPlanTests {
             for sql in ["name = 7", "note = 'x'", "customer > 7", "id = 7", "customer + 0 = 7"] {
                 #expect(try await advice("select * from big where \(sql)").isEmpty, "\(sql)")
             }
+            // Of a table in partitions it may read only one.
+            _ = try await writer.run("""
+                create table parted (id int, tenth int, primary key (id, tenth)) partition by list (tenth)
+                    (partition a values in (0, 1, 2, 3, 4), partition b values in (5), partition c values in (6, 7, 8, 9));
+                insert into parted select id, tenth from big; analyze table parted
+                """, rowLimit: 9)
+            #expect(try await advice("select * from parted where tenth = 5").isEmpty)
+            // The name must be free, in any case of letters.
+            _ = try await writer.run("create index BIG_customer_idx on big (tenth, customer)", rowLimit: 1)
+            let renamed = try await advice("select * from big where customer = 7")
+            #expect(renamed.map(\.sql) == ["CREATE INDEX `big_customer_idx2` ON `big` (`customer`);"])
+            _ = try await writer.run(try #require(renamed.first).sql, rowLimit: 1)
+            _ = try await writer.run("drop index BIG_customer_idx on big; drop index big_customer_idx2 on big", rowLimit: 1)
             // Under a limit it stops early, but not where all the rows are sorted first.
             #expect(try await advice("select * from big where customer = 7 order by name limit 10").count == 1)
             #expect(try await advice("select tenth, count(*) from big where customer = 7 group by tenth limit 10").count == 1)
