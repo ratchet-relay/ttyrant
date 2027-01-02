@@ -294,6 +294,10 @@ public protocol DatabaseConnection: Sendable {
     /// only where there is such an index.
     func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex?
 
+    /// Those of a plan's tables that the server has never looked at, so that what it says of their rows is a guess.
+    /// One where that is not known is not among them.
+    func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics]
+
     /// The same for an index that gives a table's rows in the order of a
     /// column. Only asked by a driver whose plans have a step's `firstRows`.
     func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index?
@@ -413,6 +417,8 @@ extension DatabaseConnection {
     public func indexStatement(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
     public func unusedIndex(for condition: QueryPlan.Step.Condition, on table: CatalogObject) async throws -> PlanAdvice.UnusedIndex? { nil }
     public func indexStatement(forOrderBy column: String, on table: CatalogObject) async throws -> PlanAdvice.Index? { nil }
+    /// For a server that counts a table's rows by itself, as MySQL does.
+    public func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] { [:] }
     private static var cannotLook: DatabaseError {
         var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
         error.isMessageFreeOfValues = true

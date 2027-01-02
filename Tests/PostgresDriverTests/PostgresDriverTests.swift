@@ -3450,6 +3450,21 @@ struct PostgresPlanTests {
         }
     }
 
+    /// What an expression keeps is not known either, where the server has looked at nothing.
+    @Test func statisticsComeBeforeAdviceOnAnExpression() async throws {
+        try await looking(in: "plan_analyze_first", ofDatabase: "plan_analyze_first", """
+            create table big (id int, name text) with (autovacuum_enabled = false);
+            insert into big select n, 'N' || n from generate_series(1, 20000) n; create index on big (name);
+            """) { (writer, looker) async throws in
+            func advice() async throws -> [String?] {
+                await looker.advice(on: try await looker.plan("select * from big where lower(name) = 'n5'", values: [])).values.map(\.sql)
+            }
+            #expect(try await advice() == ["ANALYZE plan_analyze_first.big;"])
+            _ = try await writer.run("analyze big", rowLimit: 1)
+            #expect(try await advice() == ["CREATE INDEX CONCURRENTLY ON plan_analyze_first.big (lower(name));"])
+        }
+    }
+
     /// What the server knows of a column is gone through once, not once for each value.
     @Test func adviceOnAnExpressionComesInTimeWithManyStatistics() async throws {
         try await looking(in: "plan_known", ofDatabase: "plan_known", """
@@ -3463,6 +3478,116 @@ struct PostgresPlanTests {
                 #expect(await looker.advice(on: plan).count == 1, "\(test)")
                 #expect(ContinuousClock.now - start < .seconds(2), "\(test)")
             }
+        }
+    }
+
+    @Test func theColumnsThatAnIndexIsSearchedForAreRead() {
+        let read = PostgresPlan.columnsLookedUp
+        #expect(read("(o.id = 5)") == ["id"] && read("(id = ANY ('{1,2}'::integer[]))") == ["id"])
+        #expect(read(#"((o."My ""Id" = c.id) AND ((o.code)::text = '(x = '::text) AND (o.at > $1))"#) == [#"My "Id"#, "code"])
+        #expect(read("(lower((o.name)::text) = 'x'::text)").isEmpty && read("(o.id IS NULL)").isEmpty)
+    }
+
+    @Test func aTableThatWasNeverAnalyzedGetsAdviceToDoThat() async throws {
+        // The server must not analyze any by itself meanwhile, and a role is for all databases.
+        try await looking(in: "plan_unknown", ofDatabase: "plan_unknown", """
+            alter database plan_unknown set max_parallel_workers_per_gather = 0;
+            create table "Never" (id int primary key, kind int, name text) with (autovacuum_enabled = off);
+            insert into "Never" select n, n % 5000, 'n' || n from generate_series(1, 60000) n; create index on "Never" (name);
+            create table known with (autovacuum_enabled = off) as select * from "Never"; analyze known;
+            create table emptied with (autovacuum_enabled = off) as select * from "Never"; delete from emptied; analyze emptied;
+            create table filled (id int, kind int) with (autovacuum_enabled = off); analyze filled; insert into filled select id, kind from "Never";
+            create table empty (id int, kind int) with (autovacuum_enabled = off);
+            create table small with (autovacuum_enabled = off) as select n id, n kind from generate_series(1, 5) n;
+            create materialized view seen with (autovacuum_enabled = off) as select * from "Never";
+            create table parts (id int, kind int) partition by range (id);
+            create table parts_1 partition of parts for values from (0) to (30000) with (autovacuum_enabled = off);
+            create table parts_2 partition of parts for values from (30000) to (100000) with (autovacuum_enabled = off);
+            insert into parts select id, kind from "Never";
+            create table many (id int, kind int) partition by hash (id);
+            do $$ begin for n in 0..9 loop execute format('create table many_%s partition of many for values with (modulus 10, remainder %s) with (autovacuum_enabled = off)', n, n); end loop; end $$;
+            insert into many select id, kind from "Never";
+            create table ahead (id int, kind int) partition by range (id);
+            create table ahead_1 partition of ahead for values from (0) to (100000); create table ahead_2 partition of ahead for values from (100000) to (200000);
+            insert into ahead select id, kind from known; analyze ahead;
+            create table guessed (id int, a int, b int, c int, d int, unique (c, d) include (id)) with (autovacuum_enabled = off);
+            insert into guessed select n, n % 2, n % 3, n, n from generate_series(1, 100000) n; create index on guessed (a);
+            create table parent (id int, kind int) with (autovacuum_enabled = off);
+            create table child () inherits (parent); insert into child select id, kind from known; analyze child;
+            create table months (id int, kind int) partition by range (id);
+            create table months_1 partition of months for values from (0) to (100000); insert into months select id, kind from known; analyze months;
+            create table months_2 partition of months for values from (100000) to (200000) with (autovacuum_enabled = off);
+            create role plan_unknown_reader; grant usage on schema plan_unknown to plan_unknown_reader;
+            create view through as select * from "Never"; grant select on through, filled to plan_unknown_reader;
+            """) { (writer, looker) async throws in
+            func advice(_ sql: String) async throws -> [PlanAdvice] {
+                Array(await looker.advice(on: try await looker.plan(sql, values: [])).values)
+            }
+            func statements(_ sql: String) async throws -> [String] { try await advice(sql).compactMap(\.sql).sorted() }
+            let analyze = #"ANALYZE plan_unknown."Never";"#
+            let found = try await advice(#"select * from "Never" where kind = 7"#)
+            #expect(found.map(\.sql) == [analyze] && found.first?.reason.contains("no statistics on Never,") == true)
+            #expect(try await statements(#"select * from "Never" where lower(name) = 'n7' or kind + 1 = 8"#) == [analyze])
+            #expect(try await statements(#"select * from "Never" n join known k on k.id = n.kind"#) == [analyze])
+            #expect(try await statements("select * from filled where kind = 7") == ["ANALYZE plan_unknown.filled;"])
+            #expect(try await statements("select * from seen where kind = 7") == ["ANALYZE plan_unknown.seen;"])
+            #expect(try await statements("select * from parts where kind = 7") == ["ANALYZE plan_unknown.parts;"])
+            #expect(try await statements("select * from many where kind = 7") == ["ANALYZE plan_unknown.many;"])
+            // Not a row of a unique index, however few the server guesses.
+            let few = try await looker.plan("select * from guessed where a = 1 and b = 2 and id = 5", values: [])
+            #expect(all(few.steps).contains { $0.table == "guessed" && $0.role == .indexLookup && $0.rowCount == 1 })
+            #expect(await looker.advice(on: few).values.map(\.sql) == ["ANALYZE plan_unknown.guessed;"])
+            #expect(try await advice("select * from guessed where c = 7 and d = 7").isEmpty)
+            #expect(try await statements(#"select * from known k join "Never" n on n.id = k.kind where k.id = 7"#)
+                == ["CREATE INDEX CONCURRENTLY ON plan_unknown.known (id);"])
+            let several = try await looker.plan("select * from guessed where (c, d) in ((5, 5), (6, 6))", values: [])
+            #expect(all(several.steps).contains { $0.name == "BitmapOr" })
+            #expect(await looker.advice(on: several).isEmpty)
+            #expect(try await statements("select * from guessed where c = 7") == ["ANALYZE plan_unknown.guessed;"])
+            // What is known still gets its own.
+            #expect(try await statements(#"select id from known where kind = 7 union all select id from "Never" where kind = 7"#)
+                == [analyze, "CREATE INDEX CONCURRENTLY ON plan_unknown.known (kind);"])
+            for sql in [
+                #"select * from "Never""#, #"select * from "Never" where id = 7"#, "select * from emptied where kind = 7",
+                "select * from empty where kind = 7", "select * from small where kind = 7", "insert into \"Never\" select id + 100000, kind, '' from small",
+            ] { #expect(try await advice(sql).isEmpty, "\(sql)") }
+            // The server takes a table of 5 rows that it never looked at to have thousands.
+            let counting = "select id from small s where (select count(*) from known k where k.kind = s.id) > 0"
+            #expect(try await statements(counting) == ["ANALYZE plan_unknown.small;"])
+            // Advice on a count is never left out without a word, also where the table is read whole or is empty.
+            func counted(for table: String) -> String { "select id, (select count(*) from known k where k.kind = t.id) > 0 has from \(table) t" }
+            #expect(try await statements(counted(for: #""Never""#)) == [analyze])
+            #expect(try await statements(counted(for: "months")) == ["ANALYZE plan_unknown.months;"])
+            // One that was analyzed while it was empty, as a partition made ahead of time, is known to be.
+            let ahead = "select id, (select count(*) from known k where k.kind = a.id) > 0 has from ahead a"
+            #expect(try await advice(ahead).contains { $0.reason.contains("Use exists (") })
+            // So is an empty one that others inherit from, and what a primary key finds takes no statistics to tell.
+            for counting in [
+                "select id, (select count(*) from known k where k.kind = p.id) > 0 has from parent p",
+                #"select id, (select count(*) from "Never" n where n.id = a.kind) > 0 has from known a"#,
+            ] { #expect(try await advice(counting).contains { $0.reason.contains("Use exists (") }, "\(counting)") }
+            // Who may not read a table is not shown whether it has statistics.
+            _ = try await writer.run("alter role plan_unknown_reader login", rowLimit: 1)
+            var settings = try #require(TestServer.shared).settings
+            settings["dbname"] = "plan_unknown"
+            settings["user"] = "plan_unknown_reader"
+            let reader = try await driver.connect(settings)
+            try await reader.restrict(to: ReadLimits())
+            func seenByReader(_ table: String) async throws -> [PlanAdvice] {
+                await reader.advice(on: try await reader.plan("select * from plan_unknown.\(table) where kind = 7", values: []))
+                    .map(\.value)
+            }
+            #expect(try await seenByReader("through").isEmpty)
+            #expect(try await seenByReader("filled").count == 1)
+            await reader.close()
+            // What it says works, and then there can be other advice.
+            _ = try await writer.run(analyze + "analyze parts; analyze plan_unknown.months", rowLimit: 1)
+            for table in [#""Never""#, "months"] {
+                let found = try await advice(counted(for: table))
+                #expect(found.count == 1 && found.first?.reason.contains("Use exists (") == true, "\(table)")
+            }
+            #expect(try await statements(#"select * from "Never" where kind = 7"#) == [#"CREATE INDEX CONCURRENTLY ON plan_unknown."Never" (kind);"#])
+            #expect(try await advice("select * from parts where kind = 7").isEmpty)
         }
     }
 

@@ -209,6 +209,16 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             }
         }
 
+        /// How a step finds its rows by indexes.
+        public indirect enum Lookup: Codable, Equatable, Sendable {
+            /// By one, with the columns that each have to equal something.
+            case index(String, columns: [String])
+            /// The rows that any of these finds.
+            case any([Lookup])
+            /// The rows that all of these find.
+            case all([Lookup])
+        }
+
         /// What a step that sorts all rows of one table sorts them by, where that is one
         /// column in an order that an index on it gives, and a limit takes only the first of them.
         public struct FirstRows: Codable, Equatable, Sendable {
@@ -250,6 +260,10 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         /// those of one of them.
         public var isPerProcess: Bool
         public var details: [Detail]
+        /// Whether it gives only the rows that pass a condition, understood or not. How many those are is an estimate.
+        public var isSelective: Bool
+        /// Nil also where the driver does not say.
+        public var lookup: Lookup?
         /// The columns it tests, of which a row has to pass each. Empty also where the driver does not understand all that is tested.
         public var conditions: [Condition]
         /// For the first step of such a subquery. Nil also where it is not known how often it runs.
@@ -262,8 +276,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
         public init(
             _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
             cost: Double? = nil, rowCount: Double? = nil, timesRun: Double? = nil, ownCost: Double? = nil,
-            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [],
-            conditions: [Condition] = [], testedCount: TestedCount? = nil, firstRows: FirstRows? = nil, steps: [Step] = []
+            totalRows: Double? = nil, isPerProcess: Bool = false, details: [Detail] = [], isSelective: Bool = false,
+            lookup: Lookup? = nil, conditions: [Condition] = [], testedCount: TestedCount? = nil, firstRows: FirstRows? = nil, steps: [Step] = []
         ) {
             self.role = role
             self.name = name
@@ -277,6 +291,8 @@ public struct QueryPlan: Codable, Equatable, Sendable {
             self.totalRows = totalRows
             self.isPerProcess = isPerProcess
             self.details = details
+            self.isSelective = isSelective
+            self.lookup = lookup
             self.conditions = conditions
             self.testedCount = testedCount
             self.firstRows = firstRows

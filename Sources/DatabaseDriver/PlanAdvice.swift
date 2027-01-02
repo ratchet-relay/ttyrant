@@ -63,6 +63,31 @@ public struct PlanAdvice: Equatable, Sendable {
         "Compare \(column) itself instead: a null does not match this value either way."
     }
 
+    /// A table that the server has no statistics on.
+    public struct MissingStatistics: Equatable, Sendable {
+        /// About how many rows it has, by its size alone.
+        public var rows: Int
+        /// The statement that has the server collect them.
+        public var sql: String
+        /// The columns of each unique index, by its name.
+        public var uniqueIndexes: [String: Set<String>]
+
+        public init(rows: Int, sql: String, uniqueIndexes: [String: Set<String>] = [:]) {
+            self.rows = rows
+            self.sql = sql
+            self.uniqueIndexes = uniqueIndexes
+        }
+
+        /// Whether a step finds one row at most for each value, which takes no statistics to tell.
+        func isUnique(_ lookup: QueryPlan.Step.Lookup) -> Bool {
+            switch lookup {
+            case .index(let name, let columns): uniqueIndexes[name]?.isSubset(of: columns) == true
+            case .any(let parts): parts.allSatisfy(isUnique)
+            case .all(let parts): parts.contains(where: isUnique)
+            }
+        }
+    }
+
     /// Below this, reading all of a table takes no time worth an index.
     static let leastRows = 10_000
     /// The part of the plan's own cost that a step has to have.
@@ -106,6 +131,39 @@ public struct PlanAdvice: Equatable, Sendable {
         }
         return "This subquery counts \(counted) \(times), only to see whether there are any. "
             + "Use \(pattern) instead of comparing the count with a number. \(gain)"
+    }
+
+    /// The table that a step reads.
+    private static func tableRead(by step: QueryPlan.Step) -> CatalogObject? {
+        guard [.scan, .indexLookup].contains(step.role), let name = step.table else { return nil }
+        return CatalogObject(kind: .table, schema: step.schema, name: name)
+    }
+
+    static func tablesRead(in plan: QueryPlan) -> Set<CatalogObject> { Set(all(plan.steps).compactMap(tableRead)) }
+
+    /// What is missing on the table that a step reads, where the step's estimate needs it.
+    private static func lacking(_ step: QueryPlan.Step, _ missing: [CatalogObject: MissingStatistics]) -> MissingStatistics? {
+        guard let table = tableRead(by: step), let found = missing[table], step.lookup.map(found.isUnique) != true else { return nil }
+        return found
+    }
+
+    /// Advice to collect statistics, each on the first step whose estimate
+    /// needs them. Only where there are many rows in all that one statement is for, such as the partitions of a table, and once for those.
+    /// Where it comes instead of other advice, it is for every such step: that advice is never left out without a word.
+    static func onStatistics(in plan: QueryPlan, missing: [CatalogObject: MissingStatistics], insteadOfOther: Bool) -> [Int: PlanAdvice] {
+        let steps = all(plan.steps), hasJoin = steps.contains { $0.role == .join }
+        let rows = tablesRead(in: plan).compactMap { missing[$0] }.reduce(into: [:]) { $0[$1.sql, default: 0] += $1.rows }
+        var given: Set<String> = []
+        return steps.enumerated().reduce(into: [:]) { advice, each in
+            let step = each.element
+            guard let found = lacking(step, missing),
+                insteadOfOther || (rows[found.sql, default: 0] >= leastRows && (step.isSelective || hasJoin)), given.insert(found.sql).inserted
+            else { return }
+            advice[each.offset] = PlanAdvice(
+                reason: "The server has no statistics on \(step.table ?? ""), so it guesses how many rows there are, and the plan may be a poor one. "
+                    + "Collect them, then run Explain again: the plan and the advice on it may change.",
+                sql: found.sql)
+        }
     }
 
     /// The steps that an index might help, by what the plan alone says. By
@@ -230,13 +288,20 @@ extension DatabaseConnection {
     /// each before those inside it. None where anything is not known: wrong
     /// advice is worse than none. Only on a connection held to looking.
     public func advice(on plan: QueryPlan) async -> [Int: PlanAdvice] {
-        var advice = PlanAdvice.onCounts(in: plan)
+        let read = PlanAdvice.tablesRead(in: plan)
+        // Without an answer, advice goes by the plan alone.
+        let missing = read.isEmpty ? [:] : (try? await missingStatistics(among: read)) ?? [:]
+        // How often a count is made, and its part of the cost, depend on every table of the plan, also on a small one.
+        let counts = PlanAdvice.onCounts(in: plan)
+        let statistics = PlanAdvice.onStatistics(in: plan, missing: missing, insteadOfOther: !counts.isEmpty)
+        var advice = statistics.isEmpty ? counts : statistics
         // A plan can read one table several times.
         var tables: [CatalogObject: (rows: Int, indexes: [TableDescription.Index])?] = [:]
         /// The table a step reads, where it is large enough for an index.
         func large(readBy step: QueryPlan.Step) async -> (table: CatalogObject, rows: Int, indexes: [TableDescription.Index])? {
             guard !Task.isCancelled, let name = step.table else { return nil }
             let table = CatalogObject(kind: .table, schema: step.schema, name: name)
+            guard missing[table] == nil else { return nil }
             if tables[table] == nil { tables[table] = .some(await largeTable(table)) }
             return (tables[table] ?? nil).map { (table, $0.rows, $0.indexes) }
         }
