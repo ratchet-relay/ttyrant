@@ -95,9 +95,23 @@ import Testing
         // All rows of one table are read the same way, whatever their number is.
         #expect(places([read("a", isSelective: false)]).isEmpty)
         #expect(places([.init(.join, name: "Hash Join", steps: [read("known"), read("a", isSelective: false)])]) == [2])
-        #expect(places([read("a", .indexLookup, rows: 1)]).isEmpty && places([read("a", .indexLookup)]) == [0])
+        // One row may be a guess too, but not by all columns of a unique index.
+        #expect(places([read("a", .indexLookup, rows: 1)]) == [0])
+        func lookup(_ index: String, _ columns: [String]) -> Bool {
+            var step = read("a", .indexLookup, rows: 1)
+            (step.index, step.columnsLookedUp) = (index, columns)
+            return PlanAdvice.MissingStatistics(rows: nil, sql: "", uniqueIndexes: ["key": ["x", "y"]]).isUniqueLookup(step)
+        }
+        #expect(lookup("key", ["y", "x"]) && !lookup("key", ["x"]) && !lookup("other", ["x", "y"]))
         // Once for a table, and for all partitions of one.
         #expect(places([.init(.other, name: "Append", steps: [read("b_1"), read("b_2"), read("a"), read("a")])]) == [1, 3])
+        // Those are large together.
+        let parts = QueryPlan(steps: [.init(.other, name: "Append", steps: [read("b_1"), read("b_2"), read("b_2")])])
+        func isAdvised(_ rows: Int) -> Bool {
+            let missing = PlanAdvice.MissingStatistics(rows: rows, sql: "ANALYZE b;")
+            return !PlanAdvice.onStatistics(in: parts, missing: [.init(kind: .table, name: "b_1"): missing, .init(kind: .table, name: "b_2"): missing]).isEmpty
+        }
+        #expect(isAdvised(5_000) && !isAdvised(4_999))
     }
 
     @Test func manyTablesAreNotNamed() {

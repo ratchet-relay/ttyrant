@@ -3342,6 +3342,13 @@ struct PostgresPlanTests {
         }
     }
 
+    @Test func theColumnsThatAnIndexIsSearchedForAreRead() {
+        let read = PostgresPlan.columnsLookedUp
+        #expect(read("(o.id = 5)") == ["id"] && read("(id = ANY ('{1,2}'::integer[]))") == ["id"])
+        #expect(read(#"((o."My ""Id" = c.id) AND ((o.code)::text = '(x = '::text) AND (o.at > $1))"#) == [#"My "Id"#, "code"])
+        #expect(read("(lower((o.name)::text) = 'x'::text)").isEmpty && read("(o.id IS NULL)").isEmpty)
+    }
+
     @Test func aTableThatWasNeverAnalyzedGetsAdviceToDoThat() async throws {
         // The server must not analyze any by itself meanwhile, and a role is for all databases.
         try await looking(in: "plan_unknown", ofDatabase: "plan_unknown", """
@@ -3358,6 +3365,14 @@ struct PostgresPlanTests {
             create table parts_1 partition of parts for values from (0) to (30000) with (autovacuum_enabled = off);
             create table parts_2 partition of parts for values from (30000) to (100000) with (autovacuum_enabled = off);
             insert into parts select id, kind from "Never";
+            create table many (id int, kind int) partition by hash (id);
+            do $$ begin for n in 0..9 loop execute format('create table many_%s partition of many for values with (modulus 10, remainder %s) with (autovacuum_enabled = off)', n, n); end loop; end $$;
+            insert into many select id, kind from "Never";
+            create table ahead (id int, kind int) partition by range (id);
+            create table ahead_1 partition of ahead for values from (0) to (100000); create table ahead_2 partition of ahead for values from (100000) to (200000);
+            insert into ahead select id, kind from known; analyze ahead;
+            create table guessed (id int, a int, b int, c int, d int, unique (c, d) include (id)) with (autovacuum_enabled = off);
+            insert into guessed select n, n % 2, n % 3, n, n from generate_series(1, 100000) n; create index on guessed (a);
             create role plan_unknown_reader; grant usage on schema plan_unknown to plan_unknown_reader;
             create view through as select * from "Never"; grant select on through, filled to plan_unknown_reader;
             """) { (writer, looker) async throws in
@@ -3373,6 +3388,15 @@ struct PostgresPlanTests {
             #expect(try await statements("select * from filled where kind = 7") == ["ANALYZE plan_unknown.filled;"])
             #expect(try await statements("select * from seen where kind = 7") == ["ANALYZE plan_unknown.seen;"])
             #expect(try await statements("select * from parts where kind = 7") == ["ANALYZE plan_unknown.parts;"])
+            #expect(try await statements("select * from many where kind = 7") == ["ANALYZE plan_unknown.many;"])
+            // Not a row of a unique index, however few the server guesses.
+            let few = try await looker.plan("select * from guessed where a = 1 and b = 2 and id = 5", values: [])
+            #expect(all(few.steps).contains { $0.table == "guessed" && $0.role == .indexLookup && $0.rowCount == 1 })
+            #expect(await looker.advice(on: few).values.map(\.sql) == ["ANALYZE plan_unknown.guessed;"])
+            #expect(try await advice("select * from guessed where c = 7 and d = 7").isEmpty)
+            #expect(try await statements(#"select * from known k join "Never" n on n.id = k.kind where k.id = 7"#)
+                == ["CREATE INDEX CONCURRENTLY ON plan_unknown.known (id);"])
+            #expect(try await statements("select * from guessed where c = 7") == ["ANALYZE plan_unknown.guessed;"])
             // What is known still gets its own.
             #expect(try await statements(#"select id from known where kind = 7 union all select id from "Never" where kind = 7"#)
                 == [analyze, "CREATE INDEX CONCURRENTLY ON plan_unknown.known (kind);"])
@@ -3385,6 +3409,9 @@ struct PostgresPlanTests {
             let plan = try await looker.plan(counting, values: [])
             #expect(!PlanAdvice.onCounts(in: plan).isEmpty)
             #expect(await looker.advice(on: plan).isEmpty)
+            // One that was analyzed while it was empty, as a partition made ahead of time, is known to be.
+            let ahead = "select id, (select count(*) from known k where k.kind = a.id) > 0 has from ahead a"
+            #expect(try await advice(ahead).contains { $0.reason.contains("Use exists (") })
             // Who may not read a table is not shown whether it has statistics.
             _ = try await writer.run("alter role plan_unknown_reader login", rowLimit: 1)
             var settings = try #require(TestServer.shared).settings

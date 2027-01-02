@@ -33,10 +33,20 @@ public struct PlanAdvice: Equatable, Sendable {
         public var rows: Int?
         /// The statement that has the server collect them.
         public var sql: String
+        /// The columns of each unique index, by its name.
+        public var uniqueIndexes: [String: Set<String>]
 
-        public init(rows: Int?, sql: String) {
+        public init(rows: Int?, sql: String, uniqueIndexes: [String: Set<String>] = [:]) {
             self.rows = rows
             self.sql = sql
+            self.uniqueIndexes = uniqueIndexes
+        }
+
+        /// Whether a step finds one row at most for each value, which takes no statistics to tell.
+        func isUniqueLookup(_ step: QueryPlan.Step) -> Bool {
+            func isUnique(_ step: QueryPlan.Step) -> Bool { step.index.flatMap { uniqueIndexes[$0] }?.isSubset(of: step.columnsLookedUp) == true }
+            // The index can be searched by a step of its own, which names no table.
+            return isUnique(step) || step.steps.contains { $0.table == nil && isUnique($0) }
         }
     }
 
@@ -91,17 +101,15 @@ public struct PlanAdvice: Equatable, Sendable {
     static func tablesRead(in plan: QueryPlan) -> Set<CatalogObject> { Set(all(plan.steps).compactMap(tableRead)) }
 
     /// Advice to collect statistics, each on the first step whose estimate
-    /// needs them. Only for large tables, and once for all that one statement is for, such as the partitions of a table.
+    /// needs them. Only where there are many rows in all that one statement is for, such as the partitions of a table, and once for those.
     static func onStatistics(in plan: QueryPlan, missing: [CatalogObject: MissingStatistics]) -> [Int: PlanAdvice] {
         let steps = all(plan.steps), hasJoin = steps.contains { $0.role == .join }
+        let rows = tablesRead(in: plan).compactMap { missing[$0] }.reduce(into: [:]) { $0[$1.sql, default: 0] += $1.rows ?? 0 }
         var given: Set<String> = []
         return steps.enumerated().reduce(into: [:]) { advice, each in
             let step = each.element
-            guard let table = tableRead(by: step), let found = missing[table], let rows = found.rows, rows >= leastRows,
-                step.isSelective || hasJoin,
-                // One row at most, as by a primary key, takes no statistics to tell.
-                step.role != .indexLookup || (step.rowCount ?? 0) > 1,
-                given.insert(found.sql).inserted
+            guard let table = tableRead(by: step), let found = missing[table], rows[found.sql, default: 0] >= leastRows,
+                step.isSelective || hasJoin, !found.isUniqueLookup(step), given.insert(found.sql).inserted
             else { return }
             advice[each.offset] = PlanAdvice(
                 reason: "The server has no statistics on \(table.name), so it guesses how many rows match, and the plan may be a poor one. "
@@ -161,7 +169,8 @@ extension DatabaseConnection {
     /// advice is worse than none. Only on a connection held to looking.
     public func advice(on plan: QueryPlan) async -> [Int: PlanAdvice] {
         let read = PlanAdvice.tablesRead(in: plan)
-        guard let missing = read.isEmpty ? [:] : try? await missingStatistics(among: read) else { return [:] }
+        // Without an answer, advice goes by the plan alone.
+        let missing = read.isEmpty ? [:] : (try? await missingStatistics(among: read)) ?? [:]
         // How often a count is made, and its part of the cost, depend on every table of the plan, also on a small one.
         var advice = missing.isEmpty ? PlanAdvice.onCounts(in: plan) : PlanAdvice.onStatistics(in: plan, missing: missing)
         // A plan can read one table several times.

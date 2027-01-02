@@ -314,41 +314,52 @@ extension PostgresConnection {
     /// Those without a row in `pg_stats`, whether or not the server has
     /// counted their rows, as `VACUUM` does. That view leaves out what
     /// this user may not read, and a table that had no rows when it was
-    /// analyzed has none there either: neither is known to lack them.
+    /// analyzed has none there either: neither is known to lack them. Before
+    /// version 14 the planner takes an empty table to have rows all the same.
     /// `ANALYZE` of a partitioned table is for its partitions too.
     func missingStatistics(among tables: Set<CatalogObject>) async throws -> [CatalogObject: PlanAdvice.MissingStatistics] {
         let tables = Array(tables)
         guard !tables.isEmpty else { return [:] }
         return try await reading {
             try self.checkIsRestricted()
-            let found = try self.withFullNames(find: {}) { try self.rows(Self.tablesWithoutStatistics(tables)) }
+            let found = try self.withFullNames(find: {}) { try self.rows(Self.tablesWithoutStatistics(tables, serverVersion: self.serverVersion)) }
             return found.reduce(into: [:]) { missing, row in
-                guard row.count == 4, let place = row[0].flatMap(Int.init), let schema = row[2], let name = row[3] else { return }
+                guard row.count == 5, let place = row[0].flatMap(Int.init), let schema = row[2], let name = row[3] else { return }
                 let identifier = { SQLDialect.postgres.identifier($0) }
-                missing[tables[place]] = .init(rows: row[1].flatMap(Int.init), sql: "ANALYZE \(identifier(schema)).\(identifier(name));")
+                let unique = row[4].flatMap { try? JSONDecoder().decode([String: Set<String>].self, from: Data($0.utf8)) }
+                missing[tables[place]] = .init(
+                    rows: row[1].flatMap(Int.init), sql: "ANALYZE \(identifier(schema)).\(identifier(name));", uniqueIndexes: unique ?? [:])
             }
         }
     }
 
-    /// Each by its place, with its rows and what to analyze. The rows are
+    /// Each by its place, with its rows, what to analyze, and the columns of its unique indexes. The rows are
     /// those that fit in its file, as the planner has it: 28 bytes for each
     /// row, and 32 for a value without a fixed length. A foreign table has no file, and its rows are not known.
-    private static func tablesWithoutStatistics(_ tables: [CatalogObject]) -> String {
+    /// `pg_stats` is read once: joined to, the server may read all of it again for each table.
+    private static func tablesWithoutStatistics(_ tables: [CatalogObject], serverVersion: Int32) -> String {
+        // Older versions do that with every `with`, and have no word for it.
+        let materialized = serverVersion >= 120000 ? "materialized" : ""
+        let keyCount = serverVersion >= 110000 ? "i.indnkeyatts" : "i.indnatts"
+        let isKnownEmpty = serverVersion >= 140000 ? "(c.relpages > 0 or (c.relkind <> 'f' and pg_relation_size(c.oid) = 0))" : "c.relpages > 0"
         let names = tables.enumerated().map { place, table in
             "(\(place), \(table.schema.map(literal) ?? "null")::name, \(literal(table.name))::name)"
         }
         return """
-            with recursive found as (
+            with recursive known as \(materialized) (
+                select distinct s.schemaname, s.tablename from pg_stats s
+                where s.tablename in (\(Set(tables.map(\.name)).map(literal).joined(separator: ", ")))
+            ), found as (
                 select v.place, c.oid, c.relkind
                 from (values \(names.joined(separator: ", "))) v (place, schema, name)
                     join pg_namespace n on n.nspname = v.schema
                     join pg_class c on c.relnamespace = n.oid and c.relname = v.name
                 where c.relkind in ('r', 'm', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
-                  and not (c.reltuples = 0 and c.relpages > 0) and not row_security_active(c.oid)
+                  and not (c.reltuples = 0 and \(isKnownEmpty)) and not row_security_active(c.oid)
                   and exists (select 1 from pg_attribute a
                               where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
                                 and coalesce(a.attstattarget, -1) <> 0 and has_column_privilege(c.oid, a.attnum, 'select'))
-                  and not exists (select 1 from pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname)
+                  and not exists (select 1 from known k where k.schemaname = n.nspname and k.tablename = c.relname)
             ), above(place, oid) as (
                 select place, oid from found
                 union all
@@ -359,7 +370,12 @@ extension PostgresConnection {
                    case when found.relkind <> 'f' then (pg_relation_size(found.oid) / (
                        select 28 + coalesce(sum(case when a.attlen > 0 then a.attlen else 32 end), 0) from pg_attribute a
                        where a.attrelid = found.oid and a.attnum > 0 and not a.attisdropped))::bigint end,
-                   n.nspname, c.relname
+                   n.nspname, c.relname,
+                   (select json_object_agg(x.relname, (
+                        select json_agg(a.attname) from pg_attribute a
+                        where a.attrelid = i.indrelid and a.attnum = any((i.indkey::int2[])[0:\(keyCount) - 1])))
+                    from pg_index i join pg_class x on x.oid = i.indexrelid
+                    where i.indrelid = found.oid and i.indisunique and i.indexprs is null)
             from found join above on above.place = found.place
                 join pg_class c on c.oid = above.oid and not c.relispartition
                 join pg_namespace n on n.oid = c.relnamespace
@@ -511,7 +527,7 @@ enum PostgresPlan {
                 text(value).map { .init(key, $0) }
             },
             isSelective: json.keys.contains { $0 == "Filter" || $0.hasSuffix(" Cond") },
-            condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
+            columnsLookedUp: (json["Index Cond"] as? String).map(columnsLookedUp) ?? [], condition: condition(of: node), testedCount: testedCount(of: node), steps: node.children.map(step))
     }
 
     private static func condition(of node: Node) -> QueryPlan.Step.Condition? {
@@ -634,6 +650,19 @@ enum PostgresPlan {
             else { return nil }
             let name = match.quoted.map { $0.replacingOccurrences(of: "\"\"", with: "\"") } ?? match.plain.map(String.init)
             return name.map { ($0, match.text == nil ? .itself : .text, isRange, end) }
+        }
+    }
+
+    /// The columns in `((o.id = 5) AND ((o.code)::text = ANY (…)))` that have to equal something.
+    static func columnsLookedUp(in condition: String) -> [String] {
+        let name = #"(?:(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)\.)?("(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)"#
+        // A text is passed over whole. Where a type is compared as another, it is written after the column.
+        let pattern = #"'(?:[^']|'')*'|\(\#(name) = |\(\(\#(name)\)::[\p{L}_][^()=']*(?:\([0-9,]+\))? = "#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: condition, range: NSRange(condition.startIndex..., in: condition)).compactMap { match in
+            guard let range = Range(match.range(at: 1), in: condition) ?? Range(match.range(at: 2), in: condition) else { return nil }
+            let found = String(condition[range])
+            return found.hasPrefix("\"") ? found.dropFirst().dropLast().replacingOccurrences(of: "\"\"", with: "\"") : found
         }
     }
 
