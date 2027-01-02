@@ -173,6 +173,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.onOpenDirectory = { [weak self] in self?.openActiveDirectoryInFinder() }
         area.autoresizingMask = [.width, .height]
         area.onToggle = { [weak self] in self?.togglePanel($0, byClick: true) }
+        area.onHide = { [weak self] in self?.hidePanel($0) }
         area.onMove = { [weak self] in self?.movePanel($0, to: $1, at: $2) }
         area.onResize = { [weak self] edge, length in
             guard let self else { return }
