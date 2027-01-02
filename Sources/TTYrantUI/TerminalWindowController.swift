@@ -40,7 +40,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     let viewer = PanelPages()
     /// To know when the viewer has the keyboard.
     private let viewerView: NSView
-    private let agentDetailView: NSView
+    let agentDetailView: NSView
     /// Whether the viewer is on show.
     private(set) var isViewing = false
     /// Held while the viewer goes and a panel comes in its place, so that
@@ -202,6 +202,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
         layout.docks = Self.arranged(docks, app.panels)
         area.show(layout.docks(without: absentPanels))
+        tellPanelsOfTabs()
 
         workspaces.onStep = { [weak self] in self?.stepThroughPanel(offset: $0) }
         workspaces.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
@@ -2108,7 +2109,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             docks[Self.viewerPlace.edge]?[Self.viewerPlace.slot].isVisible = true
         }
         area.show(docks)
+        tellPanelsOfTabs()
         agentsModel.showsDetail = layout.isShowing(Self.agentDetailPanel) && !isCovered(Self.agentDetailPanel)
+    }
+
+    /// Tells each panel whether it has a tab, as those in the bottom dock do,
+    /// so that its header does not repeat what the tab says.
+    private func tellPanelsOfTabs() {
+        func hasTab(_ panel: String) -> Bool { layout.place(of: panel)?.edge == .bottom }
+        workspacesModel.hasTab = hasTab(Self.workspacesPanel)
+        gitModel.hasTab = hasTab(Self.gitPanel)
+        agentsModel.hasTab = hasTab(Self.agentsPanel)
+        agentsModel.detailHasTab = hasTab(Self.agentDetailPanel)
+        connectionsModel.hasTab = hasTab(Self.connectionsPanel)
+        macrosModel.hasTab = hasTab(Self.macrosPanel)
     }
 
     // MARK: Diffs and the index

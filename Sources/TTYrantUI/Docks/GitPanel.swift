@@ -25,6 +25,9 @@ final class GitPanelModel {
     /// The working trees being looked at or removed, by path.
     var busyWorktrees: Set<String> = []
     var font = NSFont.systemFont(ofSize: 13)
+    /// Whether the panel is in the bottom dock, where its tab has its title and
+    /// the button that hides it.
+    var hasTab = false
 
     /// The file whose diff is on show, and which of its changes. Read from observable state.
     @ObservationIgnored var shown: () -> (path: String, staged: Bool)? = { nil }
@@ -216,21 +219,13 @@ struct GitPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Git")
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                Spacer()
+            PanelHeader(title: "Git", font: model.font, hasTab: model.hasTab, onHide: model.onHide) {
                 if model.isFetching {
                     ProgressView().controlSize(.mini).frame(width: 24, height: 24).help("Fetching…")
                 } else {
                     IconButton(icon: .refresh, help: "Fetch and Refresh", action: model.onRefresh)
                 }
-                IconButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: 40)
 
             if let status = model.status {
                 ScrollViewReader { proxy in

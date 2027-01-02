@@ -30,33 +30,36 @@ struct AgentDetailView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if let agent = model.detailed {
-                    ClaudeMark(isDancing: agent.state == .working)
-                        .frame(width: 22, height: 14)
-                    Text(agent.title)
-                        .font(font.weight(.semibold))
-                        .foregroundStyle(Color.part(.text))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(Self.about(agent))
-                    IconButton(
-                        icon: model.isPinned ? .pinFilled : .pin,
-                        help: model.isPinned ? "Unpin: follow the tab" : "Pin to this agent",
-                        // Tilted while loose, upright once stuck in.
-                        angle: model.isPinned ? .zero : .degrees(45),
-                        action: model.togglePin)
-                } else {
-                    Text("Agent")
-                        .font(font.weight(.semibold))
-                        .foregroundStyle(Color.part(.text))
+            // With no agent to name, the tab says it all.
+            if model.detailed != nil || !model.detailHasTab {
+                HStack(spacing: 6) {
+                    if let agent = model.detailed {
+                        ClaudeMark(isDancing: agent.state == .working)
+                            .frame(width: 22, height: 14)
+                        Text(agent.title)
+                            .font(font.weight(.semibold))
+                            .foregroundStyle(Color.part(.text))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(Self.about(agent))
+                        IconButton(
+                            icon: model.isPinned ? .pinFilled : .pin,
+                            help: model.isPinned ? "Unpin: follow the tab" : "Pin to this agent",
+                            // Tilted while loose, upright once stuck in.
+                            angle: model.isPinned ? .zero : .degrees(45),
+                            action: model.togglePin)
+                    } else {
+                        Text("Agent")
+                            .font(font.weight(.semibold))
+                            .foregroundStyle(Color.part(.text))
+                    }
+                    Spacer(minLength: 4)
+                    if !model.detailHasTab { IconButton(icon: .subtract, help: "Hide", action: model.onToggleDetail) }
                 }
-                Spacer(minLength: 4)
-                IconButton(icon: .subtract, help: "Hide", action: model.onToggleDetail)
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .frame(height: 40)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: 40)
 
             if let agent = model.detailed {
                 ScrollViewReader { scroller in

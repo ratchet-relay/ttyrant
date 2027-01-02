@@ -8,6 +8,9 @@ import TTYrantKit
 final class MacrosPanelModel {
     let store: MacroStore
     var font = NSFont.systemFont(ofSize: 13)
+    /// Whether the panel is in the bottom dock, where its tab has its title and
+    /// the button that hides it.
+    var hasTab = false
     /// The macro last clicked.
     var selected: String?
     /// The types whose macros are folded away.
@@ -121,17 +124,9 @@ struct MacrosPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Macros")
-                    .font(Font(model.font as CTFont).weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                Spacer()
+            PanelHeader(title: "Macros", font: model.font, hasTab: model.hasTab, onHide: model.onHide) {
                 IconButton(icon: .add, help: "New Macro", action: model.onNew)
-                IconButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: 40)
 
             if model.store.saved.macros.isEmpty {
                 VStack(spacing: 10) {
